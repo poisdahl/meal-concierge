@@ -813,7 +813,8 @@ merchant when shown or `null` if the receipt omits it.
 - To move delivery, start with `begin_order_move`, an exact dated `slot_ref`
   from Oda and the owner-authorized `maximum_extra_ore`. Check the signed-in
   Oda home page’s confirmed-order card for the exact original receipt. Open
-  its pencil menu and verify the **Endre leveringstid** entry for that order.
+  its pencil menu and verify **Endre leveringstid** or **Velg annen leveringstid**
+  for that exact order. Use the label shown in the live menu.
   [Oda’s order-change guide](https://hjelp.oda.com/no/article/89b454-kan-jeg-endre-eller-kansellere-bestillingen-min)
   Include `receipt_observed_at` and the separate `home_card` observation.
   Use its actual `url`, `browser_id`, `tab_id`, `address_edit_path`, and
@@ -823,6 +824,7 @@ merchant when shown or `null` if the receipt omits it.
   `expanded_after`. Include
   `visible_menu_count` and `entry` with `label`, `visible_count`,
   `in_visible_menu`, `role`, `enabled` and the merchant's actual `href`.
+  Count visible matches across both accepted labels when reporting `entry.visible_count`.
   Keep the original receipt rows, line amounts and signed-in order total.
   Verify each product’s effective quantity from the official order. If any
   effective quantity is missing or differs from the ordered quantity, supply

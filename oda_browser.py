@@ -116,6 +116,7 @@ CHECKOUT_ENTRY_URL = "https://oda.com/no/checkout/"
 CHECKOUT_MODIFY_URL = "https://oda.com/no/checkout/modify/"
 RECOMMENDATIONS_URL = "https://oda.com/no/checkout/recommendations/"
 CHECKOUT_URL = "https://oda.com/no/checkout/confirm/"
+ODA_DELIVERY_CHANGE_LABELS = ("Endre leveringstid", "Velg annen leveringstid")
 CHECKOUT_BROWSER_TIMEOUT = 90
 CANCELLATION_BROWSER_TIMEOUT = 105
 FINAL_CLICK_MARGIN = 15
@@ -3136,7 +3137,7 @@ class OdaBrowser:
         provider_name = "Mathem" if mathem else "Oda"
         home = _retail_store_url(self.checkout_provider)
         menu_label = "Visa möjliga åtgärder" if mathem else "Vis mulige handlinger"
-        entry_label = "Ändra leveranstid" if mathem else "Endre leveringstid"
+        entry_labels = ("Ändra leveranstid",) if mathem else ODA_DELIVERY_CHANGE_LABELS
         dialog_label = "Ändra leveranstid" if mathem else "Bytt leveringstid"
         zone = ZoneInfo("Europe/Stockholm" if mathem else "Europe/Oslo")
         # The existing-order route can already retain the selected review. Open
@@ -3167,10 +3168,10 @@ if(buttons.length!==1)return JSON.stringify({opened:false});buttons[0].setAttrib
 const norm=v=>(v||'').normalize('NFC').replace(/\s+/g,' ').trim();const vis=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;};
 if(location.href!==HOME)return JSON.stringify({bound:false});
 const menus=[...document.querySelectorAll('[role="menu"]')].filter(vis);if(menus.length!==1)return JSON.stringify({bound:false});
-const links=[...menus[0].querySelectorAll('a[role="menuitem"]')].filter(vis).filter(e=>norm(e.innerText)===ENTRY_LABEL);if(links.length!==1)return JSON.stringify({bound:false});
+const links=[...menus[0].querySelectorAll('a[role="menuitem"]')].filter(vis).filter(e=>ENTRY_LABELS.includes(norm(e.innerText)));if(links.length!==1||links[0].getAttribute('aria-disabled')==='true')return JSON.stringify({bound:false});
 const u=new URL(links[0].href);if(u.origin!==ORIGIN||u.pathname!==CHECKOUT_PATH||u.hash||u.username||u.password||u.searchParams.get('orderNumber')!==ORDER_ID||JSON.stringify([...u.searchParams.keys()].sort())!==JSON.stringify(['modal','modal-id','modal-screen','orderNumber']))return JSON.stringify({bound:false});
 links[0].setAttribute('data-retail-delivery-entry','');return JSON.stringify({bound:true,url:u.href});
-})()""".replace("ORDER_ID", json.dumps(order_id)).replace("HOME", json.dumps(home)).replace("ENTRY_LABEL", json.dumps(entry_label)).replace("ORIGIN", json.dumps(home.rstrip("/").rsplit("/", 1)[0])).replace("CHECKOUT_PATH", json.dumps("/se/checkout/confirm/" if mathem else "/no/checkout/confirm/"))
+})()""".replace("ORDER_ID", json.dumps(order_id)).replace("HOME", json.dumps(home)).replace("ENTRY_LABELS", json.dumps(entry_labels)).replace("ORIGIN", json.dumps(home.rstrip("/").rsplit("/", 1)[0])).replace("CHECKOUT_PATH", json.dumps("/se/checkout/confirm/" if mathem else "/no/checkout/confirm/"))
         for _ in range(20):
             entry = self._eval(entry_script)
             if entry.get("bound"):

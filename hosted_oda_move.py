@@ -11,7 +11,7 @@ from hosted_oda_checkout import ACTIVE_ORDERS, INACTIVE_ORDERS, addition_url, or
 from hosted_oda_delivery import physical_address_fingerprint
 from hosted_oda_reduction import (archive_read, effective_goods_unchanged, effective_quantity, form_url, modification_deadline,
                                   observe_archive, original_window, signed_order, unstaged_counts)
-from oda_browser import CHECKOUT_URL, OdaBrowser, _retail_store_url
+from oda_browser import CHECKOUT_URL, ODA_DELIVERY_CHANGE_LABELS, OdaBrowser, _retail_store_url
 from oda_checkout_observation import native_amount_minor
 from retail_mcp import retail_delivery_slot_date
 
@@ -19,7 +19,6 @@ from retail_mcp import retail_delivery_slot_date
 START = "begin_order_move"
 HOME_URL = _retail_store_url("oda")
 MENU_LABEL = "Vis mulige handlinger"
-MOVE_LABEL = "Endre leveringstid"
 BEFORE_WRITE = {"move_read", "move_slot_review", "move_slot_preflight"}
 PENDING = {"move_staged", "move_checkout_review", "move_preflight", "move_dispatched", "move_readback", "move_discard_read"}
 FINISHED = {"move_verified", "move_inactive", "move_aborted", "move_archived_unknown"}
@@ -92,7 +91,8 @@ def frame(record):
     if status == "move_read" or "effective_quantities" in target.get("baseline", {}):
         result["native_browser"]["form_url"] = form_url(order_id)
     if opening or checkout:
-        result["native_browser"].update(home_url=HOME_URL, card_menu_label=MENU_LABEL, entry_label=MOVE_LABEL,
+        result["native_browser"].update(home_url=HOME_URL, card_menu_label=MENU_LABEL, entry_label=ODA_DELIVERY_CHANGE_LABELS[0],
+                                        entry_labels=list(ODA_DELIVERY_CHANGE_LABELS),
                                         separate_read_tab=checkout)
     if checkout:
         result["native_browser"].update(checkout_url=addition_url(order_id), slot=target["offer"]["window"],
@@ -155,7 +155,7 @@ def home_entry(target, value, binding, first, observed, *, checkout):
             or button["label"] != MENU_LABEL or button["in_same_article"] is not True or button["enabled"] is not True
             or button["has_popup"] != "menu" or button["expanded_before"] is not False or button["expanded_after"] is not True
             or entry["in_visible_menu"] is not True
-            or entry["label"] != MOVE_LABEL or entry["role"] != "menuitem" or entry["enabled"] is not True):
+            or entry["label"] not in ODA_DELIVERY_CHANGE_LABELS or entry["role"] != "menuitem" or entry["enabled"] is not True):
         raise ValueError("verify the unique enabled delivery menu entry on the original Oda home order card")
     href = entry["href"]
     if (not isinstance(href, str) or not 1 <= len(href) <= 2048 or not href.startswith(CHECKOUT_URL + "?")
@@ -166,7 +166,10 @@ def home_entry(target, value, binding, first, observed, *, checkout):
     if (query.keys() != {"modal", "modal-id", "modal-screen", "orderNumber"} or query["orderNumber"] != target["order_id"]
             or any(not val.strip() or not val.isprintable() for val in query.values())):
         raise ValueError("the observed Oda delivery menu link does not identify the exact original order")
-    return href, hosted_oda.arguments_digest(query), seen
+    label = entry["label"]
+    # Keep existing approvals readable when the original menu label is still present.
+    entry_proof = query if label == ODA_DELIVERY_CHANGE_LABELS[0] else {"query": query, "label": label}
+    return href, hosted_oda.arguments_digest(entry_proof), seen, label
 
 
 def active_quantities(value, goods, binding, first, last, expected):
@@ -229,7 +232,7 @@ def checkout_review(target, checkout, count, total, key, home_seen, observed):
             "currency": "NOK", "amounts": amounts, "masked_card": payment["masked_card"], "control": control["label"]}
 
 
-def stage_slot(record, target, digest, offer, baseline, first, proof_seen, entry_url):
+def stage_slot(record, target, digest, offer, baseline, first, proof_seen, entry_url, entry_label):
     from hosted_oda_cart import now
 
     if digest != target["offer_digest"] or baseline != target["baseline"]:
@@ -239,7 +242,7 @@ def stage_slot(record, target, digest, offer, baseline, first, proof_seen, entry
     permit = envelope(record, expires, "stage_order_move_slot")
     binding = target["binding"]
     permit["native_browser"].update(url=entry_url, home_url=HOME_URL, checkout_url=addition_url(target["order_id"]),
-                                   card_menu_label=MENU_LABEL, entry_label=MOVE_LABEL, dialog_heading="Bytt leveringstid",
+                                   card_menu_label=MENU_LABEL, entry_label=entry_label, dialog_heading="Bytt leveringstid",
                                    browser_id=binding["browser_id"], tab_id=binding["tab_id"], attempt_id=record["operation_id"], offer=offer,
                                    offer_digest=digest, receipt_url=OdaBrowser._order_url(target["order_id"]))
     target["stage_expires_at"] = permit["expires_at"]
@@ -289,7 +292,7 @@ def observe(record, value, key):
                             move_effective_verified=unchanged if track_effective else None)
         record.pop("frame", None)
         return False
-    entry_url, entry_digest, home_seen = home_entry(target, value, binding, first, observed, checkout=not opening)
+    entry_url, entry_digest, home_seen, entry_label = home_entry(target, value, binding, first, observed, checkout=not opening)
     original_start, original_end = original_window(binding, observed)
     cutoff, _ = modification_deadline(value, default=original_start)
     if not now() < cutoff <= original_start:
@@ -312,7 +315,7 @@ def observe(record, value, key):
         digest = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "baseline": baseline,
                                               "offer": offer, "entry_sha256": entry_digest})
         if status == "move_slot_preflight":
-            return stage_slot(record, target, digest, offer, baseline, first, proof_seen, entry_url)
+            return stage_slot(record, target, digest, offer, baseline, first, proof_seen, entry_url, entry_label)
         target.update(binding=binding, baseline=baseline, offer=offer, offer_digest=digest,
                       original_window=[original_start.isoformat(), original_end.isoformat()],
                       offer_expires_at=min(cutoff, hosted_oda.response_time(slot["cutoff_at"]), now() + timedelta(minutes=5)).isoformat())

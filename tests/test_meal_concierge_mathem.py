@@ -217,6 +217,7 @@ menuButton.setAttribute=(k,v)=>marked.push(k);
 const card={querySelectorAll:()=>[menuButton]};
 const orderLink={...node(),href:input.orderUrl,closest:()=>card};
 const entry={...node(input.entry),href:input.entryUrl,setAttribute:(k,v)=>marked.push(k)};
+if(input.entryDisabled)entry.attrs={'aria-disabled':'true'};
 const menu={...node(),querySelectorAll:()=>[entry]};
 const header={...node(input.header),cellIndex:1};
 const row={cells:[node('13 - 18'),{querySelectorAll:()=>[control]}]};
@@ -228,12 +229,18 @@ process.stdout.write(JSON.stringify({value:JSON.parse(eval(input.script)),marked
 """
         frozen = datetime(2026, 9, 10, 12, tzinfo=timezone.utc)
         for cls in (OdaBrowser, MathemBrowser):
-            for fault in ('', 'order', 'destination_order', 'origin', 'date', 'price', 'lost_click', 'unsettled'):
+            cases = ('', 'order', 'destination_order', 'origin', 'date', 'price', 'lost_click', 'unsettled')
+            if cls is OdaBrowser:
+                cases += ('alternate_label', 'disabled_alternate_label')
+            for fault in cases:
                 with self.subTest(provider=cls.checkout_provider, fault=fault):
                     mathem = cls is MathemBrowser
                     home = 'https://www.mathem.se/se/' if mathem else 'https://oda.com/no/'
                     checkout = home + 'checkout/confirm/?orderNumber=123456'
                     entry_url = checkout + '&modal=1&modal-id=delivery&modal-screen=calendar'
+                    entry_label = 'Ändra leveranstid' if mathem else 'Endre leveringstid'
+                    if fault in ('alternate_label', 'disabled_alternate_label'):
+                        entry_label = 'Velg annen leveringstid'
                     expected = {'checkout_url': checkout, 'delivery_text': 'Lör 12. sep 13:00 - 18:00' if mathem else 'Lør 12. sep 13:00 - 18:00'}
                     slot = {'start_at': '2026-09-12T13:00:00+02:00', 'end_at': '2026-09-12T18:00:00+02:00'}
                     browser = cls.__new__(cls)
@@ -255,7 +262,7 @@ process.stdout.write(JSON.stringify({value:JSON.parse(eval(input.script)),marked
                             data = {'script': script, 'url': url, 'phase': phase,
                                 'orderUrl': cls._order_url('999999' if fault == 'order' else '123456'),
                                 'menu': 'Visa möjliga åtgärder' if mathem else 'Vis mulige handlinger',
-                                'entry': 'Ändra leveranstid' if mathem else 'Endre leveringstid',
+                                'entry': entry_label, 'entryDisabled': fault == 'disabled_alternate_label',
                                 'heading': 'Ändra leveranstid' if mathem else 'Bytt leveringstid',
                                 'entryUrl': entry_url.replace('123456', '999999') if fault == 'destination_order' else entry_url.replace('https://', 'https://other.') if fault == 'origin' else entry_url,
                                 'header': 'sön 13 sep.' if fault == 'date' else 'lör 12 sep.' if mathem else 'lør. 12. sep.',
@@ -282,15 +289,15 @@ process.stdout.write(JSON.stringify({value:JSON.parse(eval(input.script)),marked
                     with mock.patch('oda_browser.datetime') as clock:
                         clock.now.return_value = frozen
                         clock.fromisoformat.side_effect = datetime.fromisoformat
-                        if fault:
+                        if fault not in ('', 'alternate_label'):
                             with self.assertRaises(HouseholdError):
                                 browser._navigate_delivery_change('123456', expected, slot)
                         else:
                             browser._navigate_delivery_change('123456', expected, slot)
-                    self.assertEqual(clicks.count('[data-retail-delivery-slot]'), int(fault in ('', 'lost_click', 'unsettled')))
+                    self.assertEqual(clicks.count('[data-retail-delivery-slot]'), int(fault in ('', 'alternate_label', 'lost_click', 'unsettled')))
                     if fault == 'order':
                         self.assertEqual(clicks, [])
-                    if fault in ('destination_order', 'origin'):
+                    if fault in ('destination_order', 'origin', 'disabled_alternate_label'):
                         self.assertEqual(clicks, ['[data-retail-delivery-menu]'])
 
     def test_existing_requested_review_is_reused_without_a_slot_click(self):

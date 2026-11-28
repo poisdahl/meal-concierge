@@ -298,6 +298,22 @@ class HostedOdaMoveTests(unittest.TestCase):
             self.step(old_checkout)
         self.assertEqual(self.record["status"], "move_preflight")
 
+    def test_live_homepage_menu_label_is_bound_to_the_approved_slot(self):
+        label = "Velg annen leveringstid"
+        self.assertIn(label, self.record["frame"]["native_browser"]["entry_labels"])
+        actual = self.observation()
+        actual["home_card"]["entry"]["label"] = label
+        self.assertFalse(self.step(actual))
+        self.assertFalse(self.step({"action": "approve_order_move_slot", "offer_digest": self.record["move"]["offer_digest"],
+                                    "approved_calendar_fee_ore": 0}))
+        original_label = self.observation()
+        with self.assertRaisesRegex(ValueError, "approved Oda slot offer or original order changed"):
+            self.step(original_label)
+        rechecked = self.observation()
+        rechecked["home_card"]["entry"]["label"] = label
+        self.assertTrue(self.step(rechecked))
+        self.assertEqual(self.record["frame"]["native_browser"]["entry_label"], label)
+
     def test_wrong_order_context_and_fee_drift_never_grant_staging(self):
         bad = self.observation()
         bad["order"]["deliverySlotDisplay"] = "13–15"
