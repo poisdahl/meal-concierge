@@ -8,7 +8,7 @@ import uuid
 import hosted_oda
 from hosted_oda_checkout import ACTIVE_ORDERS, INACTIVE_ORDERS, addition_url, order_slot_matches
 from hosted_oda_delivery import physical_address_fingerprint
-from hosted_oda_reduction import modification_deadline, original_window, signed_order
+from hosted_oda_reduction import effective_quantity, modification_deadline, original_window, signed_order
 from oda_browser import OdaBrowser
 from oda_checkout_observation import native_amount_minor
 from retail_mcp import retail_delivery_slot_date
@@ -191,13 +191,16 @@ def observe(record, value, key):
     extra = ("original_tab_retired",) if reading else ("delivery_change_available", "modifiable_until")
     if discarding:
         extra += ("no_active_draft",)
-    goods, binding, total, tracking = signed_order(value, key, target["order_id"], extra, readback=reading)
+    goods, binding, total, tracking = signed_order(value, key, target["order_id"], extra, readback=reading,
+                                                   allow_effective_difference=reading)
     if reading:
-        readback(record, value["receipt"], goods, binding, total, tracking, observed, discarding=discarding)
+        raw_unchanged = all(effective_quantity(item) in (None, item["quantity"]) for item in value["order"]["products"])
+        readback(record, value["receipt"], goods, binding, total, tracking, observed, discarding=discarding,
+                 raw_unchanged=raw_unchanged)
         return False
     browser = value["receipt"]
     original_start, _ = original_window(binding, observed)
-    cutoff = modification_deadline(value, default=original_start)
+    cutoff, _ = modification_deadline(value, default=original_start)
     if not now() < cutoff <= original_start or browser["delivery_change_available"] is not True:
         raise ValueError("the exact Oda order no longer has a verified eligible delivery change")
     baseline = {"binding": binding, "total_ore": total, "goods_sha256": hosted_oda.arguments_digest(goods), "cutoff_at": cutoff.isoformat()}
@@ -238,7 +241,7 @@ def observe(record, value, key):
     return True
 
 
-def readback(record, receipt, goods, current, total, tracking, observed, *, discarding):
+def readback(record, receipt, goods, current, total, tracking, observed, *, discarding, raw_unchanged):
     target = record["move"]
     before = target["binding"]
     retired = receipt["original_tab_retired"]
@@ -252,7 +255,7 @@ def readback(record, receipt, goods, current, total, tracking, observed, *, disc
     if tracking in ACTIVE_ORDERS and "dispatch_expires_at" in target:
         review = target["review"]
         slot = review["window"]
-        verified = (current["delivery_date"] == target["date"]
+        verified = (raw_unchanged and current["delivery_date"] == target["date"]
                     and order_slot_matches(slot, current["delivery_display"], observed)
                     and order_slot_matches(slot, current["provider_slot"], observed)
                     and total == review["amounts"]["combined_minor"]
@@ -264,7 +267,7 @@ def readback(record, receipt, goods, current, total, tracking, observed, *, disc
                             "payment_adjustment": "unknown"}
     elif discarding:
         baseline = target["baseline"]
-        if (receipt["no_active_draft"] is not True or any(current[field] != before[field] for field in
+        if (not raw_unchanged or receipt["no_active_draft"] is not True or any(current[field] != before[field] for field in
                                                           ("delivery_date", "delivery_display", "provider_slot"))
                 or total != baseline["total_ore"] or hosted_oda.arguments_digest(goods) != baseline["goods_sha256"]):
             raise ValueError("verify the exact original Oda order and closed delivery draft before abandoning it")

@@ -156,8 +156,6 @@ class HostedOrderReductionTests(unittest.TestCase):
             self.call(value)
         value = self.observation()
         value["receipt"]["modifiable_until"] = None
-        with self.assertRaisesRegex(ValueError, "missing"):
-            self.call(value)
         value["order"]["modificationDeadline"] = self.clock.return_value.isoformat()
         with self.assertRaisesRegex(ValueError, "expired"):
             self.call(value)
@@ -176,6 +174,24 @@ class HostedOrderReductionTests(unittest.TestCase):
         value["receipt"]["modifiable_until"] = cutoff
         self.assertTrue(self.call(value))
         self.assertEqual(self.record["frame"]["expires_at"], cutoff)
+
+    def test_reduction_uses_fresh_eligibility_when_the_provider_omits_its_deadline(self):
+        value = self.observation()
+        value["receipt"]["modifiable_until"] = None
+        self.assertFalse(self.call(value))
+        review = self.record["reduction"]
+        self.assertIsNone(review["review"]["modifiable_until"])
+        self.assertFalse(self.call({"action": "approve_order_reduction", "review_digest": review["review_digest"],
+                                    "approved_credit_ore": 1050}))
+        value = self.observation()
+        value["receipt"]["modifiable_until"] = None
+        value["form"]["control"]["enabled"] = False
+        with self.assertRaisesRegex(ValueError, "unique enabled"):
+            self.call(value)
+        value["form"]["control"]["enabled"] = True
+        self.assertTrue(self.call(value))
+        self.assertEqual(reduction.hosted_oda.response_time(self.record["frame"]["expires_at"]),
+                         self.clock.return_value + timedelta(seconds=45))
 
     def test_extra_dialog_terms_or_changed_terminal_address_do_not_authorize_or_retire(self):
         value = self.observation()

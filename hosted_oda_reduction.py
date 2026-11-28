@@ -95,23 +95,22 @@ def receipt(record, value, key):
     return goods, binding, total, tracking
 
 
-def modification_deadline(value, *, default=None):
-    """Use only the original order's observed amendment deadline."""
+def modification_deadline(value, *, default):
+    """Return the lease ceiling and an explicitly reported cutoff if present."""
     from hosted_oda_cart import now
 
     reported = (value["receipt"]["modifiable_until"], value["order"].get("modificationDeadline"),
                 value["tracking"].get("modificationDeadline"))
     deadlines = {hosted_oda.response_time(stamp) for stamp in reported if stamp is not None}
-    if not deadlines and default is not None:
-        # The caller has checked the exact order's enabled control. Its original
-        # delivery start bounds the lease when the merchant supplied no cutoff.
-        deadlines.add(default)
-    if len(deadlines) != 1:
-        raise ValueError("the Oda order modification deadline is missing or ambiguous")
-    deadline = deadlines.pop()
+    if len(deadlines) > 1:
+        raise ValueError("the Oda order modification deadline is ambiguous")
+    reported_deadline = next(iter(deadlines), None)
+    # The caller also checks current order-specific eligibility. The original
+    # delivery start is a lease ceiling when the merchant reports no cutoff.
+    deadline = reported_deadline or default
     if deadline <= now():
         raise ValueError("the Oda order modification deadline expired")
-    return deadline.astimezone(timezone.utc)
+    return deadline.astimezone(timezone.utc), reported_deadline is not None
 
 
 def original_window(binding, observed, *, require_future=True):
@@ -335,15 +334,15 @@ def observe(record, value, key):
                             "quantity_change_verified": record["status"] == "reduction_verified"}
         record.pop("frame")
         return False
-    deadline = modification_deadline(value)
     start, end = original_window(binding, observed)
+    deadline, provider_reported = modification_deadline(value, default=start)
     if deadline > start:
         raise ValueError("the Oda order modification deadline exceeds the start of its original delivery window")
     review, after, wanted = review_form(record, value["form"], goods, binding, total)
     initial_observed = hosted_oda.response_time(value["form"]["initial_observed_at"])
     if not first <= initial_observed <= observed:
         raise ValueError("read every effective Oda quantity in this frame before staging the reduction")
-    review["modifiable_until"] = deadline.isoformat()
+    review["modifiable_until"] = deadline.isoformat() if provider_reported else None
     digest = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "account": record["account"],
                                          "binding": binding, "goods": goods, "review": review})
     checked = now()

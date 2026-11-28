@@ -515,10 +515,10 @@ def reconcile_discrepancy(store, record, observed, accepted, *, items_match, amo
                "reservation_ore": observed["reservation_ore"],
                "product_subtotal_ore": observed["product_subtotal_ore"],
                "delivered": delivered, "window_verified": observed["slot_ref"] is not None}
-    if "delivery_change" in record:
+    if "delivery_change" in record or delivered:
         outcome["slot_ref"] = observed["slot_ref"]
-        if delivered:
-            outcome["delivery_day"] = observed["delivery_day"]
+    if delivered:
+        outcome["delivery_day"] = observed["delivery_day"]
     digest = delivery.digest({"edit_id": record["edit_id"], "review_digest": record.get("review_digest"),
                               "outcome": outcome})
     previous = record.get("discrepancy")
@@ -592,22 +592,16 @@ def reconcile(host, store, record, action, accepted):
             delivered = observed.get("status") == "delivered"
             wanted_slot = target_window(record)
             exact_window = observed["slot_ref"] == wanted_slot
-            date_only = (delivered and observed["slot_ref"] is None
-                         and observed["delivery_day"] == wanted_slot[len("meny:"):].split("T", 1)[0])
             has_ack = has_update_ack(record)
             if (observed["address_sha256"] != original["address_sha256"]
                     or (observed["edit_code_sha256"] != original["edit_code_sha256"] and not (has_ack or delivered))):
                 raise HouseholdError("the exact original MENY order, address or window changed during readback")
-            if not exact_window and not date_only:
-                original_day = original["slot_ref"][len("meny:"):].split("T", 1)[0]
-                if "delivery_change" in record:
-                    if delivered and observed["delivery_day"] == original_day:
-                        return reconcile_discrepancy(store, record, observed, accepted, items_match=None, amounts_match=None)
-                    if observed["slot_ref"] == original["slot_ref"]:
-                        return output(record, observed=False, delivery_match=False)
-                raise HouseholdError("the observed MENY delivery does not match the approved window")
-            if delivered and (not has_ack or date_only):
+            if delivered and (not exact_window or not has_ack):
                 return reconcile_discrepancy(store, record, observed, accepted, items_match=None, amounts_match=None)
+            if not exact_window:
+                if "delivery_change" in record and observed["slot_ref"] == original["slot_ref"]:
+                    return output(record, observed=False, delivery_match=False)
+                raise HouseholdError("the observed MENY delivery does not match the approved window")
             if record["status"] not in {"edit_owner_pending", "edit_native_pending"}:
                 raise HouseholdError("no original MENY owner handoff to reconcile")
             reviewed = record["quote"]

@@ -11,6 +11,7 @@ from meny import CHECKOUT_URL
 
 STATE_KEY = "native_meny_checkout"
 ACTIONS = {"prepare_native", "submit_native", "request_vipps", "reconcile_native"}
+FINISHED = {"checkout_confirmed", "checkout_not_submitted", "checkout_order_cancelled", "checkout_order_delivered_unverified"}
 READS_BY_ACTION = {
     "request_vipps": {"observe_meny_vipps_form", "send_meny_vipps_request", "observe_meny_payment_outcome"},
     "reconcile_native": {"observe_meny_payment_outcome", "read_meny_checkout_receipt"},
@@ -81,8 +82,7 @@ def handle(host, store, request, command_id):
     if action == "submit_native":
         return submit(host, store, record, request)
     if record["status"] != "checkout_pending":
-        if action == "reconcile_native" and record["status"] in {"checkout_confirmed", "checkout_not_submitted",
-                                                                 "checkout_order_cancelled"}:
+        if action == "reconcile_native" and record["status"] in FINISHED:
             return {**view(record), "observation_scope": "historical"}
         raise HouseholdError("the original MENY checkout has no pending payment")
     if action == "request_vipps":
@@ -138,17 +138,23 @@ def reconcile(host, store, record):
     order_id = record["order_id"]
     result = host.exchange("read_meny_checkout_receipt", {"order_id": order_id})
     fields = {"url", "order_id", "authenticated", "account_sha256", "status"}
-    cancelled = result.get("status") == "cancelled"
-    if not cancelled:
+    status = result.get("status")
+    if status == "delivered":
+        fields.add("no_payment_pending")
+    elif status != "cancelled":
         fields |= {"address_sha256", "slot_ref", "delivery_display", "reservation_ore", "items_complete", "item_count", "items"}
     dots.object_fields(result, fields, fields)
     edit.check_account(host, result)
     if result["order_id"] != order_id or result["url"] not in {
             f"https://meny.no/{prefix}profil/nettbutikk/bestilling/{order_id}" for prefix in ("", "trumf-")}:
         raise HouseholdError("the MENY receipt does not identify the exact original purchase")
-    if cancelled:
+    if status == "cancelled":
         return close_order(store, record, "checkout_order_cancelled")
-    if (result["status"] not in {"confirmed", "editable"} or result["address_sha256"] != quote["address_sha256"]
+    if status == "delivered":
+        if result["no_payment_pending"] is not True:
+            raise HouseholdError("verify the original MENY delivery and that its payment is no longer pending")
+        return close_order(store, record, "checkout_order_delivered_unverified")
+    if (status not in {"confirmed", "editable"} or result["address_sha256"] != quote["address_sha256"]
             or edit.window(result["slot_ref"], result["delivery_display"]) != quote["delivery"]["slot_ref"]
             or type(result["reservation_ore"]) is not int or result["reservation_ore"] != quote["reservation_ore"]
             or result["items_complete"] is not True):

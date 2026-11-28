@@ -1,4 +1,5 @@
 """Launch the native MENY household with its originally selected installed release."""
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -10,14 +11,16 @@ from runtime_ownership import file_lock
 
 
 PIN = "native-meny-program.json"
+BOUND_PIN = "native-meny-connected-program.json"
 ACTIONS = ("init", "call", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab", "use-current")
 
 
-def pinned_release(home, code_root):
-    pin = install.bounded_json(home / PIN)
+def pinned_release(home, code_root, pin_name=PIN):
+    root = home / ("native-meny" if pin_name == PIN else "native-meny-connected")
+    pin = install.bounded_json(home / pin_name)
     if (not isinstance(pin, dict) or set(pin) != {"format", "root", "release", "build", "phase"}
-            or type(pin["format"]) is not int or pin["format"] != 1 or pin["phase"] not in ("initializing", "ready")
-            or pin["root"] != str(home / "native-meny") or not isinstance(pin["build"], dict)
+            or type(pin["format"]) is not int or pin["format"] not in (1, 2)
+            or pin["phase"] not in ("initializing", "ready") or pin["root"] != str(root) or not isinstance(pin["build"], dict)
             or not isinstance(pin["release"], str) or not re.fullmatch(r"release-[a-f0-9]{32}", pin["release"])):
         raise ValueError("the original native MENY program pin changed")
     release = code_root / pin["release"]
@@ -26,8 +29,8 @@ def pinned_release(home, code_root):
     return release, pin
 
 
-def verified_pin(home, code_root, current, build):
-    release, pin = pinned_release(home, code_root)
+def verified_pin(home, code_root, current, build, pin_name=PIN):
+    release, pin = pinned_release(home, code_root, pin_name)
     identity = build if release == current else install.candidate_identity(release)
     if identity != pin["build"]:
         raise ValueError("the pinned native MENY executable changed; restore its verified release")
@@ -35,11 +38,25 @@ def verified_pin(home, code_root, current, build):
 
 
 def discovery(home, meta, current, build):
-    release = current
-    result = {"command": "native-meny", "root": str(home / "native-meny"), "actions": list(ACTIONS)}
-    if os.path.lexists(home / PIN):
+    result = describe(home, meta, current, build, PIN)
+    if os.path.lexists(home / BOUND_PIN):
+        result["bound_household"] = describe(home, meta, current, build, BOUND_PIN)
+    elif result["status"] == "pinned":
         try:
-            release, pin = verified_pin(home, Path(meta["code_root"]), current, build)
+            if original_unbound(home):
+                result["bound_household"] = describe(home, meta, current, build, BOUND_PIN)
+        except (OSError, ValueError, RuntimeError):
+            pass  # Discovery can still report the program pin when original state is unavailable.
+    return result
+
+
+def describe(home, meta, current, build, pin_name):
+    release = current
+    root = home / ("native-meny" if pin_name == PIN else "native-meny-connected")
+    result = {"command": "native-meny", "root": str(root), "actions": list(ACTIONS)}
+    if os.path.lexists(home / pin_name):
+        try:
+            release, pin = verified_pin(home, Path(meta["code_root"]), current, build, pin_name)
         except (OSError, ValueError, RuntimeError) as exc:
             return {**result, "status": "pin_unavailable", "error": str(exc)}
         result.update(status="pinned" if pin["phase"] == "ready" else "initializing",
@@ -64,13 +81,30 @@ def verify_native_root(root):
 
     dots.existing_root(root / "calls")
     data = on_demand._read_file(root / "config.json", native.MAX_LINE)
-    _, state, _ = native.load_bound_state(root, data, native.configuration(on_demand._json(data)))
+    config = native.configuration(on_demand._json(data))
+    _, state, active = native.load_bound_state(root, data, config)
     if state.get("version") != native.STATE_VERSION:
         raise ValueError("the installed MENY program cannot verify this native household state version")
+    with ExitStack() as stack:
+        native.native_ownership(stack, root, config, new=False,
+                                active_tab=active["browser_binding"]["tab_id"] if active != config else None)
     return state
 
 
-def switch_program(root, home, pin):
+def original_unbound(home):
+    from clients import dots_session as native
+    import on_demand
+
+    root = home / "native-meny"
+    with native_root_lock(root):
+        config = native.configuration(on_demand._json(on_demand._read_file(root / "config.json", native.MAX_LINE)))
+        if config.get("browser_binding") is not None:
+            return False
+        verify_native_root(root)
+        return True
+
+
+def switch_program(root, pin_path, pin):
     from clients import dots, dots_meny_checkout as checkout, dots_meny_delivery as delivery, dots_meny_edit as edit
 
     with native_root_lock(root):
@@ -84,40 +118,59 @@ def switch_program(root, home, pin):
                 or state.get("managed_product_apply_fence") or edit.active(state) or live_review
                 or delivery_record.get("status") in delivery.PENDING or purchase.get("status") == "checkout_pending"):
             raise ValueError("resolve the original native MENY operation before switching its installed program")
-        install.write_json(home / PIN, pin)
+        install.write_json(pin_path, pin)
 
 
 def launch(home, meta, current, build, action, root):
     root = Path(root) if root is not None else home / "native-meny"
-    if root != home / "native-meny":
-        raise ValueError("use the native MENY root discovered for this planning home")
     code = Path(meta["code_root"])
-    selected = {"format": 1, "root": str(root), "release": current.name, "build": build, "phase": "ready"}
-    if not os.path.lexists(home / PIN):
+    if root == home / "native-meny":
+        pin_name = PIN
+    elif root == home / "native-meny-connected":
+        pin_name = BOUND_PIN
+        if not os.path.lexists(home / pin_name):
+            _, original = verified_pin(home, code, current, build)
+            if original["phase"] != "ready" or not original_unbound(home):
+                raise ValueError("the connected sibling requires the original unbound native MENY household")
+    else:
+        raise ValueError("use the native MENY root discovered for this planning home")
+    pin_path = home / pin_name
+    selected = {"format": 2, "root": str(root), "release": current.name, "build": build, "phase": "ready"}
+    if not os.path.lexists(pin_path):
         if action != "init" or os.path.lexists(root):
             raise ValueError("use init for a new native MENY root; existing standalone roots keep their original runner")
-        install.write_json(home / PIN, {**selected, "phase": "initializing"})
-    release, pin = verified_pin(home, code, current, build)
-    if pin["phase"] == "initializing" and os.path.lexists(root):
-        # The native init may have finished immediately before the launcher stopped.
+        install.write_json(pin_path, {**selected, "phase": "initializing"})
+    release, pin = verified_pin(home, code, current, build, pin_name)
+    selected["format"] = pin["format"]
+    if (pin["phase"] == "initializing" and os.path.lexists(root)
+            and not (action == "init" and pin["format"] == 2)):
+        from clients import dots, dots_session as native
+        import on_demand
+
         with native_root_lock(root):
             verify_native_root(root)
+            if pin["format"] == 2:
+                data = on_demand._read_file(root / "config.json", native.MAX_LINE)
+                expected = {"root": str(root), "config_sha256": dots.digest(data)}
+                if on_demand._read_file(native.installed_intent_path(root), native.MAX_LINE) != dots.encoded(expected):
+                    raise ValueError("the original installed MENY initialization intent changed")
             pin = {**pin, "phase": "ready"}
-            install.write_json(home / PIN, pin)
+            install.write_json(pin_path, pin)
     if pin["phase"] == "ready" and action == "init":
         raise ValueError("the original MENY household is already registered; restore it if its files are missing")
     if pin["phase"] == "initializing" and action != "init":
         raise ValueError("finish the original MENY initialization before using this household")
     if action == "use-current":
         if pin != selected:
-            switch_program(root, home, selected)
+            switch_program(root, pin_path, selected)
         else:
             with native_root_lock(root):
                 verify_native_root(root)
         return {"ok": True, "status": "native_program_selected", "root": str(root), "build": build}, 0
     # Forward the existing bidirectional host protocol and let the child own stdout.
+    child_action = "init-installed" if action == "init" and pin["format"] == 2 else action
     result = subprocess.run([release / "venv/bin/python", "-I", "-B", release / "clients/dots_session.py",
-                             action, "--root", root])
+                             child_action, "--root", root])
     if action == "init" and result.returncode == 0:
-        install.write_json(home / PIN, {**pin, "phase": "ready"})
+        install.write_json(pin_path, {**pin, "phase": "ready"})
     return None, result.returncode

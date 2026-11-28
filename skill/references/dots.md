@@ -11,8 +11,9 @@ provider is ambiguous, find the intended binding before invoking a tool.
 ```
 
 Discover the household, build and installed skill with `tools`. Use the
-operations it lists. Take the action and arguments from the shared skill and `docs/reference.md` in
-the retained source checkout at the reported commit. For example,
+operations it lists. Read `guides.reference` and `guides.dots` from that
+result for the installed request contracts. If an older build omits `guides`,
+use its original retained checkout at the reported commit. For example,
 `meal_concierge_status` becomes
 `{"operation":"status"}`. Use `{"operation":"recipes","action":"import",…}`
 for recipe import, `recipes.save` for a reviewed discovery, `menu.get` for the
@@ -35,7 +36,10 @@ goods. An affirmative cancellation can verify the displayed status. An absent
 marker leaves it unknown. A fresh observation uses a new command UUID.
 
 For current MENY cart or order reads while an original write is pending, use
-`clients/dots_session.py observe` as documented in `docs/dots.md`. Work in a
+the installed `native-meny observe` with the same planning `--home`. Read the
+guide returned in `native_meny.guide` for the issuing release. Standalone
+legacy roots use their original `clients/dots_session.py observe` command.
+Work in a
 separate tab on the same verified cloud browser and account. Follow the emitted
 read frames and read the first displayed receipt only if requested. Present
 the results as current rendered observations. Preserve the original pending
@@ -51,7 +55,7 @@ archiving that exact eligible MENY attempt with its historical outcome unknown.
 Verify that the earlier reply window expired, the executor stopped and its old
 tab was retired. The reset flags record your attestation of those checks and
 the owner's approval. Follow the fresh same-account empty-cart checks in
-`docs/dots.md`, retain the original receipts, and leave writes disabled.
+the original MENY guide, retain the original receipts, and leave writes disabled.
 
 When the owner approves archiving an exact failed removal after a separately
 restored single-unit MENY test cart, follow `cart.accept_current` in the Dots
@@ -60,8 +64,8 @@ Record the historical outcome as unknown and keep the original records.
 
 When discovery returns `provider:"oda"` and `transport:"hosted_mcp"`, bind
 this installation to its reported official Oda plugin. Use the discovered
-cart, catalog, delivery and order read actions documented in `docs/dots.md`
-in the retained source checkout. Start with `call` and the exact read request.
+cart, catalog, delivery and order read actions in `guides.dots`. Start with
+`call` and the exact read request.
 Invoke only the emitted tool in the attached plugin. Run `complete-hosted
 REQUEST_UUID` with the structured reply on stdin. Treat the response and its
 observation time as host-reported. The runtime checks the plugin entry and the
@@ -71,8 +75,8 @@ for a fresh read after expiry. If the plugin is unavailable, use the private
 ChatGPT authorization for that original entry. Checkout uses the Dot's
 signed-in Oda cloud browser.
 
-For delivery selection, follow the Oda reservation workflow in the retained
-source’s `docs/dots.md`. Review one exact date, window and listed fee. Wait
+For delivery selection, follow the Oda reservation workflow in the installed
+guide. Review one exact date, window and listed fee. Wait
 for the owner’s explicit reservation approval before `approve_delivery`.
 Only a fresh one-shot `dispatch: true` grants the actual reservation. Finish
 the independent readback in the original account. A historical or uncertain
@@ -97,8 +101,13 @@ for the exact order has `handoff_ready: true` and includes `items` in
 and use the approved browser flow. Check a fresh merchant receipt for the same
 order and current tracking before reporting an update.
 
+Use the discovered `order_reduction_start` or `order_delivery_move_start` for
+one eligible existing-order change. Follow the installed Oda guide for the
+exact original order, price adjustment, owner approvals and one-time frames.
+Read the exact changed order independently. An unresolved read stays pending.
+
 For saved-menu Oda shopping, use the discovered `menu_shopping_command`
-and the saved-menu workflow in the retained source’s `docs/dots.md`.
+and the saved-menu workflow in the installed guide.
 Use `shopping_list.get` in the original planning home. Resolve or review
 its stock rows, select exact Oda matches for measured requirements, and
 show the packages already in the cart, the proposed additions, merchandise
@@ -113,7 +122,7 @@ writes out of scheduled planning.
 
 When the owner explicitly designates the connected active cart for one
 reversible product test and discovery shows `cart_write_command`, use the
-same UUID and the one-item test workflow in the retained source’s `docs/dots.md`.
+same UUID and the one-item test workflow in the installed guide.
 Use the original attached mutation response and independent cart reads
 before each next stage. Stop on an unknown ending. Keep test writes out of
 scheduled planning.
@@ -140,12 +149,12 @@ read supplied attachments on the cloud computer before passing a transcript.
 
 For a plan-only native schedule, name the planning household, task and chat in
 the schedule. Reuse the same installed paths on its later turn. Check the
-destination for the actual result. For the separate native MENY interface, follow its
-account binding and original receipt recovery in the Dots guide for this
-commit. Review an exact calendar window and obtain reservation approval before
+destination for the actual result. For the separate native MENY interface,
+follow account binding and receipt recovery in `native_meny.guide`. Review an
+exact calendar window and obtain reservation approval before
 `delivery.select`. Use the verified MENY tab for `checkout.prepare_native`,
 `submit_native`, `request_vipps` and `reconcile_native` as described in the
-[MENY Vipps protocol](../../docs/dots.md#dot-operated-meny-vipps-checkout-and-order-updates).
+installed MENY Vipps protocol.
 For one eligible order edit, use `orders.change_begin`, `change_review`,
 `change_submit` and `change_reconcile`. Bind the original product before a
 reduction and obtain approval for the exact slot before moving delivery. Use

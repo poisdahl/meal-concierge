@@ -14,6 +14,7 @@ import select
 import stat
 import sys
 import termios
+import tempfile
 import time
 from urllib.parse import parse_qsl, urlsplit
 import uuid
@@ -809,7 +810,8 @@ def sync_native_record(path):
         os.close(descriptor)
 
 
-def native_ownership(stack, root, config, *, new, active_tab=None, observation_tab=None, reserving=False):
+def native_ownership(stack, root, config, *, new, active_tab=None, observation_tab=None, reserving=False,
+                     before_claim=None):
     binding = config.get("browser_binding")
     if binding is None:
         return
@@ -837,10 +839,12 @@ def native_ownership(stack, root, config, *, new, active_tab=None, observation_t
         path = registry / (target + ".json")
         if not (new and not os.path.lexists(path)) and on_demand._read_file(path, MAX_LINE) != dots.encoded(owner):
             raise HouseholdError("native browser/cart target belongs to another original core household")
+    if before_claim is not None:
+        before_claim()
     for target in targets:
         path = registry / (target + ".json")
-        if new and not os.path.lexists(path):
-            dots.exclusive_json(path, owner, MAX_LINE)
+        if new:
+            publish_native_record(path, owner)
     if observation:
         path = registry / (observation + ".json")
         if os.path.lexists(path) and (not reserving or on_demand._read_file(path, MAX_LINE) != dots.encoded(owner)):
@@ -855,7 +859,8 @@ def lock_core_files(stack, state, *, new=False):
         stack.enter_context(file_lock(state / name))
 
 
-def application(root, config, reader, command_id, deadline, *, new=False, request=None, active_config=None):
+def application(root, config, reader, command_id, deadline, *, new=False, request=None, active_config=None,
+                ownership_root=None, before_claim=None):
     state = root / "state"
     if not new:
         dots.existing_root(state)
@@ -865,7 +870,8 @@ def application(root, config, reader, command_id, deadline, *, new=False, reques
     try:
         active = config if active_config is None else active_config
         active_tab = active["browser_binding"]["tab_id"] if active != config else None
-        native_ownership(stack, root, config, new=new, active_tab=active_tab)
+        native_ownership(stack, root if ownership_root is None else ownership_root, config, new=new,
+                         active_tab=active_tab, before_claim=before_claim)
         lock_core_files(stack, state, new=new)
         store = StateStore(state, {"household": config["household"], "provider": "meny"})
         if new:
@@ -885,11 +891,17 @@ def application(root, config, reader, command_id, deadline, *, new=False, reques
         raise
 
 
-def init(root, value, reader):
+def installed_intent_path(root):
+    return root.with_name(root.name + "-init-intent.json")
+
+
+def init(root, value, reader, *, installed=False):
     config = configuration(value)
     root = Path(root).absolute()
     if root.parent.resolve(strict=True) != root.parent:
         raise ValueError("core root parent must be canonical")
+    if installed and config.get("browser_binding") is None:
+        raise ValueError("installed MENY initialization requires the verified browser/account/cart binding")
     if config.get("target_registry"):
         registry = Path(config["target_registry"])
         if registry == root or root in registry.parents:
@@ -897,16 +909,50 @@ def init(root, value, reader):
         legacy = Path.home() / ".meal-concierge-dots-targets"
         if registry != legacy and os.path.lexists(legacy):
             raise HouseholdError("original HOME target registry exists; do not select another ownership namespace")
-    root.mkdir(mode=0o700)
-    on_demand._sync_directory(root.parent)
-    with file_lock(root / "command.lock"):
-        dots.exclusive_json(root / "config.json", config, MAX_LINE)
-        (root / "calls").mkdir(mode=0o700)
-        on_demand._sync_directory(root)
-        stack, app = application(root, config, reader, "init", time.monotonic() + 60, new=True)
-        with stack:
-            return {"health": app.handle({"operation": "health"}),
-                    "setup": app.handle({"operation": "setup", "action": "show"})}
+    with ExitStack() as work:
+        directory = root
+        before_claim = None
+        if installed:
+            intent = target_owner(root, config)
+            path = installed_intent_path(root)
+            if os.path.lexists(path) and on_demand._read_file(path, MAX_LINE) != dots.encoded(intent):
+                raise ValueError("resume with the original installed MENY initialization configuration")
+            if os.path.lexists(root):
+                # The rename may have committed just before the launcher's receipt.
+                dots.existing_root(root)
+                on_demand._read_file(root / "command.lock", 0)
+                work.enter_context(file_lock(root / "command.lock"))
+                data = on_demand._read_file(root / "config.json", MAX_LINE)
+                if (on_demand._read_file(path, MAX_LINE) != dots.encoded(intent) or data != dots.encoded(config)
+                        or any(dots.existing_root(root / "calls").iterdir())):
+                    raise ValueError("the original installed MENY initialization has already been used or changed")
+                load_bound_state(root, data, config)
+                stack, app = application(root, config, reader, "init", time.monotonic() + 60)
+                work.enter_context(stack)
+                return {"health": app.handle({"operation": "health"}),
+                        "setup": app.handle({"operation": "setup", "action": "show"})}
+            # Bind the approved input before the first immutable account claim. The
+            # staged database is never addressable through the installed launcher.
+            before_claim = lambda: publish_native_record(path, intent)
+            temporary = work.enter_context(tempfile.TemporaryDirectory(dir=root.parent, prefix="." + root.name + "-"))
+            directory = Path(temporary) / "household"
+        directory.mkdir(mode=0o700)
+        on_demand._sync_directory(directory.parent)
+        work.enter_context(file_lock(directory / "command.lock"))
+        dots.exclusive_json(directory / "config.json", config, MAX_LINE)
+        (directory / "calls").mkdir(mode=0o700)
+        on_demand._sync_directory(directory)
+        stack, app = application(directory, config, reader, "init", time.monotonic() + 60, new=True,
+                                 ownership_root=root, before_claim=before_claim)
+        work.enter_context(stack)
+        result = {"health": app.handle({"operation": "health"}),
+                  "setup": app.handle({"operation": "setup", "action": "show"})}
+        if installed:
+            if os.path.lexists(root):
+                raise ValueError("the original installed MENY household already exists")
+            directory.rename(root)
+            on_demand._sync_directory(root.parent)
+        return result
 
 
 def observation_tab_id(value):
@@ -1670,7 +1716,7 @@ def command(root, value, reader):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "call", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab"))
+    parser.add_argument("action", choices=("init", "init-installed", "call", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab"))
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "inspect-cart":
@@ -1686,8 +1732,8 @@ def execute(args, reader):
             result = {"ok": True, "result": inspect_cart(args.root)}
         else:
             value = reader.line(time.monotonic() + 60)
-            if args.action == "init":
-                result = {"ok": True, "result": init(args.root, value, reader)}
+            if args.action in {"init", "init-installed"}:
+                result = {"ok": True, "result": init(args.root, value, reader, installed=args.action == "init-installed")}
             elif args.action == "observe":
                 result = {"ok": True, "result": current_account_observation(args.root, value, reader)}
             elif args.action == "reset-legacy-cart":

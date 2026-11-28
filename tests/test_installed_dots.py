@@ -12,6 +12,7 @@ import build_identity
 import install
 import installed_dots
 import runtime_retention
+from clients import dots, dots_session
 
 
 class InstalledDotsTests(unittest.TestCase):
@@ -23,6 +24,9 @@ class InstalledDotsTests(unittest.TestCase):
         self.home = self.root / "planning"
         self.home.mkdir(mode=0o700)
         self.native = self.home / "native-meny"
+        self.config = {"household": "Synthetic MENY", "browser_binding": {
+            "origin": "https://meny.no", "browser_id": "synthetic-browser", "tab_id": "synthetic-tab",
+            "account_sha256": "a" * 64, "cart_context_sha256": "b" * 64}}
 
     def stage(self):
         with patch.object(install, "run"), patch.object(install, "executable", return_value="uv"):
@@ -46,10 +50,10 @@ class InstalledDotsTests(unittest.TestCase):
             "paths": {"config": str(config), "state": str(self.home / "state")},
         })
 
-    def native_call(self, action, value=None):
+    def native_call(self, action, value=None, *, root=None):
         current = self.code / "current"
         result = subprocess.run([current / "venv/bin/python", "-I", "-B", current / "foreground.py", "--home",
-                                 self.home, "native-meny", action], cwd=self.root, timeout=60,
+                                 self.home, "native-meny", action, *(["--root", root] if root else [])], cwd=self.root, timeout=60,
                                 input=json.dumps(value) + "\n" if value else "", text=True, capture_output=True,
                                 env={**os.environ, "HOME": str(self.root)})
         self.assertTrue(result.stdout, result.stderr)
@@ -59,10 +63,27 @@ class InstalledDotsTests(unittest.TestCase):
         first, original = self.stage()
         self.select(first, original)
         code, replies = self.native_call("init", {"household": "Synthetic MENY"})
+        self.assertEqual(code, 1)
+        self.assertIn("requires the verified", replies[-1]["error"])
+        self.assertFalse(self.native.exists())
+        code, replies = self.native_call("init", self.config)
         self.assertEqual(code, 0, replies)
         self.assertEqual([reply["kind"] for reply in replies], ["core_ready", "core_result"])
         manifest = install.bounded_json(self.home / installed_dots.PIN)
         self.assertEqual(manifest["release"], first.name)
+        # Lose just the launcher's final reply, after atomic publication.
+        initializing = {**manifest, "phase": "initializing"}
+        install.write_json(self.home / installed_dots.PIN, initializing)
+        marker = dots_session.installed_intent_path(self.native)
+        marker_bytes = marker.read_bytes()
+        marker.unlink()
+        self.assertEqual(self.native_call("use-current")[0], 1)
+        self.assertEqual(self.native_call("init", self.config)[0], 1)
+        self.assertEqual(install.bounded_json(self.home / installed_dots.PIN), initializing)
+        marker.write_bytes(marker_bytes)
+        self.assertEqual(self.native_call("init", {**self.config, "household": "Changed"})[0], 1)
+        self.assertEqual(self.native_call("init", self.config)[0], 0)
+        self.assertEqual(install.bounded_json(self.home / installed_dots.PIN), manifest)
         statefile = self.native / "state/state.json"
         state = json.loads(statefile.read_text())
         state["pending_checkout"] = {"status": "uncertain"}
@@ -97,6 +118,49 @@ class InstalledDotsTests(unittest.TestCase):
         self.assertEqual(self.native_call("use-current")[0], 1)
         self.assertEqual(self.native_call("init", {"household": "Synthetic MENY"})[0], 1)
         self.assertFalse(self.native.exists())
+
+    def test_connected_sibling_keeps_old_unbound_household_and_pins_both_programs(self):
+        first, original = self.stage()
+        self.select(first, original)
+        with patch.dict(os.environ, HOME=str(self.root)):
+            dots_session.init(self.native, {"household": "Existing pilot menus"}, None)
+        old_pin = {"format": 1, "root": str(self.native), "release": first.name, "build": original, "phase": "ready"}
+        install.write_json(self.home / installed_dots.PIN, old_pin)
+        old_files = {p: p.read_bytes() for p in self.native.rglob("*") if p.is_file()}
+        second, newer = self.stage()
+        self.select(second, newer)
+        meta = install.bounded_json(self.home / "runtime.json")
+        discovery = installed_dots.discovery(self.home, meta, second, newer)
+        sibling = Path(discovery["bound_household"]["root"])
+        self.assertEqual(discovery["guide"], str(first / "docs/dots.md"))
+        self.assertEqual(discovery["bound_household"]["guide"], str(second / "docs/dots.md"))
+        self.assertEqual(self.native_call("init", self.config, root=sibling)[0], 0)
+        self.assertEqual(self.native_call("use-current", root=sibling)[0], 0)
+        self.assertEqual(install.bounded_json(sibling / "config.json"), self.config)
+        self.assertEqual(install.bounded_json(self.home / installed_dots.PIN), old_pin)
+        self.assertEqual({p: p.read_bytes() for p in self.native.rglob("*") if p.is_file()}, old_files)
+        third, latest = self.stage()
+        self.select(third, latest)
+        for release in (first, second):
+            os.utime(release, (1, 1))
+        rows = runtime_retention.inventory(self.home, install.bounded_json(self.home / "runtime.json"), 1)["rows"]
+        self.assertFalse({first.name, second.name} & {row["id"] for row in rows})
+
+    def test_interrupted_staged_init_keeps_original_registry_intent_and_can_finish(self):
+        with patch.dict(os.environ, HOME=str(self.root)):
+            with patch.object(dots_session.Application, "handle", side_effect=OSError("fixture interruption")):
+                with self.assertRaisesRegex(OSError, "fixture interruption"):
+                    dots_session.init(self.native, self.config, None, installed=True)
+            self.assertFalse(self.native.exists())
+            intent = dots_session.target_owner(self.native, self.config)
+            self.assertEqual(install.bounded_json(dots_session.installed_intent_path(self.native)), intent)
+            registry = self.root / ".meal-concierge-dots-targets"
+            self.assertEqual([install.bounded_json(p) for p in registry.glob("*.json")], [intent, intent])
+            with self.assertRaisesRegex(ValueError, "original installed MENY initialization"):
+                dots_session.init(self.native, {**self.config, "household": "Another"}, None, installed=True)
+            dots_session.init(self.native, self.config, None, installed=True)
+            self.assertTrue(installed_dots.verify_native_root(self.native))
+            self.assertEqual(dots.encoded(self.config), (self.native / "config.json").read_bytes())
 
     def test_package_files_guides_and_clean_layout_are_part_of_the_build(self):
         release, identity = self.stage()

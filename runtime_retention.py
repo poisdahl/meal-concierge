@@ -116,10 +116,11 @@ def inventory(home, meta, days):
         if (home / name).exists():
             raise RuntimeError('resolve interrupted maintenance before retention')
     protected = {Path(meta['release']).resolve(), (code / 'current').resolve()}
-    from installed_dots import PIN, pinned_release
-    if os.path.lexists(home / PIN):
-        release, _ = pinned_release(home, code)
-        protected.add(release.resolve())
+    from installed_dots import BOUND_PIN, PIN, pinned_release
+    for pin_name in (PIN, BOUND_PIN):
+        if os.path.lexists(home / pin_name):
+            release, _ = pinned_release(home, code, pin_name)
+            protected.add(release.resolve())
     if meta.get('previous_release'):
         protected.add(Path(meta['previous_release']).resolve())
     rr = home / 'rollback.json'

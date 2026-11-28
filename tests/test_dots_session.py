@@ -2350,6 +2350,9 @@ raise SystemExit(client.main())
                           "address_sha256": "c" * 64, "slot_ref": slot_ref, "delivery_display": live["display"],
                           "reservation_ore": 6900, "items_complete": True, "item_count": 1,
                           "items": [{"identity": "Synthetic oats", "quantity": 1}]}
+                if live.get("delivered"):
+                    result = {key: result[key] for key in ("url", "order_id", "authenticated", "account_sha256")}
+                    result.update(status="delivered", no_payment_pending=live.get("no_payment_pending", True))
             else:
                 return ordinary(frame)
             return self.native_payment_reply(frame, result)
@@ -2408,6 +2411,26 @@ raise SystemExit(client.main())
         self.assertEqual(confirmed["result"]["status"], "checkout_confirmed")
         self.assertFalse(confirmed["result"]["dispatch"])
         self.assertIsNone(self.state()["pending_checkout"])
+
+    def test_native_meny_checkout_retires_a_known_delivered_order_with_unknown_settlement(self):
+        live, host = self.native_checkout_host()
+        code, prepared = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)
+        self.assertEqual(code, 0, prepared)
+        review = prepared["result"]
+        ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
+        submit = {**ref, "action": "submit_native", "review_digest": review["review_digest"], "approved_reservation_ore": 6900}
+        self.assertEqual(self.call(submit, host=host)[0], 0)
+        reconcile = {**ref, "action": "reconcile_native"}
+        live.update(phase="merchant_confirmed", delivered=True, no_payment_pending=False)
+        self.assertEqual(self.call(reconcile, host=host)[0], 1)
+        self.assertIsNotNone(self.state()["pending_checkout"])
+        live["no_payment_pending"] = True
+        code, result = self.call(reconcile, host=host)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["result"]["status"], "checkout_order_delivered_unverified")
+        self.assertIsNone(self.state()["pending_checkout"])
+        self.assertEqual(live["merchant_clicks"], 1)
+        self.assertEqual(live["phone_clicks"], 0)
 
     def test_delivery_lost_reply_reconciles_same_selection_after_restart(self):
         reference, live, host = self.protected_delivery_host(lose_reply=True, altered_address=True)
@@ -3022,14 +3045,12 @@ raise SystemExit(client.main())
         order.update(status="delivered", slot_ref=None, reservation_ore=None, edit_code_sha256=None,
                      delivery_display=(day + timedelta(days=1)).strftime("%d.%m.%Y"))
         reconcile = {**request, "action": "change_reconcile"}
-        code, wrong = self.call(reconcile, host=host)
-        self.assertEqual(code, 1, wrong)
-        order["delivery_display"] = day.strftime("%d.%m.%Y")
         code, reported = self.call(reconcile, host=host)
         self.assertEqual(code, 0, reported)
         difference = reported["result"]["discrepancy"]
         self.assertTrue(difference["delivered"])
         self.assertFalse(difference["window_verified"])
+        self.assertEqual(difference["delivery_day"], (day + timedelta(days=1)).date().isoformat())
         code, closed = self.call({**reconcile, "accept_observed_digest": difference["digest"]}, host=host)
         self.assertEqual(code, 0, closed)
         self.assertEqual(closed["result"]["status"], "edit_original_order_delivered")

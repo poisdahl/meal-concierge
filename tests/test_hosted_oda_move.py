@@ -150,6 +150,21 @@ class HostedOdaMoveTests(unittest.TestCase):
         self.assertFalse(self.step(self.observation("discard")))
         self.assertEqual(self.record["status"], "move_aborted")
 
+    def test_effective_goods_change_blocks_verified_move_but_can_retire_delivered_order(self):
+        self.submit()
+        self.tick()
+        self.assertFalse(self.step({"action": "recheck_order_move"}))
+        current = self.observation("readback", changed=True)
+        current["order"]["products"][0]["uncreditedQuantity"] = 1
+        self.assertFalse(self.step(current))
+        self.assertEqual(self.record["status"], "move_readback")
+        self.assertFalse(self.step({"action": "recheck_order_move"}))
+        current["frame_id"] = self.record["frame"]["frame_id"]
+        current["tracking"]["status"] = "delivered"
+        self.assertFalse(self.step(current))
+        self.assertEqual(self.record["status"], "move_inactive")
+        self.assertFalse(self.record["move"]["result"]["delivery_change_verified"])
+
     def test_shared_registry_replays_neither_stage_nor_submit(self):
         build = {"source_commit": "f" * 40, "source_sha256": "e" * 64, "installed_runtime_sha256": "d" * 64}
         with tempfile.TemporaryDirectory() as directory:

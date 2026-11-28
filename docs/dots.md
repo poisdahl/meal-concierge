@@ -791,8 +791,9 @@ merchant when shown or `null` if the receipt omits it.
   `initial_observed_at`, `rows` of `name`, `initial_quantity` and
   `selected_quantity`, plus `credit_ore`, `dialog_text`, `dialog_count`,
   `warnings`, and `control` with `label`, `count`, `enabled` and `unobscured`.
-  The merchant's genuine modification deadline must be available in the
-  receipt or app. After owner approval pass `review_digest` and
+  If the merchant reports a modification deadline, include it exactly as
+  observed. Otherwise eligibility depends on the current order status and
+  its enabled removal control. After owner approval pass `review_digest` and
   `approved_credit_ore` in `approve_order_reduction`. Re-read the original
   order and form. Use a fresh final permit once and recheck its complete
   dialog and quantities at the actual click. After the permit expires use
@@ -1053,13 +1054,20 @@ The installed `native-meny` command runs the existing core directly in one
 bounded process. It keeps MENY setup, recipes, menus and shopping receipts in
 a separate native household. It starts no socket, server or browser. For a
 new MENY household, read `native_meny` from the store-free `tools` response.
-Keep its discovered root, original target registry and separate signed-in MENY
-tab. Initialize it once with your confirmed household and, for store use, the
-browser binding described below.
+Use the store-free foreground commands for planning alone. Initialize MENY
+when you want to shop and your Dot can verify its signed-in cloud browser.
+
+> Connect my signed-in MENY account in your cloud browser. Follow your installed
+> MENY guide. Verify the account and ordinary cart, preserve the existing
+> household if there is one, and read the cart through Meal Concierge before
+> enabling writes.
+
+Keep the discovered root, original target registry and separate signed-in tab.
+Pass your confirmed household and the approved browser binding described below
+as one JSON line. The new installed command requires this binding at setup.
 
 ```sh
-printf '%s\n' '{"household":"My cloud household"}' | \
-  "$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" native-meny init
+"$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" native-meny init < meny-connect.jsonl
 ```
 
 Initialization returns the core's setup question; it does not confirm default
@@ -1078,6 +1086,12 @@ Use the same launcher prefix and the discovered `observe`, `inspect-cart`,
 protocols below. For a standalone root created before the installed command,
 keep invoking that root with its original retained `clients/dots_session.py`
 and compatible Python. A new `native-meny init` is a separate household.
+If an earlier installed test left an unbound root, keep it and use the separate
+`native_meny.bound_household.root` from discovery for a new signed-in MENY household. Pass its exact
+path as `--root` for initialization, subsequent calls, and release switches.
+After an interrupted new installed setup, repeat the same initialization
+request with its original JSON. Restore the original records for an older
+partial root whose configuration or state files are missing.
 
 The request uses the existing [core contracts](reference.md). A command's
 intent is saved before execution. Reusing its UUID and identical input returns
@@ -1507,6 +1521,10 @@ Vipps on their phone. Existing owner handoff actions are also available.
    `address_sha256`, `slot_ref`, `delivery_display`, `reservation_ore`,
    `items_complete`, `item_count`, and all visible packages with
    `identity` and `quantity`.
+   If the exact linked receipt explicitly shows delivery and has no open
+   payment, report `status:"delivered"` and `no_payment_pending:true` with
+   its identity fields. This closes the original attempt with settlement
+   unverified when the active checkout breakdown is no longer visible.
 
 For an existing order update, follow the edit review below. Use
 `orders.change_submit` with the same approval fields as
