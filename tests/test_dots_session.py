@@ -2247,8 +2247,11 @@ raise SystemExit(client.main())
                           "authenticated": True, "new_cart": True}
             else:
                 return self.host(frame)
+            observed = datetime.now(timezone.utc).isoformat()
+            if operation == "review_checkout":
+                state["review_observed_at"] = observed
             return {"reply_to": frame["call_id"], "browser_binding": self.binding,
-                    "observed_at": datetime.now(timezone.utc).isoformat(), "result": result}
+                    "observed_at": observed, "result": result}
 
         return slot_ref, state, host
 
@@ -2275,6 +2278,7 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, ready)
         self.assertEqual(ready["result"]["status"], "owner_checkout_ready")
         self.assertEqual(ready["result"]["checkout_total_ore"], 6900)
+        self.assertEqual(ready["result"]["observed_at"], live["review_observed_at"])
         self.assertFalse(ready["result"]["dispatch"])
         self.assertEqual(live["writes"], 1)
 
@@ -2426,6 +2430,23 @@ raise SystemExit(client.main())
         self.assertEqual(confirmed["result"]["status"], "checkout_confirmed")
         self.assertFalse(confirmed["result"]["dispatch"])
         self.assertIsNone(self.state()["pending_checkout"])
+
+    def test_native_meny_checkout_cannot_submit_from_an_old_observation(self):
+        from unittest.mock import Mock, patch
+
+        from clients import dots_meny_checkout as checkout
+        from core import HouseholdError
+
+        now = datetime.now(timezone.utc)
+        quote = {"reservation_ore": 6900}
+        record = {"status": "checkout_review", "checkout_id": "synthetic-checkout", "review_digest": "approved-digest",
+                  "expires_at": (now + timedelta(minutes=5)).isoformat(), "tab": self.binding["tab_id"], "quote": quote}
+        review = {"quote": quote, "hold_expires_at": record["expires_at"], "observed_at": now - timedelta(seconds=80)}
+        host = Mock(config={"browser_binding": self.binding})
+        with (patch.object(checkout, "history", return_value=[]), patch.object(checkout.handoff, "checkout", return_value=review),
+              self.assertRaisesRegex(HouseholdError, "observation expired before submission")):
+            checkout.submit(host, None, record, {"review_digest": "approved-digest", "approved_reservation_ore": 6900})
+        host.dispatch_payment.assert_not_called()
 
     def test_native_meny_checkout_retires_a_known_delivered_order_with_unknown_settlement(self):
         live, host = self.native_checkout_host()

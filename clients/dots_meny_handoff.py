@@ -38,7 +38,8 @@ def checkout(host, *, native=False):
         raise HouseholdError("the MENY cart contains ambiguous product quantities")
     arguments = {"url": CHECKOUT_URL, "payment_method": "vipps", "window": selected,
                  "address_sha256": context["address_sha256"], "quantities": quantities}
-    result = host.exchange("review_meny_checkout" if native else "review_checkout", arguments)
+    result, observed = host.exchange("review_meny_checkout" if native else "review_checkout", arguments,
+                                     observation_time=True)
     if dots.timestamp(selected["start_at"]) <= datetime.now(timezone.utc):
         raise HouseholdError("the MENY checkout window expired")
     fields = {"url", "ordinary_cart", "address_sha256", "items", "payment"}
@@ -74,8 +75,9 @@ def checkout(host, *, native=False):
                           "price_rows": sorted(payment["price_rows"][1]),
                           "items": lines, "cart_items": sorted(cart["items"], key=lambda item: item["product_id"]),
                           "address_sha256": context["address_sha256"], "delivery": selected},
-                "hold_expires_at": hold_expires.isoformat()}
+                "hold_expires_at": hold_expires.isoformat(), "observed_at": observed}
     return {"status": "owner_checkout_ready", "dispatch": False, "payment_status": "unverified",
+            "observed_at": observed.isoformat(),
             "currency": "NOK", "cart_total_ore": cart_total, "checkout_total_ore": total,
             "cart_to_checkout_difference_ore": total - cart_total, "reviewed_quantities": quantities,
             "price_breakdown": breakdown, "price_breakdown_scope": breakdown["status"] if breakdown else "unverified",
@@ -109,4 +111,4 @@ def handle(host, store, request):
             or (state.get(delivery.STATE_KEY) or {}).get("status") in delivery.PENDING):
         raise HouseholdError("reconcile the original MENY operation before preparing checkout or an order change")
     result = checkout(host) if request["operation"] == "checkout" else order(host, request["order_id"])
-    return {**result, **delivery.EVIDENCE, "observed_at": datetime.now(timezone.utc).isoformat()}
+    return {"observed_at": datetime.now(timezone.utc).isoformat(), **result, **delivery.EVIDENCE}

@@ -1511,12 +1511,16 @@ Vipps on their phone. Existing owner handoff actions are also available.
 1. Call `checkout.prepare_native`. Answer `review_meny_checkout` with the
    same visible fields as `review_checkout`, plus `authenticated`,
    `account_sha256`, `hold_expires_at`, `submit_label`, and `item_lines`.
-   Verify an active hold from the merchant's real countdown. The single
-   enabled control is **Til betaling**. Each line gives the checkout's
+   Verify an active hold for that exact window. Use the merchant's expiration
+   time or calculate it from the countdown at the time you read it. If the
+   merchant does not show an active hold, stop the native checkout review.
+   Verify the single enabled **Til betaling** control. Each line gives the checkout's
    visible full package `identity`, exact `product_id`, `quantity`, and
    `unit_price_ore`. Supply every price row from the page and the full reserve.
    The read-only review frame allows up to two minutes, bounded by the command
-   deadline. The merchant hold and separate submit deadline still apply.
+   deadline. Timestamp the complete, freshly observed merchant review. The
+   submit permit expires within 45 seconds of that final observation and can
+   expire sooner with the owner approval or merchant hold.
 2. Show the owner the exact goods, delivery window, fees and reserve. On
    approval, call `checkout.submit_native` with the `checkout_id`,
    `review_digest`, and exact `approved_reservation_ore`. The history

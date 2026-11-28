@@ -101,7 +101,7 @@ def handle(host, store, request, command_id):
             return reviewed
         tab = host.config["browser_binding"]["tab_id"]
         quote = reviewed["quote"]
-        expires = min(datetime.now(timezone.utc) + timedelta(minutes=5), dots.timestamp(reviewed["hold_expires_at"]))
+        expires = min(reviewed["observed_at"] + timedelta(minutes=5), dots.timestamp(reviewed["hold_expires_at"]))
         prepared = {"status": "checkout_review", "checkout_id": command_id, "account": context, "tab": tab,
                     "quote": quote, "expires_at": expires.isoformat(), "hold_expires_at": reviewed["hold_expires_at"],
                     "review_digest": delivery.digest({
@@ -139,11 +139,14 @@ def submit(host, store, record, request):
     if reviewed.get("quote") != quote:
         raise HouseholdError("the MENY checkout changed; prepare a new exact review")
     hold = min(dots.timestamp(record.get("hold_expires_at", record["expires_at"])), dots.timestamp(reviewed["hold_expires_at"]))
+    admit_by = min(expires, hold, reviewed["observed_at"] + timedelta(seconds=45))
+    if datetime.now(timezone.utc) >= admit_by:
+        raise HouseholdError("the fresh MENY checkout observation expired before submission")
     result = host.dispatch_payment(STATE_KEY, record, record["checkout_id"], "checkout_pending", "merchant",
                                    "submit_meny_checkout", {"url": CHECKOUT_URL, "control": "Til betaling",
                                     "checkout_id": record["checkout_id"], "review_digest": record["review_digest"],
                                     "quote": quote, "before_orders": original_orders,
-                                    "original_cart_sha256": cart_digest(host.last_cart)}, min(expires, hold), payment_expires=hold)
+                                    "original_cart_sha256": cart_digest(host.last_cart)}, admit_by, payment_expires=hold)
     if result["merchant"]["ending"] == "not_dispatched":
         return close_stopped_checkout(store, result)
     return view(result)
