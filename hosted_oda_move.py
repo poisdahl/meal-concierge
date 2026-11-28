@@ -19,6 +19,7 @@ from retail_mcp import retail_delivery_slot_date
 START = "begin_order_move"
 HOME_URL = _retail_store_url("oda")
 MENU_LABEL = "Vis mulige handlinger"
+CALENDAR_HEADING = "Bytt leveringstid"
 BEFORE_WRITE = {"move_read", "move_slot_review", "move_slot_preflight"}
 PENDING = {"move_staged", "move_checkout_review", "move_preflight", "move_dispatched", "move_readback", "move_discard_read"}
 FINISHED = {"move_verified", "move_inactive", "move_aborted", "move_archived_unknown"}
@@ -71,7 +72,9 @@ def slot_arguments(target):
     return {"delivery_address_id": target["address_id"], "delivery_date": target["date"]}
 
 
-def read_action(status):
+def read_action(status, target):
+    if status == "move_slot_preflight" and "calendar_url" in target:
+        return "read_order_move_calendar"
     if status in {"move_read", "move_slot_preflight"}:
         return "read_order_move_offer"
     if status in {"move_staged", "move_preflight"}:
@@ -86,17 +89,24 @@ def frame(record):
     order_id = target["order_id"]
     opening = status in {"move_read", "move_slot_preflight"}
     checkout = status in {"move_staged", "move_preflight"}
-    result = envelope(record, now() + timedelta(minutes=2), read_action(status))
+    action = read_action(status, target)
+    calendar = action == "read_order_move_calendar"
+    expires = now() + timedelta(minutes=2)
+    if calendar:
+        expires = min(expires, hosted_oda.response_time(target["offer_expires_at"]))
+    result = envelope(record, expires, action)
     result["native_browser"].update(receipt_url=OdaBrowser._order_url(order_id), slot_ref=target["slot_ref"])
     if status == "move_read" or "effective_quantities" in target.get("baseline", {}):
         result["native_browser"]["form_url"] = form_url(order_id)
     if opening or checkout:
         result["native_browser"].update(home_url=HOME_URL, card_menu_label=MENU_LABEL, entry_label=ODA_DELIVERY_CHANGE_LABELS[0],
                                         entry_labels=list(ODA_DELIVERY_CHANGE_LABELS),
-                                        separate_read_tab=checkout)
-    if checkout:
+                                        separate_read_tab=checkout or calendar)
+    if checkout or calendar:
         result["native_browser"].update(checkout_url=addition_url(order_id), slot=target["offer"]["window"],
                                         browser_id=target["binding"]["browser_id"], tab_id=target["binding"]["tab_id"])
+    if calendar:
+        result["native_browser"].update(url=target["calendar_url"], dialog_heading=CALENDAR_HEADING, select_slot=False)
     result["tools"] = [{"tool": "get_delivery_addresses", "arguments": {}},
                        *({"tool": tool, "arguments": {"order_number": order_id}}
                          for tool in ("get_order", "order_tracking"))]
@@ -127,10 +137,10 @@ def offer_window(target, value, binding, observed):
             or (binding["delivery_date"] == target["date"]
                 and order_slot_matches(slot, binding["provider_slot"], observed))):
         raise ValueError("choose a different, currently available Oda delivery window")
-    return {**slot, "cutoff_at": cutoff.isoformat()}
+    return {**slot, "cutoff_at": cutoff.isoformat()}, windows
 
 
-def home_entry(target, value, binding, first, observed, *, checkout):
+def home_entry(target, value, binding, first, observed, *, separate_read_tab):
     """Check the signed-in home card and the merchant's actual same-order menu link."""
     from hosted_oda_cart import require_fields
 
@@ -142,9 +152,9 @@ def home_entry(target, value, binding, first, observed, *, checkout):
     if (not first <= receipt_seen <= seen <= observed or card["url"] != HOME_URL
             or any(card[field] != binding[field] for field in ("browser_id", "tab_id"))
             or card["address_edit_path"] != f"/no/account/delivery/edit/{target['address_id']}/"
-            or checkout and (card["browser_id"] != target["binding"]["browser_id"]
-                             or card["tab_id"] == target["binding"]["tab_id"])):
-        raise ValueError("read the exact Oda receipt and home card in the same signed-in browser and preserve the staged checkout tab")
+            or separate_read_tab and (card["browser_id"] != target["binding"]["browser_id"]
+                                      or card["tab_id"] == target["binding"]["tab_id"])):
+        raise ValueError("read the exact Oda receipt and home card in the same signed-in browser and preserve the original work tab")
     link, button, entry = (card[field] for field in ("receipt_link", "menu_button", "entry"))
     require_fields(link, ("href", "visible_count", "in_article"))
     require_fields(button, ("label", "visible_count", "in_same_article", "enabled", "has_popup", "expanded_before", "expanded_after"))
@@ -232,19 +242,57 @@ def checkout_review(target, checkout, count, total, key, home_seen, observed):
             "currency": "NOK", "amounts": amounts, "masked_card": payment["masked_card"], "control": control["label"]}
 
 
-def stage_slot(record, target, digest, offer, baseline, first, proof_seen, entry_url, entry_label):
+def calendar_cell(target, calendar, windows, frame, first, home_seen, observed):
+    from hosted_oda_cart import require_fields
+
+    counts = ("dialog_count", "table_count", "date_column_count", "time_row_count", "cell_button_count")
+    require_fields(calendar, ("url", "browser_id", "tab_id", "address_edit_path", "ready_at", "observed_at", "selection_dispatched", "dialog_heading",
+                              "delivery_date", "delivery_display", "price_text", "price_ore", "enabled", "unobscured", *counts))
+    seen = hosted_oda.response_time(calendar["observed_at"])
+    hours = calendar["delivery_display"]
+    ready = hosted_oda.response_time(calendar["ready_at"])
+    raw_price = calendar["price_text"]
+    text = " ".join(raw_price.split()) if isinstance(raw_price, str) and len(raw_price) <= 80 else ""
+    price = re.fullmatch(r"kr ?([0-9]{1,7}|[0-9]{1,3}(?:[. ][0-9]{3}){1,2})(?:,([0-9]{2}))?(?: Laveste pris)?", text)
+    price_ore = int(price[1].replace(".", "").replace(" ", "")) * 100 + int(price[2] or 0) if price else None
+    if (not hosted_oda.response_time(frame["issued_at"]) <= ready <= first or not home_seen <= seen <= observed
+            or calendar["selection_dispatched"] is not False or calendar["url"] != target["calendar_url"]
+            or any(calendar[field] != target["binding"][field] for field in ("browser_id", "tab_id"))
+            or calendar["address_edit_path"] != f"/no/account/delivery/edit/{target['address_id']}/"
+            or calendar["dialog_heading"] != CALENDAR_HEADING or calendar["delivery_date"] != target["date"]
+            or any(type(calendar[field]) is not int or calendar[field] != 1 for field in counts)
+            or calendar["enabled"] is not True or calendar["unobscured"] is not True
+            or not isinstance(hours, str) or len(hours) > 40
+            or not re.fullmatch(r"\d{1,2}(?::\d{2})?\s*[-–—]\s*\d{1,2}(?::\d{2})?", hours)
+            or type(calendar["price_ore"]) is not int or price_ore != calendar["price_ore"] or price_ore != target["offer"]["calendar_fee_ore"]):
+        raise ValueError("verify the unique visible target cell and exact fee in the original Oda order calendar")
+    # delivery_view scopes these available provider slots to the exact Oslo
+    # date. The cell displays a local clock range and fee without a provider ID.
+    matches = [slot["slot_ref"] for slot in windows if order_slot_matches(slot, hours, seen)
+               and (slot["price_kind"] != "exact" or slot["price_ore"] == price_ore)]
+    if matches != [target["slot_ref"]]:
+        raise ValueError("the visible target cell must identify exactly one available Oda slot for this date, time and fee")
+    return {"delivery_date": calendar["delivery_date"], "delivery_display": hours, "price_ore": price_ore, "price_text": text}
+
+
+def stage_slot(record, digest, offer, first, proof_seen, entry_url, entry_label, cell):
     from hosted_oda_cart import now
 
-    if digest != target["offer_digest"] or baseline != target["baseline"]:
-        raise ValueError("the approved Oda slot offer or original order changed")
+    target = record["move"]
+    if cell is not None:
+        entry_url = target["calendar_url"]
+    # The receipt precedes the form, home card, and final target-cell read.
+    # Opening the read-only calendar conveys no selection authority.
     expires = min(hosted_oda.response_time(target["offer_expires_at"]), proof_seen + timedelta(seconds=45),
                   first + timedelta(minutes=2), now() + timedelta(seconds=45))
     permit = envelope(record, expires, "stage_order_move_slot")
     binding = target["binding"]
     permit["native_browser"].update(url=entry_url, home_url=HOME_URL, checkout_url=addition_url(target["order_id"]),
-                                   card_menu_label=MENU_LABEL, entry_label=entry_label, dialog_heading="Bytt leveringstid",
+                                   card_menu_label=MENU_LABEL, entry_label=entry_label, dialog_heading=CALENDAR_HEADING,
                                    browser_id=binding["browser_id"], tab_id=binding["tab_id"], attempt_id=record["operation_id"], offer=offer,
                                    offer_digest=digest, receipt_url=OdaBrowser._order_url(target["order_id"]))
+    if cell is not None:
+        permit["native_browser"].update(calendar_cell=cell, require_open_calendar=True)
     target["stage_expires_at"] = permit["expires_at"]
     record.update(status="move_staged", frame=permit)
     return True
@@ -255,11 +303,12 @@ def observe(record, value, key):
 
     status, target = record["status"], record["move"]
     if (status not in {"move_read", "move_slot_preflight", "move_staged", "move_preflight", "move_readback", "move_discard_read"}
-            or (record.get("frame") or {}).get("native_browser", {}).get("action") != read_action(status)):
+            or (record.get("frame") or {}).get("native_browser", {}).get("action") != read_action(status, target)):
         raise ValueError("use the current Oda delivery move read frame")
     opening = status in {"move_read", "move_slot_preflight"}
     discarding = status == "move_discard_read"
     reading = status == "move_readback" or discarding
+    calendar_preflight = status == "move_slot_preflight" and "calendar_url" in target
     expected = target.get("baseline", {}).get("effective_quantities")
     # Previously issued move approvals contain only a historical goods digest.
     # Keep their original preflight and reconciliation rules.
@@ -267,6 +316,8 @@ def observe(record, value, key):
     fields = ("action", "frame_id", "plugin_id", "addresses", "address_observed_at", "observed_at", "tracking", "order", "receipt")
     if not reading:
         fields += ("home_card", "receipt_observed_at")
+    if calendar_preflight:
+        fields += ("calendar",)
     archive_phase = record["frame"].get("archive_phase")
     if archive_phase:
         if "merchant_status" in value:
@@ -292,14 +343,15 @@ def observe(record, value, key):
                             move_effective_verified=unchanged if track_effective else None)
         record.pop("frame", None)
         return False
-    entry_url, entry_digest, home_seen, entry_label = home_entry(target, value, binding, first, observed, checkout=not opening)
+    separate_read_tab = calendar_preflight or not opening
+    entry_url, entry_digest, home_seen, entry_label = home_entry(target, value, binding, first, observed, separate_read_tab=separate_read_tab)
     original_start, original_end = original_window(binding, observed)
     cutoff, _ = modification_deadline(value, default=original_start)
     if not now() < cutoff <= original_start:
         raise ValueError("the exact Oda order no longer has a verified eligible delivery change")
     # The auxiliary receipt tab can change. Preserve the original work tab for
     # the approval and compare every other signed receipt field across reads.
-    work_tab = binding["tab_id"] if opening else target["binding"]["tab_id"]
+    work_tab = target["binding"]["tab_id"] if separate_read_tab else binding["tab_id"]
     baseline = {"binding": {**binding, "tab_id": work_tab}, "total_ore": total,
                 "goods_sha256": hosted_oda.arguments_digest(goods), "cutoff_at": cutoff.isoformat()}
     proof_seen = hosted_oda.response_time(value["receipt_observed_at"])
@@ -309,14 +361,18 @@ def observe(record, value, key):
             raise ValueError("verify every current effective quantity with the exact Oda order's fresh unstaged form")
         baseline["effective_quantities"] = active
     if opening:
-        slot = offer_window(target, value, binding, observed)
+        slot, windows = offer_window(target, value, binding, observed)
         offer = {"old_date": binding["delivery_date"], "old_display": binding["delivery_display"], "window": slot,
                  "calendar_fee_ore": slot["price_ore"], "maximum_extra_ore": target["maximum_extra_ore"]}
         digest = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "baseline": baseline,
                                               "offer": offer, "entry_sha256": entry_digest})
         if status == "move_slot_preflight":
-            return stage_slot(record, target, digest, offer, baseline, first, proof_seen, entry_url, entry_label)
+            if digest != target["offer_digest"] or baseline != target["baseline"]:
+                raise ValueError("the approved Oda slot offer or original order changed")
+            cell = calendar_cell(target, value["calendar"], windows, record["frame"], first, home_seen, observed) if calendar_preflight else None
+            return stage_slot(record, digest, offer, first, proof_seen, entry_url, entry_label, cell)
         target.update(binding=binding, baseline=baseline, offer=offer, offer_digest=digest,
+                      calendar_url=entry_url,
                       original_window=[original_start.isoformat(), original_end.isoformat()],
                       offer_expires_at=min(cutoff, hosted_oda.response_time(slot["cutoff_at"]), now() + timedelta(minutes=5)).isoformat())
         record["status"] = "move_slot_review"

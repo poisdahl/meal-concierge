@@ -17,6 +17,7 @@ FINISHED = {"checkout_confirmed", "checkout_not_submitted", "checkout_order_canc
 UNKNOWN_READS = {"observe_meny_payment_outcome", "read_meny_checkout_history", "verify_observation_context",
                  "delivery_context", "get_cart", "observe_expired_meny_vipps", "read_retained_meny_vipps_transition"}
 HISTORY_ARGUMENTS = {"page": 1, "limit": 1000}
+VIPPS_CONTINUATION_MARGIN = timedelta(seconds=45)
 READS_BY_ACTION = {
     "request_vipps": {"observe_meny_vipps_form", "send_meny_vipps_request", "observe_meny_payment_outcome"},
     "reconcile_native": {"observe_meny_payment_outcome", "read_meny_checkout_receipt"},
@@ -151,8 +152,12 @@ def submit(host, store, record, request):
     if reviewed.get("quote") != quote:
         raise HouseholdError("the MENY checkout changed; prepare a new exact review")
     hold = min(dots.timestamp(record.get("hold_expires_at", record["expires_at"])), dots.timestamp(reviewed["hold_expires_at"]))
-    admit_by = min(expires, hold, reviewed["observed_at"] + timedelta(seconds=45))
-    if datetime.now(timezone.utc) >= admit_by:
+    latest_submit = hold - VIPPS_CONTINUATION_MARGIN
+    now = datetime.now(timezone.utc)
+    if now >= latest_submit:
+        raise HouseholdError("the MENY delivery hold leaves too little time to start Vipps; renew the approved window and review checkout again")
+    admit_by = min(expires, latest_submit, reviewed["observed_at"] + timedelta(seconds=45))
+    if now >= admit_by:
         raise HouseholdError("the fresh MENY checkout observation expired before submission")
     result = host.dispatch_payment(STATE_KEY, record, record["checkout_id"], "checkout_pending", "merchant",
                                    "submit_meny_checkout", {"url": CHECKOUT_URL, "control": "Til betaling",

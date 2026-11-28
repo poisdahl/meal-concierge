@@ -188,10 +188,28 @@ def observe(host, key, record, attempt_id, amounts, *, existing_order=None):
                 or phone_record.get("location_sha256", location) != location):
             raise HouseholdError("the original MENY Vipps payment page could not be identified")
         if value["status"] == "vipps_waiting":
-            if not phone_record or phone_record.get("ending") == "not_dispatched" or value["recipient_verified"] is not True:
+            if value["recipient_verified"] is not True:
+                raise HouseholdError("the observed Vipps request is not bound to the original phone dispatch")
+            if existing_order is not None:
+                transition = record.get("gateway_transition_observed_at")
+                known_amount = record.get("gateway_amount_ore")
+                if known_amount is None and len(set(amounts)) == 1:
+                    known_amount = amounts[0]
+                bound_form = (record.get("gateway_location_sha256") == location and transition is not None
+                              and dots.timestamp(record["merchant"]["emitted_at"]) <= dots.timestamp(transition) <= observed
+                              and known_amount == value["amount_ore"])
+                bound_phone = (phone_record.get("location_sha256") == location
+                               and phone_record.get("amount_ore") == value["amount_ore"])
+                if not (bound_form or bound_phone):
+                    if "unattributed_waiting_observed_at" not in phone_record:
+                        replace(host.store, key, record, {**record, "phone": {**phone_record,
+                                "unattributed_waiting_observed_at": observed.isoformat()}})
+                    raise HouseholdError("the Vipps waiting screen is unverified; keep the original MENY edit and payment pending")
+            elif not phone_record or phone_record.get("ending") == "not_dispatched":
                 raise HouseholdError("the observed Vipps request is not bound to the original phone dispatch")
             if "request_observed_at" not in phone_record:
-                updated = {**record, "phone": {**phone_record, "request_observed_at": observed.isoformat()}}
+                updated = {**record, "phone": {**phone_record, "location_sha256": location,
+                           "amount_ore": value["amount_ore"], "request_observed_at": observed.isoformat()}}
                 replace(host.store, key, record, updated)
                 record = updated
         else:
@@ -200,6 +218,8 @@ def observe(host, key, record, attempt_id, amounts, *, existing_order=None):
                 updates["gateway_location_sha256"] = location
             if value.get("direct_transition") is True and "gateway_transition_observed_at" not in record:
                 updates["gateway_transition_observed_at"] = observed.isoformat()
+            if existing_order is not None and value.get("direct_transition") is True and "gateway_amount_ore" not in record:
+                updates["gateway_amount_ore"] = value["amount_ore"]
             if updates:
                 updated = {**record, **updates}
                 replace(host.store, key, record, updated)

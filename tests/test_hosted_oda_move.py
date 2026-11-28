@@ -53,7 +53,9 @@ class HostedOdaMoveTests(unittest.TestCase):
                 receipt["no_active_draft"] = True
             return response
         receipt["modifiable_until"] = "2030-04-07T12:00:00+02:00"
-        if kind == "checkout":
+        native = self.record["frame"]["native_browser"]
+        calendar_preflight = native["action"] == "read_order_move_calendar"
+        if kind == "checkout" or calendar_preflight:
             receipt["tab_id"] = "fixture-read-tab"
         href = f"{move.CHECKOUT_URL}?modal=fixture-value&modal-id=fixture-opaque&modal-screen=fixture%2Fscreen&orderNumber={order_id}"
         response["receipt_observed_at"] = stamp
@@ -73,6 +75,16 @@ class HostedOdaMoveTests(unittest.TestCase):
                                    "openDatetime": "2030-04-09T10:00:00+02:00", "closeDatetime": "2030-04-09T12:00:00+02:00",
                                    "cutoffTime": "2030-04-08T19:00:00+02:00", "isSelected": False,
                                    "isFull": False, "isUnavailable": False}]})
+            if calendar_preflight:
+                response["calendar"] = {
+                    "url": native["url"], "browser_id": "fixture-browser", "tab_id": "fixture-tab",
+                    "address_edit_path": receipt["address_edit_path"], "ready_at": stamp, "observed_at": stamp,
+                    "selection_dispatched": False,
+                    "dialog_heading": "Bytt leveringstid", "dialog_count": 1, "table_count": 1,
+                    "date_column_count": 1, "time_row_count": 1, "cell_button_count": 1,
+                    "delivery_date": "2030-04-09", "delivery_display": "10 - 12", "price_text": "kr 0 Laveste pris", "price_ore": 0,
+                    "enabled": True, "unobscured": True,
+                }
         if kind == "checkout":
             response["checkout"] = {"url": move.addition_url(order_id), "browser_id": "fixture-browser", "tab_id": "fixture-tab", "observed_at": stamp,
                                     "address_label": "Synthetic address", "delivery_date": "2030-04-09", "delivery_display": "10–12",
@@ -217,7 +229,7 @@ class HostedOdaMoveTests(unittest.TestCase):
                    "approved_calendar_fee_ore": 0})
         obs = self.credited_observation()
         self.tick(55)
-        obs["home_card"]["observed_at"] = obs["observed_at"] = self.clock.return_value.isoformat()
+        obs["calendar"]["observed_at"] = obs["home_card"]["observed_at"] = obs["observed_at"] = self.clock.return_value.isoformat()
         with self.assertRaisesRegex(ValueError, "expired"):
             self.step(obs)
         obs["receipt_observed_at"] = obs["observed_at"]
@@ -281,7 +293,7 @@ class HostedOdaMoveTests(unittest.TestCase):
         old_card["observed_at"] = self.clock.return_value.isoformat()
         with self.assertRaisesRegex(ValueError, "expired"):
             self.step(old_card)
-        old_card["home_card"]["observed_at"] = old_card["observed_at"]
+        old_card["calendar"]["observed_at"] = old_card["home_card"]["observed_at"] = old_card["observed_at"]
         with self.assertRaisesRegex(ValueError, "expired"):
             self.step(old_card)  # A fresh card cannot extend the underlying quantity and total proof.
         self.assertEqual(self.record["status"], "move_slot_preflight")
@@ -313,6 +325,96 @@ class HostedOdaMoveTests(unittest.TestCase):
         rechecked["home_card"]["entry"]["label"] = label
         self.assertTrue(self.step(rechecked))
         self.assertEqual(self.record["frame"]["native_browser"]["entry_label"], label)
+
+    def test_slow_calendar_preload_preserves_the_short_one_click_grant(self):
+        offer = self.observation()
+        href = offer["home_card"]["entry"]["href"]
+        self.assertFalse(self.step(offer))
+        self.assertNotIn(href, str(move.view(self.record)))
+        self.assertFalse(self.step({"action": "approve_order_move_slot", "offer_digest": self.record["move"]["offer_digest"],
+                                    "approved_calendar_fee_ore": 0}))
+        frame = self.record["frame"]["native_browser"]
+        self.assertEqual((frame["action"], frame["url"], frame["tab_id"]), ("read_order_move_calendar", href, "fixture-tab"))
+        self.assertTrue(frame["separate_read_tab"])
+        self.assertIs(frame["select_slot"], False)
+        self.assertNotIn("stage_expires_at", self.record["move"])
+        self.tick(125)  # Rendering outlives the first read frame, with no slot click.
+        self.assertFalse(self.step({"action": "retry_read"}))
+        self.assertEqual(self.record["frame"]["native_browser"], frame)
+        ready = self.clock.return_value.isoformat()  # Re-observe the already loaded calendar.
+        self.tick(55)
+        fresh = self.observation()
+        fresh["calendar"]["ready_at"] = ready
+        self.assertNotEqual(fresh["receipt"]["tab_id"], frame["tab_id"])
+        self.assertTrue(self.step(fresh))
+        permit = self.record["frame"]
+        self.assertTrue(permit["native_browser"]["require_open_calendar"])
+        self.assertEqual(permit["native_browser"]["calendar_cell"], {"delivery_date": "2030-04-09",
+                                                                     "delivery_display": "10 - 12", "price_ore": 0,
+                                                                     "price_text": "kr 0 Laveste pris"})
+        self.assertEqual(move.hosted_oda.response_time(permit["expires_at"]), self.clock.return_value + timedelta(seconds=45))
+        with self.assertRaises(ValueError):
+            self.step({"action": "retry_read"})
+
+    def test_calendar_preflight_rejects_other_orders_tabs_cells_prices_and_stale_reads(self):
+        self.step(self.observation())
+        self.step({"action": "approve_order_move_slot", "offer_digest": self.record["move"]["offer_digest"],
+                   "approved_calendar_fee_ore": 0})
+        obs = self.observation()
+        stale = (self.clock.return_value - timedelta(seconds=1)).isoformat()
+        later = (self.clock.return_value + timedelta(seconds=1)).isoformat()
+        changes = {"url": obs["calendar"]["url"].replace("FAKE-123", "OTHER"), "tab_id": obs["receipt"]["tab_id"],
+                   "browser_id": "other", "address_edit_path": "/no/account/delivery/edit/9/", "dialog_heading": "Other",
+                   "dialog_count": 2, "table_count": 0, "date_column_count": 2, "time_row_count": 2, "cell_button_count": True,
+                   "delivery_date": "2030-04-10", "delivery_display": "07 – 13", "price_ore": 1, "enabled": False,
+                   "unobscured": False, "observed_at": stale, "selection_dispatched": True}
+        for field, change in [*changes.items(), ("ready_at", stale), ("ready_at", later), ("price_ore", False),
+                              ("price_text", "kr 2 Laveste pris"), ("price_text", "kr 0 pluss gebyr"),
+                              ("price_text", "kr 0 kr 49")]:
+            with self.subTest(field=field, change=change):
+                bad = deepcopy(obs)
+                bad["calendar"][field] = change
+                with self.assertRaisesRegex(ValueError, "visible target cell"):
+                    self.step(bad)
+        for field in ("browser_id", "tab_id", "address_edit_path"):
+            bad = deepcopy(obs)
+            bad["receipt"][field] = bad["home_card"][field] = ("fixture-tab" if field == "tab_id" else "other")
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.step(bad)
+        del obs["calendar"]
+        with self.assertRaises(ValueError):
+            self.step(obs)
+        self.assertNotIn("stage_expires_at", self.record["move"])
+
+    def test_prior_approved_offer_preserves_its_original_issuing_route(self):
+        self.step(self.observation())
+        target = self.record["move"]
+        del target["calendar_url"]  # An offer journal produced before calendar preloading.
+        self.step({"action": "approve_order_move_slot", "offer_digest": target["offer_digest"], "approved_calendar_fee_ore": 0})
+        native = self.record["frame"]["native_browser"]
+        self.assertEqual(native["action"], "read_order_move_offer")
+        self.assertFalse(native["separate_read_tab"])
+        original = self.observation()
+        self.assertNotIn("calendar", original)
+        self.assertTrue(self.step(original))
+        self.assertNotIn("calendar_cell", self.record["frame"]["native_browser"])
+
+    def test_calendar_cell_matches_only_one_available_provider_id_at_oslo_time_and_fee(self):
+        self.step(self.observation())
+        self.step({"action": "approve_order_move_slot", "offer_digest": self.record["move"]["offer_digest"],
+                   "approved_calendar_fee_ore": 0})
+        value = self.observation()
+        slots = value["slots"]["slots"]
+        duplicate = {**slots[0], "id": 9, "openDatetime": "2030-04-09T08:00:00Z", "closeDatetime": "2030-04-09T10:00:00Z"}
+        slots.append(duplicate)
+        for fee in ("kr\u00a00", "price unavailable"):
+            with self.subTest(fee=fee):
+                duplicate["price"] = fee
+                with self.assertRaisesRegex(ValueError, "exactly one available Oda slot"):
+                    self.step(value)
+                self.assertNotIn("stage_expires_at", self.record["move"])
+        duplicate["price"] = "kr\u00a010"
+        self.assertTrue(self.step(value))
 
     def test_wrong_order_context_and_fee_drift_never_grant_staging(self):
         bad = self.observation()
@@ -394,7 +496,7 @@ class HostedOdaMoveTests(unittest.TestCase):
         entry["href"] = base + "?" + "&".join(reversed(query.split("&")))
         self.assertTrue(self.step(preflight))
         permit = self.record["frame"]["native_browser"]
-        self.assertEqual(permit["url"], entry["href"])
+        self.assertEqual(permit["url"], href)  # The open work tab retains the originally verified merchant URL.
         self.assertEqual(permit["checkout_url"], move.addition_url(self.intent["order_id"]))
         self.assertEqual(permit["dialog_heading"], "Bytt leveringstid")
 
@@ -601,6 +703,7 @@ class HostedOdaMoveTests(unittest.TestCase):
     def test_legacy_move_without_effective_counts_still_reconciles(self):
         self.submit()
         target = self.record["move"]
+        del target["calendar_url"]
         del target["baseline"]["effective_quantities"]
         target["original_effective_verified"] = False
         self.tick()

@@ -136,6 +136,11 @@ before one attachment or owner-only private file link, with a fresh
 `dispatch:true`. Inspect the actual file card or link and download the delivered
 file separately. Use `--received-delivery-file` with the original export
 request ID, exact destination and host receipt to acknowledge an accepted PDF.
+The receipt relies on the host's observation of the posted card or link, the
+recipient's access and the actual download. The runner compares the supplied
+download's byte count and SHA-256 with the frozen export. A matching local
+copy passes this byte check, so verify the download came from the posted item
+before acknowledging delivery.
 If staging reveals a byte rewrite, use a verified private link if available.
 If a rewritten card already posted, report what opened and acknowledge
 `unknown` for the original token. Reconcile that attempt before retrying. See the

@@ -2450,6 +2450,32 @@ raise SystemExit(client.main())
             checkout.submit(host, None, record, {"review_digest": "approved-digest", "approved_reservation_ore": 6900})
         host.dispatch_payment.assert_not_called()
 
+    def test_native_meny_checkout_keeps_time_for_the_original_vipps_form(self):
+        from unittest.mock import Mock, patch
+
+        from clients import dots_meny_checkout as checkout
+        from core import HouseholdError
+
+        now = datetime.now(timezone.utc)
+        quote = {"reservation_ore": 6900}
+        hold = now + timedelta(seconds=60)
+        record = {"status": "checkout_review", "checkout_id": "synthetic-checkout", "review_digest": "approved-digest",
+                  "expires_at": hold.isoformat(), "hold_expires_at": hold.isoformat(),
+                  "tab": self.binding["tab_id"], "quote": quote}
+        request = {"review_digest": "approved-digest", "approved_reservation_ore": 6900}
+        review = {"quote": quote, "hold_expires_at": (now + timedelta(seconds=4)).isoformat(), "observed_at": now}
+        host = Mock(config={"browser_binding": self.binding}, last_cart={"items": []})
+        host.dispatch_payment.return_value = {"merchant": {"ending": "dispatched"}, "status": "checkout_pending",
+                                              "checkout_id": record["checkout_id"]}
+        with patch.object(checkout, "history", return_value=[]), patch.object(checkout.handoff, "checkout", return_value=review):
+            with self.assertRaisesRegex(HouseholdError, "leaves too little time to start Vipps"):
+                checkout.submit(host, None, record, request)
+            host.dispatch_payment.assert_not_called()
+            review["hold_expires_at"] = (hold + timedelta(minutes=1)).isoformat()
+            checkout.submit(host, None, record, request)
+        self.assertEqual(host.dispatch_payment.call_args.args[-1], hold - timedelta(seconds=45))
+        self.assertEqual(host.dispatch_payment.call_args.kwargs["payment_expires"], hold)
+
     def test_native_meny_checkout_retires_a_known_delivered_order_with_unknown_settlement(self):
         live, host = self.native_checkout_host()
         code, prepared = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)
@@ -3332,6 +3358,189 @@ raise SystemExit(client.main())
         self.assertEqual(history["result"]["status"], "edit_archived_unknown")
         self.assertEqual(history["result"]["observation_scope"], "historical")
         self.assertEqual(len(self.frames), before)
+
+    def test_native_meny_edit_waiting_read_fences_an_independent_phone_request(self):
+        request, review, _, review_host = self.begin_meny_edit()
+        screen = {"status": "vipps_waiting", "origin": "https://api.vipps.no",
+                  "path": "/dwo-api-application/v1/deeplink/vippsgateway", "location_sha256": "e" * 64,
+                  "amount_ore": 1690, "recipient_verified": True}
+
+        def host(frame):
+            if frame["operation"] == "submit_meny_edit":
+                return self.native_payment_reply(frame, {"dispatched": True})
+            if frame["operation"] == "observe_meny_payment_outcome":
+                return self.native_payment_reply(frame, {**screen, "merchant_call_id": frame["arguments"]["merchant_call_id"]})
+            return review_host(frame)
+
+        submit = {**request, "action": "change_submit", "review_id": review["review_id"], "review_digest": review["review_digest"],
+                  "approved_reservation_ore": review["quote"]["reservation_ore"]}
+        self.assertEqual(self.call(submit, host=host)[0], 0)
+        state_path = self.root / "state/state.json"
+        original = state_path.read_bytes()
+        read = {**request, "action": "change_reconcile"}
+        send = {**request, "action": "change_request_vipps", "amount_scope": "increase", "approved_phone_amount_ore": 1690}
+        archive = {**request, "action": "change_archive_unknown", "original_executor_stopped": True}
+        for source in ("unattributed", "original_form", "changed_form_amount", "stopped_phone"):
+            with self.subTest(source=source):
+                state_path.write_bytes(original)
+                screen["amount_ore"] = 1690
+                linked = source in ("original_form", "stopped_phone")
+                if source in ("original_form", "changed_form_amount"):
+                    screen.update(status="vipps_form", direct_transition=True)
+                    self.assertEqual(self.call(read, host=host)[0], 0)
+                    screen.update(status="vipps_waiting")
+                    del screen["direct_transition"]
+                    screen["location_sha256"] = "f" * 64
+                    self.assertEqual(self.call(read, host=host)[0], 1)
+                    self.assertNotIn("phone", self.state()["native_meny_edit"])
+                    screen["location_sha256"] = "e" * 64
+                    if source == "changed_form_amount":
+                        screen["amount_ore"] = review["quote"]["reservation_ore"]
+                if source == "stopped_phone":
+                    state = self.state()
+                    edit = state["native_meny_edit"]
+                    edit["phone"] = {**edit["merchant"], "call_id": str(uuid.uuid4()), "ending": "not_dispatched",
+                                     "amount_ore": 1690, "location_sha256": "e" * 64}
+                    state_path.write_text(json.dumps(state))
+                code, observed = self.call(read, host=host)
+                self.assertEqual(code, 0 if linked else 1, observed)
+                state = self.state()
+                phone = state["native_meny_edit"]["phone"]
+                if not linked:
+                    self.assertEqual(set(phone), {"unattributed_waiting_observed_at"})
+                else:
+                    self.assertTrue(observed["result"]["vipps_request_observed"])
+                    self.assertFalse(observed["result"]["vipps_click_acknowledged"])
+                    self.assertEqual(phone["location_sha256"], screen["location_sha256"])
+                    self.assertEqual(phone["amount_ore"], screen["amount_ore"])
+                self.assertEqual("call_id" in phone, source == "stopped_phone")
+                if source == "stopped_phone":
+                    self.assertEqual(phone["ending"], "not_dispatched")
+                past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+                state["native_meny_edit"]["merchant"]["expires_at"] = past
+                if "expires_at" in phone:
+                    phone["expires_at"] = past
+                state_path.write_text(json.dumps(state))
+                before = len(self.frames)
+                self.assertEqual(self.call(send, host=host)[0], 1)
+                code, denied = self.call(archive, host=host)
+                self.assertEqual(code, 1, denied)
+                self.assertIn("delivery windows end", denied["error"])
+                self.assertEqual(len(self.frames), before)
+                self.assertIsNotNone(self.state()["pending_checkout"])
+
+    def test_native_meny_edit_phone_archive_waits_for_both_windows_across_rebind(self):
+        begin, live, review_host = self.meny_edit_host("delivery_change")
+        code, started = self.call(begin, host=review_host)
+        self.assertEqual(code, 0, started)
+        request = {"operation": "orders", "edit_id": started["result"]["edit_id"]}
+        code, reviewed = self.call({**request, "action": "change_review"}, host=review_host)
+        self.assertEqual(code, 0, reviewed)
+        quote = reviewed["result"]
+        reserve = quote["quote"]["reservation_ore"]
+
+        def host(frame):
+            op = frame["operation"]
+            if op in {"submit_meny_edit", "send_meny_vipps_request"}:
+                result = {"dispatched": True}
+            elif op == "observe_meny_vipps_form":
+                result = {"origin": "https://api.vipps.no", "path": "/dwo-api-application/v1/deeplink/vippsgateway",
+                          "location_sha256": "e" * 64, "official_url_verified": True, "direct_transition": True,
+                          "merchant": "MENY", "currency": "NOK", "merchant_call_id": frame["arguments"]["merchant_call_id"],
+                          "amounts_ore": [reserve], "recipient_verified": True, "remember_selected": False,
+                          "request_sent": False, "control": {"label": "Next", "enabled": True, "count": 1}}
+            elif op == "observe_meny_payment_outcome":
+                result = {"status": "shop_readback", "origin": "https://meny.no", "path": "/varer",
+                          "account_sha256": self.binding["account_sha256"], "authenticated": True,
+                          "order_id": None, "confirmation_visible": False, "no_payment_pending": True}
+            else:
+                return review_host(frame)
+            return self.native_payment_reply(frame, result)
+
+        code, submitted = self.call({**request, "action": "change_submit", "review_id": quote["review_id"],
+                                     "review_digest": quote["review_digest"], "approved_reservation_ore": reserve}, host=host)
+        self.assertEqual(code, 0, submitted)
+        code, phone = self.call({**request, "action": "change_request_vipps", "amount_scope": "revised_reservation",
+                                 "approved_phone_amount_ore": reserve}, host=host)
+        self.assertEqual(code, 0, phone)
+        self.assertTrue(phone["result"]["vipps_click_acknowledged"])
+
+        path = self.root / "state/state.json"
+        saved = self.state()
+        edit = saved["native_meny_edit"]
+        past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        for stage in ("merchant", "phone"):
+            edit[stage].update(emitted_at=past, expires_at=past)
+        path.write_text(json.dumps(saved))
+        preview = {**request, "action": "change_archive_unknown", "original_executor_stopped": True}
+
+        def assert_fenced():
+            before = len(self.frames)
+            code, denied = self.call(preview, host=host)
+            self.assertEqual(code, 1, denied)
+            self.assertIn("delivery windows end", denied["error"])
+            self.assertEqual(len(self.frames), before)
+            self.assertEqual(self.state()["pending_checkout"]["native_meny_payment"], request["edit_id"])
+            self.assertEqual(self.state()["order_change"]["edit_id"], request["edit_id"])
+
+        assert_fenced()
+        rebind = {"tab_id": "synthetic-observation-tab", "previous_tab_id": self.binding["tab_id"],
+                  "original_tab_retired": True, "original_payment_closed": True, "edit_recovery": request["edit_id"]}
+        code, rebound = self.run_session("rebind-tab", rebind, self.replacement_observation_host)
+        self.assertEqual(code, 0, rebound)
+        self.assertFalse(rebound["result"]["writes_enabled"])
+        self.binding = {**self.binding, "tab_id": rebind["tab_id"]}
+        assert_fenced()
+
+        saved = self.state()
+        edit = saved["native_meny_edit"]
+        issued = dict(edit["phone"])
+        expired_original = "meny:2024-11-01T08:00/12:00"
+        expired_target = "meny:2024-11-02T08:00/12:00"
+        future_target = edit["delivery_change"]["slot_ref"]
+        edit["delivery_change"]["slot_ref"] = edit["quote"]["target_slot_ref"] = expired_target
+        edit["phone"].pop("ending")  # The phone permit was issued but its dispatch acknowledgement was lost.
+        path.write_text(json.dumps(saved))
+        assert_fenced()
+        edit["delivery_change"]["slot_ref"] = edit["quote"]["target_slot_ref"] = future_target
+        edit["original"]["slot_ref"] = expired_original
+        live["original"].update(slot_ref=expired_original, delivery_display="fredag 1. nov. kl. 08:00 - 12:00")
+        edit["phone"] = {"request_observed_at": past, "location_sha256": "e" * 64, "amount_ore": reserve}
+        path.write_text(json.dumps(saved))
+        assert_fenced()  # The original day ended, but the move's later window is still open.
+        edit["phone"] = {**issued, "ending": "not_dispatched"}
+        path.write_text(json.dumps(saved))
+        code, stopped = self.call(preview, host=host)
+        self.assertEqual(code, 0, stopped)
+        self.assertNotIn("delivery_windows_ended_at", stopped["result"]["archive_review"])
+
+        edit["phone"] = issued
+        edit["archive_review"] = stopped["result"]["archive_review"]  # Shape of a pre-fix review.
+        path.write_text(json.dumps(saved))
+        old_accept = {**preview, "archive_digest": edit["archive_review"]["digest"], "owner_accepted_unknown": True,
+                      "owner_confirmed_no_pending_payment": True}
+        before = len(self.frames)
+        self.assertEqual(self.call(old_accept, host=host)[0], 1)
+        self.assertEqual(len(self.frames), before)
+        edit["delivery_change"]["slot_ref"] = edit["quote"]["target_slot_ref"] = expired_target
+        path.write_text(json.dumps(saved))
+        self.assertEqual(self.call(old_accept, host=host)[0], 1)
+        code, result = self.call(preview, host=host)
+        self.assertEqual(code, 0, result)
+        evidence = result["result"]["archive_review"]
+        self.assertEqual(evidence["delivery_windows_ended_at"], "2024-11-02T11:00:00+00:00")
+        accept = {**preview, "archive_digest": evidence["digest"], "owner_accepted_unknown": True,
+                  "owner_confirmed_no_pending_payment": True}
+        live["no_payment_pending"] = False
+        self.assertEqual(self.call(accept, host=host)[0], 1)
+        self.assertIsNotNone(self.state()["pending_checkout"])
+        live["no_payment_pending"] = True
+        code, archived = self.call(accept, host=host)
+        self.assertEqual(code, 0, archived)
+        self.assertEqual(archived["result"]["status"], "edit_archived_unknown")
+        self.assertFalse(archived["result"]["observed"])
+        self.assertIsNone(self.state()["pending_checkout"])
+        self.assertIsNone(self.state()["order_change"])
 
     def test_meny_edit_fee_drift_requires_new_approval_and_handoff_is_never_replayed(self):
         request, review, live, host = self.begin_meny_edit()

@@ -838,10 +838,34 @@ merchant when shown or `null` if the receipt omits it.
   Use the original `slot_arguments` and app `slots` from the offer frame.
   Review the original day and time, new
   day and time, and calendar fee. `approve_order_move_slot` takes `offer_digest`
-  and `approved_calendar_fee_ore`. It requires another exact live offer read
-  before the one `stage_order_move_slot` permit. Use that permit only for the
-  exact existing-order calendar cell after verifying the **Bytt leveringstid**
-  dialog heading, eligibility and displayed fee. This can hold the window.
+  and `approved_calendar_fee_ore`. Its read-only `read_order_move_calendar`
+  frame gives the verified modal URL and original work tab. Open the approved
+  order’s **Bytt leveringstid** dialog there. Use the calendar’s **Senere**
+  control if needed to show the target day. Leave every slot unselected.
+  Once its target cell is visible, record `calendar.ready_at`. If the read
+  frame expires, `retry_read` can observe the open calendar again while the
+  offer approval is current. Take a new readiness timestamp within that frame.
+  Then reread the addresses, original order, tracking and exact slot offer.
+  In a separate tab of that browser, read the signed receipt, any required
+  form and matching home card. Finally recheck the cell in the original tab.
+
+  Supply the actual modal `url`, `browser_id`, `tab_id`, `address_edit_path`,
+  `ready_at`, final `observed_at` and `selection_dispatched:false` in
+  `calendar`. Include the visible `dialog_heading` and counts for the visible
+  `dialog_count`, its `table_count`, matching `date_column_count`,
+  `time_row_count` and `cell_button_count` at their intersection. Each count
+  must be one. Return the column’s exact `delivery_date`, rendered time row
+  as `delivery_display`, the whole button’s `price_text`, its `price_ore`,
+  and the button’s `enabled` and `unobscured` states. For example, the
+  observed `kr 0 Laveste pris` button carries a zero-øre fee. The cell’s
+  Oslo date, clock range and exact fee must identify one available slot
+  in the current official offer, with the approved slot reference. A second
+  available slot at the same time with an unknown fee leaves the match ambiguous.
+  Only `stage_order_move_slot` permits selecting a slot. Keep the verified
+  calendar open and recheck its exact original URL, dialog, target cell,
+  enabled state and fee against `calendar_cell` immediately before the one
+  click. This can hold the window. The permit expires within 45 seconds of
+  the fresh receipt read and can expire sooner at the approval or shop cutoff.
   After the stage permit expires use
   `recheck_order_move` to read the staged checkout. Keep it in the original
   tab. Read the receipt, any required form and the matching home card in a separate tab
@@ -1538,8 +1562,9 @@ Vipps on their phone. Existing owner handoff actions are also available.
    before submitting and prepare the full checkout review again.
    The read-only review frame allows up to two minutes, bounded by the command
    deadline. Timestamp the complete, freshly observed merchant review. The
-   submit permit expires within 45 seconds of that final observation and can
-   expire sooner with the owner approval or merchant hold.
+   submit permit expires within 45 seconds of that final observation, by the
+   owner approval deadline, and at least 45 seconds before the original
+   merchant hold ends. This leaves time to reach the original Vipps form.
 2. Show the owner the exact goods, delivery window, fees and reserve. On
    approval, call `checkout.submit_native` with the `checkout_id`,
    `review_digest`, and exact `approved_reservation_ore`. The history
@@ -1816,13 +1841,25 @@ with MENY before trying another edit.
 For an uncertain Dot-operated edit that leaves the original order unchanged,
 use `orders.change_archive_unknown` with `edit_id` and
 `original_executor_stopped:true`. Wait until the original action leases and
-any possible Vipps continuation expire. Keep the original account and verify
+any possible Vipps continuation expire. If a Vipps phone request was observed
+or its click permit was issued without a confirmed pre-click stop, wait until
+the original delivery window ends in Oslo time. For a delivery change, wait
+until the later of the original and approved replacement windows ends. A
+read-only replacement tab has the same waiting period. A pending request on the
+original gateway takes precedence over a local pre-click stop. A waiting screen
+on the original tab whose gateway or amount still lacks a verified link to the
+edit also blocks further phone requests and requires the same waiting period.
+Use
+`orders.change_reconcile` to verify a confirmed amendment or cancelled
+original order that MENY can already identify. Keep the original account and verify
 the merchant has closed its edit and payment and that the ordinary cart is
 back to its original empty state. Review the resulting `archive_review.digest`
 with the owner. Call the same action with that `archive_digest` and
 `owner_accepted_unknown:true` and `owner_confirmed_no_pending_payment:true`
-only after the owner accepts the actual unknown outcome and confirms there's
-no remaining bank action. The exact fresh re-read closes the local attempt as
+only after the owner accepts the actual unknown outcome and checks the original
+recipient and charge directly in Vipps for an approvable or processing request.
+Keep the edit pending if that check is unavailable or either fresh merchant
+read or the owner’s check shows an open payment. The exact fresh re-read closes the local attempt as
 `edit_archived_unknown`; it establishes no merchant submission result.
 
 Verify the actual signed-in account before and after each observation. Hash

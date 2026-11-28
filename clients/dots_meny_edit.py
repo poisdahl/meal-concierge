@@ -160,9 +160,15 @@ def window(value, display):
     return ref
 
 
-def window_start(ref):
+def window_time(ref, *, end=False):
     day, span = ref[len("meny:"):].split("T", 1)
-    return datetime.combine(date.fromisoformat(day), time.fromisoformat(span.split("/")[0]), ZoneInfo("Europe/Oslo"))
+    start_time, end_time = span.split("/")
+    local = datetime.combine(date.fromisoformat(day), time.fromisoformat(end_time if end else start_time),
+                             ZoneInfo("Europe/Oslo"))
+    if end:
+        # Wait through both possible UTC interpretations of a clock change.
+        return max(local.astimezone(timezone.utc), local.replace(fold=1).astimezone(timezone.utc))
+    return local
 
 
 def delivered_day(display):
@@ -253,7 +259,7 @@ def receipt(host, order_id, *, phase):
                                   else slot_ref[len("meny:"):].split("T", 1)[0])
     if phase in {"original", "approval"}:
         cutoff = dots.timestamp(value["cutoff_at"]).astimezone(timezone.utc)
-        if value["status"] != "editable" or not datetime.now(timezone.utc) < cutoff < window_start(slot_ref):
+        if value["status"] != "editable" or not datetime.now(timezone.utc) < cutoff < window_time(slot_ref):
             raise HouseholdError("the original MENY order is no longer editable or its cutoff is unverified")
         result["cutoff_at"] = cutoff.isoformat()
     return result
@@ -353,7 +359,7 @@ def quote(host, record):
     deadline = dots.timestamp(original["cutoff_at"])
     if moving:
         hold = dots.timestamp(value["hold_expires_at"])
-        if not datetime.now(timezone.utc) < hold <= window_start(slot):
+        if not datetime.now(timezone.utc) < hold <= window_time(slot):
             raise HouseholdError("verify the held target MENY window and its unexpired release time")
         deadline = min(deadline, hold)
     return {"items": [items[key] for key in sorted(items)], "price_breakdown": breakdown,
@@ -423,7 +429,7 @@ def handle(host, store, request, command_id):
         kind, change = requested_change(request)
         if kind == "delivery_change":
             target = change["slot_ref"]
-            if target == original["slot_ref"] or window_start(target) <= datetime.now(timezone.utc):
+            if target == original["slot_ref"] or window_time(target) <= datetime.now(timezone.utc):
                 raise HouseholdError("choose a different future MENY delivery window")
         started = {"status": "edit_draft", "edit_id": command_id, "original": original,
                    kind: change, "account": account_binding(host),
@@ -526,11 +532,24 @@ def archive_unknown(host, store, record, accepted):
     if (record["status"] != "edit_native_pending" or has_update_ack(record)
             or record["merchant"].get("ending") == "not_dispatched" or not payment.retirement_window_expired(record)):
         raise HouseholdError("reconcile the original MENY edit; its active or known dispatch cannot be archived as unknown")
+    original = record["original"]
+    phone = record.get("phone") or {}
+    payment_facts = {}
+    stopped_before_click = (phone.get("ending") == "not_dispatched" and phone.get("observed_at")
+                            and phone.get("call_id") and "request_observed_at" not in phone
+                            and "unattributed_waiting_observed_at" not in phone)
+    if "phone" in record and not stopped_before_click:
+        target = target_window(record)
+        if "delivery_change" in record and target != record["quote"].get("target_slot_ref"):
+            raise HouseholdError("the approved MENY edit delivery window could not be verified")
+        end = max(window_time(original["slot_ref"], end=True), window_time(target, end=True))
+        if datetime.now(timezone.utc) < end:
+            raise HouseholdError("the original Vipps request may remain open; wait until both MENY delivery windows end or reconcile the exact order")
+        payment_facts = {"delivery_windows_ended_at": end.isoformat(), "phone_stage_sha256": delivery.digest(phone)}
     preview = record.get("archive_review") or {}
     if accepted is not None and (preview.get("digest") != accepted
             or datetime.now(timezone.utc) >= dots.timestamp(preview["expires_at"])):
         raise HouseholdError("approve the exact current unknown MENY edit archive review")
-    original = record["original"]
     amounts = tuple(amount for amount in payment_amounts(record).values() if amount > 0)
     value, record, observed_at = payment.observe(host, STATE_KEY, record, record["edit_id"], amounts,
                                                   existing_order=original["order_id"])
@@ -548,12 +567,13 @@ def archive_unknown(host, store, record, accepted):
         raise HouseholdError("the original MENY order changed; reconcile its exact receipt instead of archiving")
     facts = delivery.digest({"edit_id": record["edit_id"], "review_digest": record["review_digest"],
                              "merchant": record["merchant"]["call_id"], "phone": (record.get("phone") or {}).get("call_id"),
-                             "receipt": current, "account": record["account"], "browser_tab": host.config["browser_binding"]["tab_id"]})
+                             "receipt": current, "account": record["account"], "browser_tab": host.config["browser_binding"]["tab_id"],
+                             **payment_facts})
     if accepted is None:
         stamp = observed_at.isoformat()
         preview = {"digest": delivery.digest({"facts": facts, "observed_at": stamp}), "facts": facts,
                    "observed_at": stamp, "expires_at": (observed_at + timedelta(minutes=5)).isoformat(),
-                   "outcome": "unknown", "original_order_unchanged": True}
+                   "outcome": "unknown", "original_order_unchanged": True, **payment_facts}
         updated = {**record, "archive_review": preview}
     else:
         if (preview["facts"] != facts or observed_at <= dots.timestamp(preview["observed_at"])
