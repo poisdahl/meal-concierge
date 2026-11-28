@@ -281,6 +281,9 @@ class HostedOdaMoveTests(unittest.TestCase):
         old_card["observed_at"] = self.clock.return_value.isoformat()
         with self.assertRaisesRegex(ValueError, "expired"):
             self.step(old_card)
+        old_card["home_card"]["observed_at"] = old_card["observed_at"]
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.step(old_card)  # A fresh card cannot extend the underlying quantity and total proof.
         self.assertEqual(self.record["status"], "move_slot_preflight")
         self.assertTrue(self.step(self.observation()))
         self.tick()

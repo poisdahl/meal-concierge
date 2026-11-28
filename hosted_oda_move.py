@@ -299,14 +299,12 @@ def observe(record, value, key):
     work_tab = binding["tab_id"] if opening else target["binding"]["tab_id"]
     baseline = {"binding": {**binding, "tab_id": work_tab}, "total_ore": total,
                 "goods_sha256": hosted_oda.arguments_digest(goods), "cutoff_at": cutoff.isoformat()}
-    proof_seen = home_seen
+    proof_seen = hosted_oda.response_time(value["receipt_observed_at"])
     if track_effective:
-        active = active_quantities(value, goods, binding, hosted_oda.response_time(value["receipt_observed_at"]), home_seen, expected)
+        active = active_quantities(value, goods, binding, proof_seen, home_seen, expected)
         if active is None:
             raise ValueError("verify every current effective quantity with the exact Oda order's fresh unstaged form")
         baseline["effective_quantities"] = active
-        if "effective_form" in value:
-            proof_seen = hosted_oda.response_time(value["effective_form"]["observed_at"])
     if opening:
         slot = offer_window(target, value, binding, observed)
         offer = {"old_date": binding["delivery_date"], "old_display": binding["delivery_display"], "window": slot,
