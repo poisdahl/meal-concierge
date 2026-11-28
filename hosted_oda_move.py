@@ -4,18 +4,22 @@ from datetime import timedelta
 import hmac
 import re
 import uuid
+from urllib.parse import parse_qsl, urlsplit
 
 import hosted_oda
 from hosted_oda_checkout import ACTIVE_ORDERS, INACTIVE_ORDERS, addition_url, order_slot_matches
 from hosted_oda_delivery import physical_address_fingerprint
 from hosted_oda_reduction import (archive_read, effective_goods_unchanged, modification_deadline, observe_archive,
                                   original_window, signed_order)
-from oda_browser import OdaBrowser
+from oda_browser import CHECKOUT_URL, OdaBrowser, _retail_store_url
 from oda_checkout_observation import native_amount_minor
 from retail_mcp import retail_delivery_slot_date
 
 
 START = "begin_order_move"
+HOME_URL = _retail_store_url("oda")
+MENU_LABEL = "Vis mulige handlinger"
+MOVE_LABEL = "Endre leveringstid"
 BEFORE_WRITE = {"move_read", "move_slot_review", "move_slot_preflight"}
 PENDING = {"move_staged", "move_checkout_review", "move_preflight", "move_dispatched", "move_readback", "move_discard_read"}
 FINISHED = {"move_verified", "move_inactive", "move_aborted", "move_archived_unknown"}
@@ -85,6 +89,9 @@ def frame(record):
     checkout = status in {"move_staged", "move_preflight"}
     result = envelope(record, now() + timedelta(minutes=2), read_action(status))
     result["native_browser"].update(receipt_url=OdaBrowser._order_url(order_id), slot_ref=target["slot_ref"])
+    if opening or checkout:
+        result["native_browser"].update(home_url=HOME_URL, card_menu_label=MENU_LABEL, entry_label=MOVE_LABEL,
+                                        separate_read_tab=checkout)
     if checkout:
         result["native_browser"].update(checkout_url=addition_url(order_id), slot=target["offer"]["window"],
                                         browser_id=target["binding"]["browser_id"], tab_id=target["binding"]["tab_id"])
@@ -121,13 +128,52 @@ def offer_window(target, value, binding, observed):
     return {**slot, "cutoff_at": cutoff.isoformat()}
 
 
-def checkout_review(target, checkout, goods, total, key, observed):
+def home_entry(target, value, binding, first, observed, *, checkout):
+    """Check the signed-in home card and the merchant's actual same-order menu link."""
+    from hosted_oda_cart import require_fields
+
+    card = value["home_card"]
+    require_fields(card, ("url", "browser_id", "tab_id", "address_edit_path", "observed_at", "receipt_link",
+                          "menu_button", "visible_menu_count", "entry"))
+    seen = hosted_oda.response_time(card["observed_at"])
+    receipt_seen = hosted_oda.response_time(value["receipt_observed_at"])
+    if (not first <= receipt_seen <= seen <= observed or card["url"] != HOME_URL
+            or any(card[field] != binding[field] for field in ("browser_id", "tab_id"))
+            or card["address_edit_path"] != f"/no/account/delivery/edit/{target['address_id']}/"
+            or checkout and (card["browser_id"] != target["binding"]["browser_id"]
+                             or card["tab_id"] == target["binding"]["tab_id"])):
+        raise ValueError("read the exact Oda receipt and home card in the same signed-in browser and preserve the staged checkout tab")
+    link, button, entry = (card[field] for field in ("receipt_link", "menu_button", "entry"))
+    require_fields(link, ("href", "visible_count", "in_article"))
+    require_fields(button, ("label", "visible_count", "in_same_article", "enabled", "has_popup", "expanded_before"))
+    require_fields(entry, ("label", "visible_count", "in_visible_menu", "role", "enabled", "href"))
+    if (any(type(n) is not int or n != 1 for n in (link["visible_count"], button["visible_count"],
+                                                   card["visible_menu_count"], entry["visible_count"]))
+            or link["href"] != OdaBrowser._order_url(target["order_id"]) or link["in_article"] is not True
+            or button["label"] != MENU_LABEL or button["in_same_article"] is not True or button["enabled"] is not True
+            or button["has_popup"] != "menu" or button["expanded_before"] is not False or entry["in_visible_menu"] is not True
+            or entry["label"] != MOVE_LABEL or entry["role"] != "menuitem" or entry["enabled"] is not True):
+        raise ValueError("verify the unique enabled delivery menu entry on the original Oda home order card")
+    href = entry["href"]
+    if (not isinstance(href, str) or not 1 <= len(href) <= 2048 or not href.startswith(CHECKOUT_URL + "?")
+            or not href.isascii() or not href.isprintable() or any(char in href for char in (" ", "#", "\\"))
+            or re.search(r"%(?![0-9A-Fa-f]{2})", href)):
+        raise ValueError("read the Oda order-scoped checkout link directly from the delivery menu")
+    query = dict(parse_qsl(urlsplit(href).query, strict_parsing=True, keep_blank_values=True, max_num_fields=4, errors="strict"))
+    if (query.keys() != {"modal", "modal-id", "modal-screen", "orderNumber"} or query["orderNumber"] != target["order_id"]
+            or any(not val.strip() or not val.isprintable() for val in query.values())):
+        raise ValueError("the observed Oda delivery menu link does not identify the exact original order")
+    return href, hosted_oda.arguments_digest(query), seen
+
+
+def checkout_review(target, checkout, goods, total, key, home_seen, observed):
     from hosted_oda_cart import require_fields
 
     binding = target["binding"]
-    require_fields(checkout, ("url", "browser_id", "tab_id", "address_label", "delivery_date", "delivery_display",
+    require_fields(checkout, ("url", "browser_id", "tab_id", "observed_at", "address_label", "delivery_date", "delivery_display",
                               "only_delivery", "added_lines", "removed_lines", "blocking_prompt", "amounts", "payment", "control"))
     if (checkout["url"] != addition_url(target["order_id"]) or checkout["only_delivery"] is not True
+            or not home_seen <= hosted_oda.response_time(checkout["observed_at"]) <= observed
             or any(type(checkout[field]) is not int or checkout[field] != 0 for field in ("added_lines", "removed_lines"))
             or checkout["blocking_prompt"] is not False
             or any(checkout[field] != binding[field] for field in ("browser_id", "tab_id"))
@@ -160,7 +206,7 @@ def checkout_review(target, checkout, goods, total, key, observed):
             "currency": "NOK", "amounts": amounts, "masked_card": payment["masked_card"], "control": control["label"]}
 
 
-def stage_slot(record, target, digest, offer, baseline, first, observed):
+def stage_slot(record, target, digest, offer, baseline, first, observed, entry_url):
     from hosted_oda_cart import now
 
     if digest != target["offer_digest"] or baseline != target["baseline"]:
@@ -169,8 +215,9 @@ def stage_slot(record, target, digest, offer, baseline, first, observed):
                   first + timedelta(minutes=2), now() + timedelta(seconds=45))
     permit = envelope(record, expires, "stage_order_move_slot")
     binding = target["binding"]
-    permit["native_browser"].update(url=addition_url(target["order_id"]), browser_id=binding["browser_id"],
-                                   tab_id=binding["tab_id"], attempt_id=record["operation_id"], offer=offer,
+    permit["native_browser"].update(url=entry_url, home_url=HOME_URL, checkout_url=addition_url(target["order_id"]),
+                                   card_menu_label=MENU_LABEL, entry_label=MOVE_LABEL, dialog_heading="Bytt leveringstid",
+                                   browser_id=binding["browser_id"], tab_id=binding["tab_id"], attempt_id=record["operation_id"], offer=offer,
                                    offer_digest=digest, receipt_url=OdaBrowser._order_url(target["order_id"]))
     target["stage_expires_at"] = permit["expires_at"]
     record.update(status="move_staged", frame=permit)
@@ -188,6 +235,8 @@ def observe(record, value, key):
     discarding = status == "move_discard_read"
     reading = status == "move_readback" or discarding
     fields = ("action", "frame_id", "plugin_id", "addresses", "address_observed_at", "observed_at", "tracking", "order", "receipt")
+    if not reading:
+        fields += ("home_card", "receipt_observed_at")
     archive_phase = record["frame"].get("archive_phase")
     if archive_phase:
         if "merchant_status" in value:
@@ -196,7 +245,7 @@ def observe(record, value, key):
         fields += ("effective_form",)
     require_fields(value, fields + (("slots", "slot_arguments") if opening else () if reading else ("checkout",)))
     first, observed = bound_times(record, record["frame"], value, key, "observed_at")
-    extra = ("original_tab_retired",) if reading else ("delivery_change_available", "modifiable_until")
+    extra = ("original_tab_retired",) if reading else ("modifiable_until",)
     if discarding:
         extra += ("no_active_draft",)
     goods, binding, total, tracking = signed_order(value, key, target["order_id"], extra, readback=reading,
@@ -209,19 +258,24 @@ def observe(record, value, key):
             observe_archive(record, value, "move", archive_phase, goods, binding, tracking, total, first, observed)
         record.pop("frame", None)
         return False
-    browser = value["receipt"]
+    entry_url, entry_digest, home_seen = home_entry(target, value, binding, first, observed, checkout=not opening)
     original_start, original_end = original_window(binding, observed)
     cutoff, _ = modification_deadline(value, default=original_start)
-    if not now() < cutoff <= original_start or browser["delivery_change_available"] is not True:
+    if not now() < cutoff <= original_start:
         raise ValueError("the exact Oda order no longer has a verified eligible delivery change")
-    baseline = {"binding": binding, "total_ore": total, "goods_sha256": hosted_oda.arguments_digest(goods), "cutoff_at": cutoff.isoformat()}
+    # The auxiliary receipt tab can change. Preserve the original work tab for
+    # the approval and compare every other signed receipt field across reads.
+    work_tab = binding["tab_id"] if opening else target["binding"]["tab_id"]
+    baseline = {"binding": {**binding, "tab_id": work_tab}, "total_ore": total,
+                "goods_sha256": hosted_oda.arguments_digest(goods), "cutoff_at": cutoff.isoformat()}
     if opening:
         slot = offer_window(target, value, binding, observed)
         offer = {"old_date": binding["delivery_date"], "old_display": binding["delivery_display"], "window": slot,
                  "calendar_fee_ore": slot["price_ore"], "maximum_extra_ore": target["maximum_extra_ore"]}
-        digest = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "baseline": baseline, "offer": offer})
+        digest = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "baseline": baseline,
+                                              "offer": offer, "entry_sha256": entry_digest})
         if status == "move_slot_preflight":
-            return stage_slot(record, target, digest, offer, baseline, first, observed)
+            return stage_slot(record, target, digest, offer, baseline, first, observed, entry_url)
         target.update(binding=binding, baseline=baseline, offer=offer, offer_digest=digest,
                       original_window=[original_start.isoformat(), original_end.isoformat()],
                       offer_expires_at=min(cutoff, hosted_oda.response_time(slot["cutoff_at"]), now() + timedelta(minutes=5)).isoformat())
@@ -230,8 +284,8 @@ def observe(record, value, key):
         return False
     if baseline != target["baseline"]:
         raise ValueError("the original signed-in Oda order changed during the delivery move")
-    review = checkout_review(target, value["checkout"], goods, total, key, observed)
-    digest = hosted_oda.arguments_digest({"offer": target["offer_digest"], "review": review})
+    review = checkout_review(target, value["checkout"], goods, total, key, home_seen, observed)
+    digest = hosted_oda.arguments_digest({"offer": target["offer_digest"], "review": review, "entry_sha256": entry_digest})
     limit = min(cutoff, hosted_oda.response_time(review["window"]["cutoff_at"]))
     if now() >= limit:
         raise ValueError("the exact Oda delivery move cutoff expired")
@@ -242,14 +296,15 @@ def observe(record, value, key):
         return False
     if digest != target["review_digest"]:
         raise ValueError("the approved Oda delivery move quote changed")
-    effective_verified = effective_goods_unchanged(target["order_id"], value, binding, goods, first, observed, require_positive=True)
+    effective_verified = effective_goods_unchanged(target["order_id"], value, binding, goods, first,
+                                                   hosted_oda.response_time(value["checkout"]["observed_at"]), require_positive=True)
     if "effective_form" in value and not effective_verified:
         raise ValueError("the effective Oda order goods differ from the final delivery move review")
     expires = min(first + timedelta(minutes=2), observed + timedelta(seconds=45), limit,
                   hosted_oda.response_time(target["review_expires_at"]))
     permit = envelope(record, expires, "submit_order_move")
     permit["native_browser"].update(url=addition_url(target["order_id"]), browser_id=binding["browser_id"],
-                                   tab_id=binding["tab_id"], attempt_id=record["operation_id"],
+                                   tab_id=work_tab, attempt_id=record["operation_id"],
                                    review_digest=digest, review=review)
     record.update(status="move_dispatched", frame=permit)
     target["dispatch_expires_at"] = permit["expires_at"]

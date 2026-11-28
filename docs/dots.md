@@ -806,16 +806,32 @@ merchant when shown or `null` if the receipt omits it.
   proof or conflicting counts leave the operation unresolved. Report any
   bank refund as unknown until independently verified.
 - To move delivery, start with `begin_order_move`, an exact dated `slot_ref`
-  from Oda and the owner-authorized `maximum_extra_ore`. Include
-  `delivery_change_available` in the receipt and the original `slot_arguments`
-  and app `slots` from the offer frame. Review the original day and time, new
+  from Oda and the owner-authorized `maximum_extra_ore`. Check the signed-in
+  Oda home page’s confirmed-order card for the exact original receipt. Open
+  its pencil menu and verify the **Endre leveringstid** entry for that order.
+  [Oda’s order-change guide](https://hjelp.oda.com/no/article/89b454-kan-jeg-endre-eller-kansellere-bestillingen-min)
+  Include `receipt_observed_at` and the separate `home_card` observation.
+  Use its actual `url`, `browser_id`, `tab_id`, `address_edit_path`, and
+  `observed_at`. The `receipt_link` contains `href`, `visible_count` and
+  `in_article`. The `menu_button` contains `label`, `visible_count`,
+  `in_same_article`, `enabled`, `has_popup` and `expanded_before`. Include
+  `visible_menu_count` and `entry` with `label`, `visible_count`,
+  `in_visible_menu`, `role`, `enabled` and the merchant's actual `href`.
+  Read the exact receipt first, then in the same tab observe its matching
+  card and unique enabled **Vis mulige handlinger** button. Bind the
+  `menuitem` href to the original order. Keep opaque values private.
+  Use the original `slot_arguments` and app `slots` from the offer frame.
+  Review the original day and time, new
   day and time, and calendar fee. `approve_order_move_slot` takes `offer_digest`
   and `approved_calendar_fee_ore`. It requires another exact live offer read
   before the one `stage_order_move_slot` permit. Use that permit only for the
   exact existing-order calendar cell after confirming eligibility and displayed
   fee. This can hold the window. After the stage permit expires use
-  `recheck_order_move` to read the staged checkout. Send `checkout` with
-  `url`, `browser_id`, `tab_id`, `address_label`, `delivery_date`,
+  `recheck_order_move` to read the staged checkout. Keep it in the original
+  tab. Read the receipt and the matching home card again in a separate tab
+  of the same signed-in browser before rechecking the original checkout.
+  Send `checkout` with `observed_at`, `url`, `browser_id`, `tab_id`,
+  `address_label`, `delivery_date`,
   `delivery_display`, `only_delivery`, exact `added_lines` and `removed_lines`,
   `blocking_prompt`, merchant-labeled `amounts`, `payment`, and `control`.
   The amount keys are `original_minor`, `original_count`, `combined_minor`,

@@ -10,6 +10,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hosted_oda_cart as cart
 import hosted_oda_move as move
+from hosted_oda_reduction import form_url
 
 
 class HostedOdaMoveTests(unittest.TestCase):
@@ -50,7 +51,21 @@ class HostedOdaMoveTests(unittest.TestCase):
             if kind == "discard":
                 receipt["no_active_draft"] = True
             return response
-        receipt.update(delivery_change_available=True, modifiable_until="2030-04-07T12:00:00+02:00")
+        receipt["modifiable_until"] = "2030-04-07T12:00:00+02:00"
+        if kind == "checkout":
+            receipt["tab_id"] = "fixture-read-tab"
+        href = f"{move.CHECKOUT_URL}?modal=fixture-value&modal-id=fixture-opaque&modal-screen=fixture%2Fscreen&orderNumber={order_id}"
+        response["receipt_observed_at"] = stamp
+        response["home_card"] = {
+            "url": "https://oda.com/no/", "browser_id": receipt["browser_id"], "tab_id": receipt["tab_id"],
+            "address_edit_path": receipt["address_edit_path"], "observed_at": stamp,
+            "receipt_link": {"href": receipt["url"], "visible_count": 1, "in_article": True},
+            "menu_button": {"label": "Vis mulige handlinger", "visible_count": 1, "in_same_article": True,
+                            "enabled": True, "has_popup": "menu", "expanded_before": False},
+            "visible_menu_count": 1,
+            "entry": {"label": "Endre leveringstid", "visible_count": 1, "role": "menuitem", "enabled": True,
+                      "in_visible_menu": True, "href": href},
+        }
         if kind == "offer":
             response.update(slot_arguments={"delivery_address_id": 7, "delivery_date": "2030-04-09"},
                             slots={"deliveryDate": "2030-04-09", "slots": [{"id": 4, "price": "kr\u00a00",
@@ -60,7 +75,7 @@ class HostedOdaMoveTests(unittest.TestCase):
         if kind == "checkout":
             for line in response["order"]["products"]:
                 line["uncreditedQuantity"] = line["quantity"]
-            response["checkout"] = {"url": move.addition_url(order_id), "browser_id": "fixture-browser", "tab_id": "fixture-tab",
+            response["checkout"] = {"url": move.addition_url(order_id), "browser_id": "fixture-browser", "tab_id": "fixture-tab", "observed_at": stamp,
                                     "address_label": "Synthetic address", "delivery_date": "2030-04-09", "delivery_display": "10–12",
                                     "only_delivery": True, "added_lines": 0, "removed_lines": 0, "blocking_prompt": False,
                                     "amounts": {"original_minor": 3400, "original_count": 3, "combined_minor": 3400,
@@ -136,6 +151,109 @@ class HostedOdaMoveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "offer or original order changed"):
             self.step(drift)
         self.assertEqual(self.record["status"], "move_slot_preflight")
+
+    def test_home_card_requires_same_account_receipt_unique_controls_and_fresh_reads(self):
+        old = self.observation()
+        del old["home_card"]
+        old["receipt"]["delivery_change_available"] = True
+        with self.assertRaises(ValueError):
+            self.step(old)
+        before = (self.clock.return_value - timedelta(seconds=1)).isoformat()
+        after = (self.clock.return_value + timedelta(seconds=1)).isoformat()
+        changes = [
+            ("", "url", "https://oda.com/no/account/orders/"), ("", "tab_id", "other-tab"),
+            ("", "browser_id", "other-browser"), ("", "address_edit_path", "/no/account/delivery/edit/8/"),
+            ("", "observed_at", after), ("receipt_link", "href", "https://oda.com/no/account/orders/OTHER/"),
+            ("receipt_link", "visible_count", 2), ("receipt_link", "in_article", False),
+            ("menu_button", "in_same_article", False), ("menu_button", "label", "Andre handlinger"),
+            ("menu_button", "enabled", False), ("menu_button", "has_popup", "dialog"),
+            ("menu_button", "expanded_before", True), ("menu_button", "visible_count", True),
+            ("", "visible_menu_count", 2), ("entry", "visible_count", 0), ("entry", "in_visible_menu", False),
+            ("entry", "role", "link"), ("entry", "enabled", False), ("entry", "label", "Avbryt"),
+        ]
+        for nested, key, changed in changes:
+            with self.subTest(nested=nested, key=key, changed=changed):
+                obs = self.observation()
+                card = obs["home_card"]
+                (card[nested] if nested else card)[key] = changed
+                with self.assertRaises(ValueError):
+                    self.step(obs)
+        for stamp in (before, after):
+            obs = self.observation()
+            obs["receipt_observed_at"] = stamp
+            with self.assertRaises(ValueError):
+                self.step(obs)
+        self.assertEqual(self.record["status"], "move_read")
+
+    def test_stage_uses_exact_current_entry_and_rejects_unreviewed_or_unscoped_urls(self):
+        obs = self.observation()
+        href = obs["home_card"]["entry"]["href"]
+        for invalid in (move.addition_url(self.intent["order_id"]), href.replace("oda.com", "oda.com.invalid"),
+                        href.replace("oda.com", "user@oda.com"), href.replace("/confirm/", "/cart/"),
+                        href.replace("FAKE-123", "OTHER"), href + "#part", href + "&extra=1",
+                        href.replace("modal-screen", "modal-id"), href.replace("fixture-opaque", ""),
+                        href.replace("fixture-opaque", "%0A"), href.replace("fixture%2Fscreen", "%XX")):
+            with self.subTest(invalid=invalid):
+                obs["home_card"]["entry"]["href"] = invalid
+                with self.assertRaises(ValueError):
+                    self.step(obs)
+        obs["home_card"]["entry"]["href"] = href
+        self.step(obs)
+        self.step({"action": "approve_order_move_slot", "offer_digest": self.record["move"]["offer_digest"],
+                   "approved_calendar_fee_ore": 0})
+        preflight = self.observation()
+        entry = preflight["home_card"]["entry"]
+        entry["href"] = href.replace("fixture-opaque", "changed")
+        with self.assertRaisesRegex(ValueError, "offer or original order changed"):
+            self.step(preflight)
+        base, query = href.split("?", 1)
+        entry["href"] = base + "?" + "&".join(reversed(query.split("&")))
+        self.assertTrue(self.step(preflight))
+        permit = self.record["frame"]["native_browser"]
+        self.assertEqual(permit["url"], entry["href"])
+        self.assertEqual(permit["checkout_url"], move.addition_url(self.intent["order_id"]))
+        self.assertEqual(permit["dialog_heading"], "Bytt leveringstid")
+
+    def test_review_and_final_read_preserve_original_staged_checkout(self):
+        self.stage()
+        self.tick()
+        self.step({"action": "recheck_order_move"})
+        frame = self.record["frame"]["native_browser"]
+        self.assertTrue(frame["separate_read_tab"])
+        self.assertEqual(frame["tab_id"], "fixture-tab")
+        for change in ("using_work_tab", "different_browser", "checkout_moved", "checkout_first"):
+            with self.subTest(change=change):
+                obs = self.observation("checkout")
+                if change == "using_work_tab":
+                    obs["home_card"]["tab_id"] = obs["receipt"]["tab_id"] = frame["tab_id"]
+                elif change == "different_browser":
+                    obs["home_card"]["browser_id"] = obs["receipt"]["browser_id"] = "different"
+                elif change == "checkout_moved":
+                    obs["checkout"]["tab_id"] = obs["receipt"]["tab_id"]
+                else:
+                    obs["checkout"]["observed_at"] = (self.clock.return_value - timedelta(seconds=1)).isoformat()
+                with self.assertRaises(ValueError):
+                    self.step(obs)
+        self.step(self.observation("checkout"))
+        self.step({"action": "approve_order_move", "review_digest": self.record["move"]["review_digest"],
+                   "approved_payable_ore": 0, "approved_total_ore": 3400})
+        reviewed = self.observation("checkout")
+        drift = deepcopy(reviewed)
+        drift["home_card"]["entry"]["href"] = drift["home_card"]["entry"]["href"].replace("fixture-opaque", "changed")
+        with self.assertRaisesRegex(ValueError, "quote changed"):
+            self.step(drift)
+        form = {"url": form_url(self.intent["order_id"]), "browser_id": frame["browser_id"], "tab_id": frame["tab_id"],
+                "observed_at": reviewed["observed_at"], "unstaged": True, "credit_ore": 0,
+                "rows": [{key: row[key] for key in ("name", "quantity")} for row in reviewed["receipt"]["rows"]]}
+        reviewed["effective_form"] = form
+        for line in reviewed["order"]["products"]:
+            del line["uncreditedQuantity"]
+        with self.assertRaisesRegex(ValueError, "unstaged effective-quantity form"):
+            self.step(reviewed)
+        form["tab_id"] = reviewed["receipt"]["tab_id"]
+        self.assertTrue(self.step(reviewed))
+        self.assertTrue(self.record["move"]["original_effective_verified"])
+        self.assertEqual(self.record["frame"]["native_browser"]["tab_id"], frame["tab_id"])
 
     def test_abandon_requires_no_submission_and_closed_original_draft(self):
         self.stage()
