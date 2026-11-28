@@ -43,7 +43,7 @@ or a ChatGPT Dot's cloud computer**.
 | [Codex and ChatGPT Work Local](docs/client-install.md) | Same local package; Codex desktop/CLI or Work Local on the service host. |
 | [Claude Code](docs/client-install.md) | CLI or Claude Desktop **Code → Local**, on the service host. |
 | [Grok Bot](docs/grok.md) | Grok's cloud computer. |
-| [ChatGPT Dots](docs/dots.md) | Cloud meal planning and shopping with separate Oda and MENY households. Live tests covered Oda saved-card and Vipps checkout, an item addition and a quantity reduction, plus MENY home-delivery checkout and an item amendment through private owner handoff and Dot-operated Vipps request initiation. See [store availability](docs/dots.md#store-availability) for the remaining live checks. |
+| [ChatGPT Dots](docs/dots.md) | Cloud meal planning and shopping with separate Oda and MENY households. Live tests covered Oda saved-card and Vipps checkout and an item addition, plus MENY home-delivery checkout and an item amendment through private owner handoff and Dot-operated Vipps request initiation. See [store availability](docs/dots.md#store-availability) for the remaining live checks. |
 
 ### Requirements
 

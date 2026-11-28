@@ -80,12 +80,12 @@ windows and orders when the official Oda plugin is callable in the Dot.
 It can also [shop a saved planning menu](#oda-saved-menu-shopping) into an
 owner-designated cart, preserve existing items and reserve a reviewed delivery
 window in a new cart. A test Dot completed saved-card checkout, Dot-initiated
-Vipps checkout, an eligible item addition with phone approval and a quantity
-reduction verified on the original order. Follow the
+Vipps checkout and an eligible item addition with phone approval. Follow the
 [hosted Oda setup](#oda-cart-reads) and [Vipps workflow](#dot-initiated-vipps).
-[Existing-order delivery moves](#oda-reductions-and-delivery-moves) have
-fixture coverage. Both operations require the signed-in Oda browser to expose
-the exact order controls and receipt fields. The planning installation can also
+[Existing-order reductions and delivery moves](#oda-reductions-and-delivery-moves)
+have fixture coverage. Both require the signed-in Oda browser to expose the exact
+order controls and receipt fields. A live reduction reached the removal preview.
+The planning installation can also
 search the [public MENY catalog](#public-meny-catalog).
 
 The separate [MENY native-browser interface](#native-browser-requests-over-stdinstdout)
