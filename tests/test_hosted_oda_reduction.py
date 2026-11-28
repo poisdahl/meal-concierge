@@ -233,6 +233,77 @@ class HostedOrderReductionTests(unittest.TestCase):
                 "observed_at": response["observed_at"], "unstaged": True, "credit_ore": 0,
                 "rows": [{"name": "Fixture oats", "quantity": remaining}, {"name": "Fixture pears", "quantity": 1}]}
 
+    def archive_evidence(self, *, applied=False):
+        response = self.observation(readback=True, applied=applied)
+        receipt = response["receipt"]
+        response["merchant_status"] = {field: receipt[field] for field in ("url", "order_number", "browser_id", "tab_id")}
+        response["merchant_status"]["observed_at"] = response["observed_at"]
+        for field, state in {"draft": "no_active_draft", "amendment": "no_active_or_pending_amendment",
+                             "payment": "no_pending_payment", "bank": "no_pending_bank_action"}.items():
+            response["merchant_status"][field] = {"source": "visible_signed_in_order_status", "field_ref": "fixture/" + field,
+                                                "displayed_text": f"No pending {field} (fixture)", "explicit_state": state}
+        response["effective_form"] = self.effective_form(response, 1 if applied else 2)
+        return response
+
+    def test_archive_unknown_requires_preview_approval_and_fresh_direct_merchant_evidence(self):
+        self.dispatch()
+        target = self.record["reduction"]
+        preview = {"action": "review_order_reduction_archive", "review_digest": target["review_digest"]}
+        with self.assertRaisesRegex(ValueError, "expire"):
+            self.call(preview)
+        self.clock.return_value += timedelta(minutes=1)
+        self.assertFalse(self.call(preview))
+        for field in ("draft", "amendment", "bank", "payment"):
+            response = self.archive_evidence()
+            response["merchant_status"][field]["explicit_state"] = "not_displayed"
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "affirmative merchant"):
+                self.call(response)
+        changed = self.archive_evidence()
+        changed["effective_form"]["rows"][0]["quantity"] = 1
+        with self.assertRaisesRegex(ValueError, "effective quantity"):
+            self.call(changed)
+        response = self.archive_evidence()
+        self.assertFalse(self.call(response))
+        self.assertEqual(self.record["status"], "reduction_readback")
+        self.assertNotIn("frame", self.record)
+        self.assertNotIn("result", target)
+        digest = target["archive_review"]["archive_digest"]
+        self.assertFalse(self.call(preview))
+        self.assertFalse(self.call(self.archive_evidence()))
+        old_digest, digest = digest, target["archive_review"]["archive_digest"]
+        self.assertNotEqual(old_digest, digest)
+        accept = {"action": "archive_order_reduction_unknown", "archive_digest": digest,
+                  "owner_accepted_unknown": True, "original_executor_stopped": True, "owner_confirmed_no_pending_payment": True}
+        for wrong in ({"archive_digest": old_digest}, {"owner_accepted_unknown": 1},
+                      {"original_executor_stopped": False}, {"owner_confirmed_no_pending_payment": False}):
+            with self.assertRaisesRegex(ValueError, "retire"):
+                self.call({**accept, **wrong})
+        self.assertFalse(self.call(accept))
+        with self.assertRaisesRegex(ValueError, "frame"):
+            self.call(response)
+        with self.assertRaisesRegex(ValueError, "preview changed"):
+            self.call(self.archive_evidence())
+        self.clock.return_value += timedelta(seconds=1)
+        fresh = self.archive_evidence()
+        fresh["merchant_status"]["draft"]["field_ref"] = "different fixture reference"
+        with self.assertRaisesRegex(ValueError, "preview changed"):
+            self.call(fresh)
+        self.assertFalse(self.call(self.archive_evidence()))
+        self.assertEqual(self.record["status"], "reduction_archived_unknown")
+        self.assertEqual(target["result"]["original_dispatch_outcome"], "unknown")
+        self.assertTrue(target["result"]["current_order_matches_original"])
+        self.assertNotIn("frame", self.record)
+        with self.assertRaises(ValueError):
+            self.call(preview)
+
+    def test_changed_order_on_archive_read_uses_regular_verified_result(self):
+        self.dispatch()
+        self.clock.return_value += timedelta(minutes=1)
+        self.call({"action": "review_order_reduction_archive", "review_digest": self.record["reduction"]["review_digest"]})
+        self.call(self.observation(readback=True, applied=True))
+        self.assertEqual(self.record["status"], "reduction_verified")
+        self.assertNotIn("archive_review", self.record["reduction"])
+
     def test_zero_removal_requires_affirmative_zero_and_preserves_the_other_product(self):
         self.intent["remaining_quantity"] = 0
         self.record.update(reduction.begin(self.intent, self.account))

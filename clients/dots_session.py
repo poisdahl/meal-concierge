@@ -562,6 +562,7 @@ class NativeHost:
             evidence.update(location_sha256=arguments["location_sha256"], amount_ore=arguments["amount_ore"])
         if operation == "submit_meny_checkout":
             evidence["before_orders"] = arguments["before_orders"]
+            evidence["original_cart_sha256"] = arguments["original_cart_sha256"]
         pending = {**record, "status": status, stage: evidence}
         if payment_expires is not None:
             pending["expires_at"] = payment_expires.isoformat()
@@ -1281,7 +1282,9 @@ def rebind_tab(root, value, reader):
             pending_record = checkout if purchase else edit
             attempt = pending_record.get("checkout_id" if purchase else "edit_id")
             if (not attempt or native_checkout != dots_meny_payment.guard_for(attempt)
-                    or (purchase and (checkout_recovery != attempt or not checkout.get("order_id") or edit_recovery is not None))
+                    or (purchase and (checkout_recovery != attempt or edit_recovery is not None))
+                    or (purchase and not checkout.get("order_id") and (
+                        "original_cart_sha256" not in checkout["merchant"] or not dots_meny_payment.retirement_window_expired(checkout)))
                     or (not purchase and (edit.get("status") != "edit_native_pending" or edit_recovery != attempt
                                           or checkout_recovery is not None))
                     or not dots_meny_payment.leases_expired(pending_record)

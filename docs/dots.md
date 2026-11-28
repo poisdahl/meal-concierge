@@ -838,6 +838,27 @@ the same journal when an order read is incomplete. Never repeat a stage or
 final click because its result was lost. Reopen the merchant receipt and
 report the observed change separately from any adjustment or refund.
 
+An unchanged receipt after dispatch leaves the original outcome unknown.
+If the merchant positively confirms that the exact order has no draft,
+amendment, payment or bank approval pending, use
+`review_order_reduction_archive` or `review_order_move_archive` with the
+original final `review_digest` after all action leases expire. Answer the
+same order read frame with `merchant_status` containing the exact `url`,
+`browser_id`, `tab_id`, `order_number`, `observed_at` and `draft`, `amendment`,
+`payment`, and `bank` evidence. For each use
+`source:"visible_signed_in_order_status"`, a distinct actual `field_ref`,
+the actual `displayed_text`, and the `explicit_state` specified in the read
+frame only when the merchant source says so. Verify every effective original
+quantity and the exact address, amount and window. If any of this evidence
+is missing, preserve the original attempt for further reconciliation.
+
+Use `archive_order_reduction_unknown` or `archive_order_move_unknown` with
+the current `archive_digest`, `owner_accepted_unknown:true`,
+`original_executor_stopped:true` and `owner_confirmed_no_pending_payment:true`
+after the owner approves that specific closeout. A second fresh matching
+read archives only the original unknown outcome. A changed or expired review
+needs a fresh approval. The archive grants no merchant action.
+
 ### Attachments and scheduled planning
 
 Use the shared [recipe delivery workflow](../skill/references/recipe-delivery.md)
@@ -853,7 +874,8 @@ Include `destination` from `recipe_delivery.begin`, the foreground
 to the delivered file card or chat message. Set `transport` to
 `native_attachment` or `private_link`. For a link also include
 `owner_only: true` after checking access. The host verifies the actual
-attachment or message, its destination and access. The runner verifies the
+attachment or message, its destination, access and recipient retrieval. The
+delivery claim relies on that host observation. The runner checks the
 download's size and SHA-256 and rejects the original export or a hard link
 to it before recording an accepted PDF receipt.
 
@@ -1478,11 +1500,14 @@ Vipps on their phone. Existing owner handoff actions are also available.
 2. Show the owner the exact goods, delivery window, fees and reserve. On
    approval, call `checkout.submit_native` with the `checkout_id`,
    `review_digest`, and exact `approved_reservation_ore`. The history
-   frame `read_meny_checkout_history` asks for up to five current order
-   references before the click. Return observed `source_origin`,
-   `source_path`, `authenticated`, `account_sha256`, `ready`, `order_ids`,
-   and `empty_verified` from the signed-in order history. Use an empty
-   list only with affirmative empty-history evidence.
+   frame `read_meny_checkout_history` requests the complete first rendered
+   order-history page before the click, bounded to 1,000 references. Return
+   observed `source_origin`, `source_path`, `authenticated`, `account_sha256`,
+   `ready`, `page:1`, `newest_first:true`, `unfiltered:true`,
+   `rows_complete:true`, the actual `rendered_row_count`, the ordered
+   `order_ids`, and `empty_verified`. Include every status that appears on
+   the ordinary signed-in page. Use an empty list only with positive
+   empty-history evidence.
 3. The fresh `submit_meny_checkout` frame authorizes one native click before
    `expires_at`. Recheck the original account, tab, active hold, complete quote,
    and unique control on the reviewed shop page immediately before clicking.
@@ -1541,13 +1566,33 @@ confirmation also require `visible_update_ack: true` on the original
 confirmation or receipt page.
 
 Keep the active order journal after a lost result or unfamiliar payment page.
-Replayed commands return historical observations. A matching receipt on the
-replacement tab is usable for a new purchase only after the original tab
-already captured the exact merchant order reference. For a closed payment use
+Replayed commands return historical observations. A known purchase can be
+verified from its exact receipt after the original tab captures its merchant
+order reference. For a closed payment use
 `rebind-tab` with the original `checkout_recovery` or `edit_recovery` ID,
 `original_payment_closed: true`, the original retired tab, and a freshly
 verified replacement on the same account. The one-time frames must be expired.
 Reconcile the same operation without issuing another click.
+
+The quote approval must still be live at the first merchant click. The separate
+Vipps continuation is bounded by that click, the merchant's observed hold and,
+for edits, the original order's cutoff. Recheck the exact original gateway
+and amount before issuing any phone request.
+
+If no merchant return ever identifies a new order, use
+`checkout.review_unknown` with the exact `checkout_id` and original
+`review_digest` after the approved delivery window and all original action
+deadlines end. It compares the fresh, complete first order-history page and
+original signed-in cart. A newly visible prefix can be recorded as unlinked
+candidates if all original IDs remain in the same order and the cart matches
+the original or is positively empty. Incomplete or displaced history keeps
+the guard. Candidate IDs in the history never establish purchase identity.
+Have the owner verify the original executor stopped and there is no pending
+payment or submission. Use `checkout.accept_unknown` with the current
+`recovery_digest`, original approval reference and owner confirmation flags.
+The runner re-reads the exact observations and may archive the original
+attempt with outcome unknown. A matching history entry alone establishes
+neither the original purchase nor its absence.
 
 For orders, `orders.change_handoff` takes the exact `order_id` and issues
 `review_order_change` on the signed-in tab. Open the original receipt from the
@@ -1644,6 +1689,18 @@ receipt, a missing or rotated edit code requires the original explicit update
 acknowledgement. An unresolved active receipt that differs from the quote and
 lacks the original update acknowledgement stays pending. Check that attempt
 with MENY before trying another edit.
+
+For an uncertain Dot-operated edit that leaves the original order unchanged,
+use `orders.change_archive_unknown` with `edit_id` and
+`original_executor_stopped:true`. Wait until the original action leases and
+any possible Vipps continuation expire. Keep the original account and verify
+the merchant has closed its edit and payment and that the ordinary cart is
+back to its original empty state. Review the resulting `archive_review.digest`
+with the owner. Call the same action with that `archive_digest` and
+`owner_accepted_unknown:true` and `owner_confirmed_no_pending_payment:true`
+only after the owner accepts the actual unknown outcome and confirms there's
+no remaining bank action. The exact fresh re-read closes the local attempt as
+`edit_archived_unknown`; it establishes no merchant submission result.
 
 Verify the actual signed-in account before and after each observation. Hash
 the locally observed edit code and normalized visible delivery address. Keep

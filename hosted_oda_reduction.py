@@ -17,8 +17,9 @@ from order_reductions import _spec
 START = "begin_order_reduction"
 BEFORE_WRITE = {"reduction_read", "reduction_review", "reduction_preflight"}
 PENDING = {"reduction_dispatched", "reduction_readback"}
-FINISHED = {"reduction_verified", "reduction_inactive", "reduction_aborted"}
-ACTIONS = {START, "observe_order_reduction", "approve_order_reduction", "recheck_order_reduction"}
+FINISHED = {"reduction_verified", "reduction_inactive", "reduction_aborted", "reduction_archived_unknown"}
+ACTIONS = {START, "observe_order_reduction", "approve_order_reduction", "recheck_order_reduction",
+           "review_order_reduction_archive", "archive_order_reduction_unknown"}
 
 
 def remaining_quantity(value):
@@ -80,7 +81,8 @@ def form_url(order_id):
 def view(record):
     target = record["reduction"]
     return {field: target[field] for field in ("order_id", "product_id", "remaining_quantity", "review",
-                                               "review_digest", "result", "last_readback", "dispatch_expires_at") if field in target}
+                                               "review_digest", "result", "last_readback", "dispatch_expires_at",
+                                               "archive_review") if field in target}
 
 
 def receipt(record, value, key):
@@ -254,23 +256,14 @@ def effective_quantity(item):
     return fields[0] if fields else None
 
 
-def effective_readback(target, value, binding, goods, first, observed):
+def unstaged_counts(form, order_id, binding, first, observed, count):
     from hosted_oda_cart import require_fields
 
-    form = value.get("effective_form")
-    wanted = target["expected_effective_quantities"]
-    reported = {item["product"]["name"]: effective_quantity(item) for item in value["order"]["products"]}
-    reported_match = all(count is None or count == wanted.get(name) for name, count in reported.items())
-    current_hash = hosted_oda.arguments_digest(goods)
-    if form is None:
-        # A missing line does not establish zero remaining. An explicit order
-        # quantity also cannot override contradictory effective evidence.
-        return (False, reported_match, current_hash == target["expected_goods_sha256"])
     require_fields(form, ("url", "browser_id", "tab_id", "observed_at", "unstaged", "credit_ore", "rows"))
-    if (form["url"] != form_url(target["order_id"]) or any(form[field] != binding[field] for field in ("browser_id", "tab_id"))
+    if (form["url"] != form_url(order_id) or any(form[field] != binding[field] for field in ("browser_id", "tab_id"))
             or not first <= hosted_oda.response_time(form["observed_at"]) <= observed or form["unstaged"] is not True
             or type(form["credit_ore"]) is not int or form["credit_ore"] != 0
-            or not isinstance(form["rows"], list) or len(form["rows"]) != len(wanted)):
+            or not isinstance(form["rows"], list) or len(form["rows"]) != count):
         raise ValueError("read the original Oda order's fresh, unstaged effective-quantity form")
     active = {}
     for row in form["rows"]:
@@ -278,10 +271,128 @@ def effective_readback(target, value, binding, goods, first, observed):
         if not isinstance(row["name"], str) or row["name"] in active or not remaining_quantity(row["quantity"]):
             raise ValueError("the remaining quantities in the Oda removal form are ambiguous")
         active[row["name"]] = row["quantity"]
+    return active
+
+
+def effective_readback(target, value, binding, goods, first, observed):
+    form = value.get("effective_form")
+    wanted = target["expected_effective_quantities"]
+    reported = {item["product"]["name"]: effective_quantity(item) for item in value["order"]["products"]}
+    reported_match = all(count is None or count == wanted.get(name) for name, count in reported.items())
+    current_hash = hosted_oda.arguments_digest(goods)
+    if form is None:
+        return (False, reported_match, current_hash == target["expected_goods_sha256"])
+    active = unstaged_counts(form, target["order_id"], binding, first, observed, len(wanted))
     effective_match = active == wanted and reported_match
     return (effective_match, reported_match,
             current_hash == target["expected_goods_sha256"]
             or effective_match and current_hash == target["original_goods_sha256"])
+
+
+def effective_goods_unchanged(order_id, value, binding, goods, first, observed, *, require_positive):
+    products = value["order"]["products"]
+    quantities = [effective_quantity(item) for item in products]
+    if any(count is not None and count != item["quantity"] for item, count in zip(products, quantities)):
+        return False
+    if "effective_form" not in value:
+        return not require_positive or None not in quantities
+    counts = unstaged_counts(value["effective_form"], order_id, binding, first, observed, len(goods))
+    return len(counts) == len(goods) and counts == {line["name"]: line["quantity"] for line in goods.values()}
+
+
+ARCHIVE_STATES = {"draft": "no_active_draft", "amendment": "no_active_or_pending_amendment",
+                  "payment": "no_pending_payment", "bank": "no_pending_bank_action"}
+
+
+def archive_read(record, value, kind, make_frame):
+    from hosted_oda_cart import now, require_fields
+
+    target = record[kind]
+    stamp = now()
+    preview = value["action"] == f"review_order_{kind}_archive"
+    if (record["status"] not in {f"{kind}_dispatched", f"{kind}_readback"} or "dispatch_expires_at" not in target
+            or any(stamp < hosted_oda.response_time(target[field]) for field in ("stage_expires_at", "dispatch_expires_at") if field in target)):
+        raise ValueError("wait for all original Oda permits to expire after the final submission permit was issued")
+    if kind == "move" and target.get("original_effective_verified") is not True:
+        raise ValueError("the final Oda move preflight lacked direct evidence of every original effective quantity; keep reconciling")
+    if preview:
+        require_fields(value, ("action", "review_digest"))
+        if value["review_digest"] != target["review_digest"]:
+            raise ValueError("review the exact original Oda attempt before archiving it as unknown")
+        target.pop("archive_review", None)
+    else:
+        require_fields(value, ("action", "archive_digest", "owner_accepted_unknown", "original_executor_stopped",
+                               "owner_confirmed_no_pending_payment"))
+        reviewed = target.get("archive_review")
+        if (not reviewed or value["archive_digest"] != reviewed["archive_digest"]
+                or stamp >= hosted_oda.response_time(reviewed["expires_at"])
+                or any(value[field] is not True for field in
+                       ("owner_accepted_unknown", "original_executor_stopped", "owner_confirmed_no_pending_payment"))):
+            raise ValueError("accept the current Oda archive review as unknown and retire the original executor")
+    record["status"] = f"{kind}_readback"
+    record["frame"] = make_frame(record)
+    record["frame"]["archive_phase"] = "preview" if preview else "confirm"
+    record["frame"]["native_browser"].update(verify_explicit_order_status=ARCHIVE_STATES.copy(),
+                                             form_url=form_url(target["order_id"]))
+    return False
+
+
+def observe_archive(record, value, kind, phase, goods, binding, tracking, total, first, observed):
+    from hosted_oda_cart import now, require_fields
+
+    target = record[kind]
+    baseline = target["baseline"] if kind == "move" else {"total_ore": target["review"]["original_total_ore"],
+                                                          "goods_sha256": target["original_goods_sha256"]}
+    expected_window = target.get("original_window")
+    if not expected_window:
+        # Older move journals stored their signed receipt and final permit time.
+        stamp = hosted_oda.response_time(target["dispatch_expires_at"])
+        expected_window = [instant.isoformat() for instant in original_window(target["binding"], stamp, require_future=False)]
+    if (tracking not in {"paid_and_modifiable", "paid_and_not_modifiable"} or total != baseline["total_ore"]
+            or hosted_oda.arguments_digest(goods) != baseline["goods_sha256"]
+            or [instant.isoformat() for instant in original_window(binding, observed, require_future=False)] != expected_window):
+        raise ValueError("the original Oda order, goods, total and delivery must all match the archive review")
+    if not effective_goods_unchanged(target["order_id"], value, binding, goods, first, observed, require_positive=True):
+        raise ValueError("the original Oda effective quantity of every product must be directly verified")
+    evidence = value.get("merchant_status")
+    require_fields(evidence, ("url", "browser_id", "tab_id", "order_number", "observed_at", *ARCHIVE_STATES))
+    if (evidence["url"] != OdaBrowser._order_url(target["order_id"]) or evidence["order_number"] != target["order_id"]
+            or any(evidence[field] != binding[field] for field in ("browser_id", "tab_id"))
+            or not first <= hosted_oda.response_time(evidence["observed_at"]) <= observed):
+        raise ValueError("read affirmative merchant statuses for the original order's draft, amendment, payment and bank approval")
+    # Native UI evidence is host-attested. Require a separate identifiable
+    # field and its actual displayed text, without inventing retailer labels.
+    statuses, references = {}, set()
+    for field, state in ARCHIVE_STATES.items():
+        row = evidence[field]
+        require_fields(row, ("source", "field_ref", "displayed_text", "explicit_state"))
+        if (row["source"] != "visible_signed_in_order_status" or row["explicit_state"] != state
+                or any(not isinstance(row[k], str) or not row[k].strip() or not row[k].isprintable()
+                       or len(row[k]) > 300 for k in ("field_ref", "displayed_text"))
+                or " ".join(row["field_ref"].split()).casefold() in references):
+            raise ValueError("archive requires affirmative merchant status evidence with its distinct visible field reference")
+        references.add(" ".join(row["field_ref"].split()).casefold())
+        statuses[field] = hosted_oda.arguments_digest(row)
+    facts = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "account": record["account"],
+                                        "review": target["review_digest"], "binding": binding, "baseline": baseline,
+                                        "tracking": tracking, "merchant_status": statuses})
+    if phase == "preview":
+        digest = hosted_oda.arguments_digest({"facts": facts, "frame_id": record["frame"]["frame_id"]})
+        target["archive_review"] = {"archive_digest": digest, "order_id": target["order_id"], "original_dispatch_outcome": "unknown",
+                                    "facts_sha256": facts, "merchant_status_sha256": statuses, "total_ore": total, "tracking": tracking,
+                                    "observed_at": observed.isoformat(), "expires_at": (observed + timedelta(minutes=5)).isoformat()}
+    else:
+        preview = target["archive_review"]
+        if (facts != preview["facts_sha256"] or first <= hosted_oda.response_time(preview["observed_at"])
+                or now() >= hosted_oda.response_time(preview["expires_at"])):
+            raise ValueError("the original Oda archive preview changed or expired; review fresh evidence")
+        record["status"] = f"{kind}_archived_unknown"
+        target["result"] = {"observed_at": observed.isoformat(), "original_dispatch_outcome": "unknown",
+                            "current_order_matches_original": True, "owner_accepted_unknown": True,
+                            "original_executor_stopped": True, "owner_confirmed_no_pending_payment": True,
+                            "archive_digest": preview["archive_digest"],
+                            "refund" if kind == "reduction" else "payment_adjustment": "unknown"}
+    record.pop("frame", None)
 
 
 def observe(record, value, key):
@@ -292,6 +403,9 @@ def observe(record, value, key):
         raise ValueError("use the current Oda reduction read frame")
     fields = ("action", "frame_id", "plugin_id", "addresses", "address_observed_at", "observed_at",
               "tracking", "order", "receipt")
+    archive_phase = record["frame"].get("archive_phase")
+    if archive_phase and "merchant_status" in value:
+        fields += ("merchant_status",)
     if status == "reduction_readback" and "effective_form" in value:
         fields += ("effective_form",)
     require_fields(value, fields if status == "reduction_readback" else (*fields, "form"))
@@ -327,6 +441,9 @@ def observe(record, value, key):
             record["status"] = "reduction_verified"
         elif tracking in {"cancelled", "delivered"}:
             record["status"] = "reduction_inactive"
+        elif archive_phase:
+            observe_archive(record, value, "reduction", archive_phase, goods, binding, tracking, total, first, observed)
+            return False
         else:
             record.pop("frame")
             return False
@@ -377,6 +494,8 @@ def advance(record, value, key):
     action, status, target = value["action"], record["status"], record["reduction"]
     if action == "observe_order_reduction":
         return observe(record, value, key)
+    if action in {"review_order_reduction_archive", "archive_order_reduction_unknown"}:
+        return archive_read(record, value, "reduction", frame)
     if action == "approve_order_reduction" and status == "reduction_review":
         require_fields(value, ("action", "review_digest", "approved_credit_ore"))
         if (value["review_digest"] != target["review_digest"] or type(value["approved_credit_ore"]) is not int

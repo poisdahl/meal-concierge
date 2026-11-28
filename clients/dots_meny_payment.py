@@ -12,6 +12,7 @@ ORIGIN = "https://api.vipps.no"
 PATH = "/dwo-api-application/v1/deeplink/vippsgateway"
 PHONE_LABELS = {"Next", "Neste", "Continue to pay with Vipps"}
 PAYMENT_STATE = "native_meny_payment"
+UNKNOWN_RECEIPTS = "native_meny_unknown_receipts"
 
 
 def guard_for(attempt_id):
@@ -33,11 +34,56 @@ def leases_expired(record):
         "expires_at" not in phone_stage or now >= dots.timestamp(phone_stage["expires_at"]))
 
 
-def replace(store, key, before, after, *, release=None, order_fences=None):
+def phone_deadline(record, expires):
+    return min(expires, dots.timestamp(record["merchant"]["emitted_at"]) + timedelta(minutes=3))
+
+
+def retirement_window_expired(record):
+    if not leases_expired(record):
+        return False
+    if "phone" in record:
+        return True
+    return datetime.now(timezone.utc) >= phone_deadline(record, dots.timestamp(record["expires_at"]))
+
+
+def archived_unknown(state, key, attempt):
+    return state.get(UNKNOWN_RECEIPTS, {}).get(key, {}).get(attempt)
+
+
+def archive_receipt(record):
+    fields = ("status", "account", "tab", "checkout_id", "edit_id", "review_id", "review_digest", "expires_at",
+              "hold_expires_at", "merchant_expires_at", "merchant",
+              "phone", "gateway_location_sha256", "unknown_review", "archive_review", "original_dispatch_outcome",
+              "payment_outcome", "order_creation", "replay_authorized", "recovery_accepted_at", "acceptance_command_id")
+    receipt = {name: record[name] for name in fields if name in record}
+    merchant = dict(receipt["merchant"])
+    if "before_orders" in merchant:
+        orders = merchant.pop("before_orders")
+        merchant.update(before_order_count=len(orders), before_orders_sha256=delivery.digest(orders))
+    receipt.update(merchant=merchant, quote_sha256=delivery.digest(record["quote"]),
+                   reservation_ore=record["quote"]["reservation_ore"], journal_sha256=delivery.digest(record))
+    if "original" in record:
+        original = record["original"]
+        receipt["original"] = {name: original[name] for name in
+                               ("order_id", "slot_ref", "cutoff_at", "reservation_ore", "product_subtotal_ore")}
+        receipt["original_receipt_sha256"] = delivery.digest(original)
+    return receipt
+
+
+def replace(store, key, before, after, *, release=None, order_fences=None, archive_attempt=None):
     with store.locked() as state:
         if (state.get(key) != before or (release and state.get("pending_checkout") != guard_for(release))
                 or (order_fences is not None and state.get("order_change") != order_fences[0])):
             raise HouseholdError("the original MENY payment or order changed")
+        if archive_attempt is not None:
+            if (not release or archive_attempt != release or after.get("checkout_id", after.get("edit_id")) != release
+                    or after["status"] not in {"edit_archived_unknown", "checkout_archived_unknown"}):
+                raise HouseholdError("the unknown MENY receipt must match the exact checkout or edit being released")
+            receipts = state.setdefault(UNKNOWN_RECEIPTS, {}).setdefault(key, {})
+            ending = archive_receipt(after)
+            if archive_attempt in receipts and receipts[archive_attempt] != ending:
+                raise HouseholdError("the original unknown MENY receipt has a different accepted ending")
+            receipts[archive_attempt] = ending
         state[key] = after
         if release:
             state["pending_checkout"] = None
@@ -64,7 +110,7 @@ def phone(host, key, record, attempt_id, expected_ore, expires):
     if (merchant.get("ending") == "not_dispatched" or "emitted_at" not in merchant
             or record["tab"] != host.config["browser_binding"]["tab_id"] or expected_ore <= 0):
         raise HouseholdError("the original MENY merchant click or exact Vipps charge is unavailable")
-    deadline = min(expires, dots.timestamp(merchant["emitted_at"]) + timedelta(minutes=3))
+    deadline = phone_deadline(record, expires)
     if datetime.now(timezone.utc) >= deadline:
         raise HouseholdError("the exact MENY Vipps continuation expired; reconcile the original attempt")
     facts, observed = host.exchange("observe_meny_vipps_form", {"attempt_id": attempt_id,

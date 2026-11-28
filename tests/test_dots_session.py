@@ -2289,7 +2289,12 @@ raise SystemExit(client.main())
 
         def host(frame):
             op = frame["operation"]
-            if op == "review_meny_checkout":
+            if live.get("expired_hold_cleared") and op in {"get_cart", "delivery_context"}:
+                result = ordinary(frame)["result"]
+                result["delivery"] = None
+                if op == "get_cart":
+                    result["delivery_count"] = 0
+            elif op == "review_meny_checkout":
                 result = ordinary({**frame, "operation": "review_checkout"})["result"]
                 result.update(authenticated=True, account_sha256=self.binding["account_sha256"],
                               hold_expires_at=(datetime.now(timezone.utc) + timedelta(minutes=4)).isoformat(),
@@ -2300,9 +2305,12 @@ raise SystemExit(client.main())
                     rows = result["payment"]["price_rows"][1]
                     rows[1:2] = [["delivery_price", 4000], ["picking_fee", 900]]
             elif op == "read_meny_checkout_history":
+                self.assertEqual(frame["arguments"], {"page": 1, "limit": 1000})
                 result = {"source_origin": "https://meny.no", "source_path": "/trumf-profil/nettbutikk",
                           "authenticated": True, "account_sha256": self.binding["account_sha256"], "ready": True,
-                          "order_ids": live["history"], "empty_verified": not live["history"]}
+                          "order_ids": live["history"], "empty_verified": not live["history"],
+                          "page": 1, "newest_first": True, "unfiltered": True, "rows_complete": live.get("rows_complete", True),
+                          "rendered_row_count": len(live["history"])}
             elif op == "submit_meny_checkout":
                 self.assertEqual(frame["effect"], "merchant_submission")
                 pending = self.state()
@@ -2333,7 +2341,11 @@ raise SystemExit(client.main())
                     return None
                 result = {"dispatched": True}
             elif op == "observe_meny_payment_outcome":
-                if live["phase"] == "merchant_confirmed":
+                if live["phase"] == "shop_readback":
+                    result = {"status": "shop_readback", "origin": "https://meny.no", "path": "/varer",
+                              "account_sha256": self.binding["account_sha256"], "authenticated": True,
+                              "order_id": None, "confirmation_visible": False, "no_payment_pending": live.get("closed", True)}
+                elif live["phase"] == "merchant_confirmed":
                     result = {"status": live["phase"], "origin": "https://meny.no", "path": "/kassen/bekreftelse",
                               "account_sha256": self.binding["account_sha256"], "authenticated": True,
                               "order_id": live["order_id"], "confirmation_visible": True, "no_payment_pending": True,
@@ -2431,6 +2443,198 @@ raise SystemExit(client.main())
         self.assertIsNone(self.state()["pending_checkout"])
         self.assertEqual(live["merchant_clicks"], 1)
         self.assertEqual(live["phone_clicks"], 0)
+
+    def test_native_meny_checkout_late_approval_keeps_the_fresh_vipps_continuation(self):
+        live, host = self.native_checkout_host()
+        code, prepared = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)
+        self.assertEqual(code, 0, prepared)
+        review = prepared["result"]
+        ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
+        state = self.state()
+        original_hold = state["native_meny_checkout"]["hold_expires_at"]
+        approval_ends = datetime.now(timezone.utc) + timedelta(seconds=12)
+        state["native_meny_checkout"]["expires_at"] = approval_ends.isoformat()
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        submit = {**ref, "action": "submit_native", "review_digest": review["review_digest"], "approved_reservation_ore": 6900}
+        self.assertEqual(self.call(submit, host=host)[0], 0)
+        code, result = self.call({**ref, "action": "request_vipps"}, host=host)
+        self.assertEqual(code, 0, result)
+        record = self.state()["native_meny_checkout"]
+        self.assertEqual(record["expires_at"], original_hold)
+        self.assertLessEqual(datetime.fromisoformat(record["merchant"]["expires_at"]), approval_ends + timedelta(seconds=1))
+        self.assertGreater(datetime.fromisoformat(record["phone"]["expires_at"]), approval_ends + timedelta(seconds=5))
+        self.assertLessEqual(datetime.fromisoformat(record["phone"]["expires_at"]), datetime.fromisoformat(record["expires_at"]))
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 1))
+
+    def test_native_meny_checkout_requires_two_fresh_reads_before_archiving_unlinked_purchase(self):
+        live, host = self.native_checkout_host()
+        live["history"] = [str(123460 - i) for i in range(7)]
+        code, prepared = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)
+        self.assertEqual(code, 0, prepared)
+        review = prepared["result"]
+        ref = {"operation": "checkout", "checkout_id": review["checkout_id"], "review_digest": review["review_digest"]}
+        submit = {**ref, "action": "submit_native", "approved_reservation_ore": 6900}
+        live.update(lose_merchant=True, rows_complete=False)
+        self.assertEqual(self.call(submit, host=host)[0], 1)
+        self.assertEqual(live["merchant_clicks"], 0)
+        live["rows_complete"] = True
+        self.assertEqual(self.call(submit, host=host)[0], 1)
+        self.assertEqual(live["merchant_clicks"], 1)
+        inspect = {**ref, "action": "review_unknown"}
+        tab = "synthetic-observation-tab"
+        rebind = {"tab_id": tab, "previous_tab_id": self.binding["tab_id"], "original_tab_retired": True,
+                  "checkout_recovery": ref["checkout_id"], "original_payment_closed": True}
+        before = len(self.frames)
+        self.assertEqual(self.call(inspect, host=host)[0], 1)
+        self.assertEqual(self.run_session("rebind-tab", rebind)[0], 1)
+        self.assertEqual(len(self.frames), before)
+        state = self.state()
+        record = state["native_meny_checkout"]
+        old = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+        record["merchant"].update(emitted_at=old, expires_at=old)
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        self.assertEqual(self.call(inspect, host=host)[0], 1)  # The original delivery is still in the future.
+        self.assertEqual(self.run_session("rebind-tab", {**rebind, "original_payment_closed": False})[0], 1)
+        self.assertEqual(self.run_session("rebind-tab", rebind, self.replacement_observation_host)[0], 0)
+        self.binding["tab_id"] = tab
+        self.assertEqual(self.call({"operation": "checkout", "action": "request_vipps",
+                                    "checkout_id": ref["checkout_id"]}, host=host)[0], 1)
+        state = self.state()
+        state["native_meny_checkout"]["quote"]["delivery"]["end_at"] = old
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        live.update(phase="shop_readback", closed=False)
+        self.assertEqual(self.call(inspect, host=host)[0], 1)
+        live.update(closed=True, rows_complete=False)
+        self.assertEqual(self.call(inspect, host=host)[0], 1)
+        live["rows_complete"] = True
+        live["history"][-1] = "999999"
+        self.assertEqual(self.call(inspect, host=host)[0], 1)  # Initial five entries and count match.
+        live["history"][-1] = "123454"
+        code, seen = self.call(inspect, host=host)
+        self.assertEqual(code, 0, seen)
+        observed = seen["result"]["unknown_review"]
+        self.assertEqual(observed["order_count"], 7)
+        accept = {**ref, "action": "accept_unknown", "recovery_digest": observed["recovery_digest"],
+                  "owner_accepted_unknown": True, "original_executor_stopped": True, "no_payment_or_submission_pending": True}
+        self.assertEqual(self.call({**accept, "recovery_digest": "e" * 64}, host=host)[0], 1)
+        self.assertEqual(self.call({**accept, "no_payment_or_submission_pending": False}, host=host)[0], 1)
+        self.quantity = 2
+        self.assertEqual(self.call(accept, host=host)[0], 1)
+        self.assertIsNotNone(self.state()["pending_checkout"])
+        self.quantity = 1
+        live["expired_hold_cleared"] = True
+        self.assertEqual(self.call(accept, host=host)[0], 1)  # Same goods, changed accepted recovery evidence.
+        code, refreshed = self.call(inspect, host=host)
+        self.assertEqual(code, 0, refreshed)
+        self.assertFalse(refreshed["result"]["unknown_review"]["expired_delivery_still_selected"])
+        accept["recovery_digest"] = refreshed["result"]["unknown_review"]["recovery_digest"]
+        accept_id = str(uuid.uuid4())
+        code, closed = self.call(accept, accept_id, host=host)
+        self.assertEqual(code, 0, closed)
+        self.assertEqual(closed["result"]["status"], "checkout_archived_unknown")
+        self.assertEqual(closed["result"]["payment_outcome"], "unknown")
+        self.assertIsNone(self.state()["pending_checkout"])
+        self.assertEqual(self.call(submit, host=host)[0], 1)
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 0))
+        receipt = self.state()["native_meny_unknown_receipts"]["native_meny_checkout"][ref["checkout_id"]]
+        self.assertEqual(receipt["acceptance_command_id"], accept_id)
+        self.assertEqual(receipt["merchant"]["before_order_count"], 7)
+        self.assertIn("call_id", receipt["merchant"])
+        (self.root / "calls" / accept_id / "result.json").unlink()  # The durable ending precedes result publication.
+        live["expired_hold_cleared"] = False
+        self.assertEqual(self.call({"operation": "checkout", "action": "prepare_native"}, host=host)[0], 0)
+        before = len(self.frames)
+        read = {"operation": "checkout", "action": "reconcile_native", "checkout_id": ref["checkout_id"]}
+        code, historical = self.call(read, host=host)
+        self.assertEqual(code, 0, historical)
+        self.assertEqual(historical["result"]["observation_scope"], "historical")
+        self.assertEqual(historical["result"]["payment_outcome"], "unknown")
+        self.assertEqual(len(self.frames), before)
+
+    def test_native_meny_checkout_new_prefix_empty_cart_never_links_a_candidate(self):
+        live, host = self.native_checkout_host()
+        live["history"] = ["123453", "123451"]
+        review = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)[1]["result"]
+        ref = {"operation": "checkout", "checkout_id": review["checkout_id"], "review_digest": review["review_digest"]}
+        live["lose_merchant"] = True
+        self.assertEqual(self.call({**ref, "action": "submit_native", "approved_reservation_ore": 6900}, host=host)[0], 1)
+        state = self.state()
+        old = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        state["native_meny_checkout"]["merchant"].update(emitted_at=old, expires_at=old)
+        state["native_meny_checkout"]["quote"]["delivery"]["end_at"] = old
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        tab = "synthetic-observation-tab"
+        rebind = {"tab_id": tab, "previous_tab_id": self.binding["tab_id"], "original_tab_retired": True,
+                  "checkout_recovery": ref["checkout_id"], "original_payment_closed": True}
+        self.assertEqual(self.run_session("rebind-tab", rebind, self.replacement_observation_host)[0], 0)
+        self.binding["tab_id"] = tab
+        self.quantity = 0
+        live.update(phase="shop_readback", expired_hold_cleared=True)
+        inspect = {**ref, "action": "review_unknown"}
+        self.assertEqual(self.call(inspect, host=host)[0], 1)  # Empty cart with unchanged history.
+        live["history"] = ["123458", "123451", "123453"]
+        self.assertEqual(self.call(inspect, host=host)[0], 1)  # Original page reordered.
+        live["history"] = ["123458", "123453"]
+        self.assertEqual(self.call(inspect, host=host)[0], 1)  # An original row disappeared.
+        live["history"] = ["123458", "123457", "123453", "123451"]
+        self.quantity = 2
+        self.assertEqual(self.call(inspect, host=host)[0], 1)  # Unrelated, nonempty cart.
+        self.quantity = 0
+        code, preview = self.call(inspect, host=host)
+        self.assertEqual(code, 0, preview)
+        seen = preview["result"]["unknown_review"]
+        self.assertEqual((seen["candidate_count"], seen["cart_scope"]), (2, "empty_ordinary_cart"))
+        self.assertFalse(seen["complete_history_unchanged"])
+        accept = {**ref, "action": "accept_unknown", "recovery_digest": seen["recovery_digest"],
+                  "owner_accepted_unknown": True, "original_executor_stopped": True, "no_payment_or_submission_pending": True}
+        live["history"][:2] = ["123459", "123457"]
+        self.assertEqual(self.call(accept, host=host)[0], 1)  # Same count, different candidate.
+        live["history"][:2] = ["123458", "123457"]
+        code, result = self.call(accept, host=host)
+        self.assertEqual(code, 0, result)
+        self.assertNotIn("order_id", result["result"])
+        self.assertEqual(result["result"]["order_creation"], "unknown")
+        self.assertFalse(result["result"]["replay_authorized"])
+        self.assertIsNone(self.state()["pending_checkout"])
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 0))
+
+    def test_native_meny_unknown_review_keeps_real_confirmation_and_refuses_legacy_or_open_phone(self):
+        live, host = self.native_checkout_host()
+        review = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)[1]["result"]
+        ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
+        submit = {**ref, "action": "submit_native", "review_digest": review["review_digest"], "approved_reservation_ore": 6900}
+        self.assertEqual(self.call(submit, host=host)[0], 0)
+        self.assertEqual(self.call({**ref, "action": "request_vipps"}, host=host)[0], 0)
+        state = self.state()
+        record = state["native_meny_checkout"]
+        old = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+        record["quote"]["delivery"]["end_at"] = old
+        record["merchant"]["expires_at"] = old
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        inspect = {**ref, "review_digest": review["review_digest"], "action": "review_unknown"}
+        before = len(self.frames)
+        self.assertEqual(self.call(inspect, host=host)[0], 1)
+        record["phone"]["expires_at"] = old
+        digest = record["merchant"].pop("original_cart_sha256")
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        self.assertEqual(self.call(inspect, host=host)[0], 1)
+        self.assertEqual(len(self.frames), before)
+        record["merchant"]["original_cart_sha256"] = digest
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        live["phase"] = "shop_readback"
+        code, observed = self.call(inspect, host=host)
+        self.assertEqual(code, 0, observed)
+        live["phase"] = "merchant_confirmed"
+        accept = {**inspect, "action": "accept_unknown", "recovery_digest": observed["result"]["unknown_review"]["recovery_digest"],
+                  "owner_accepted_unknown": True, "original_executor_stopped": True, "no_payment_or_submission_pending": True}
+        code, linked = self.call(accept, host=host)
+        self.assertEqual(code, 0, linked)
+        self.assertEqual(linked["result"]["order_id"], live["order_id"])
+        self.assertEqual(linked["result"]["status"], "checkout_pending")
+        self.assertEqual(linked["result"]["next_action"], "reconcile_native")
+        self.assertIsNotNone(self.state()["pending_checkout"])
+        self.assertEqual(self.call({**ref, "action": "reconcile_native"}, host=host)[1]["result"]["status"], "checkout_confirmed")
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 1))
 
     def test_delivery_lost_reply_reconciles_same_selection_after_restart(self):
         reference, live, host = self.protected_delivery_host(lose_reply=True, altered_address=True)
@@ -2815,6 +3019,80 @@ raise SystemExit(client.main())
         self.assertTrue(confirmed["result"]["original_confirmation_seen"])
         self.assertIsNone(self.state()["pending_checkout"])
         self.assertEqual(actions, ["submit_meny_edit", "send_meny_vipps_request"])
+
+    def test_native_meny_edit_archives_only_an_accepted_fresh_unchanged_original(self):
+        request, review, live, original_host = self.begin_meny_edit()
+        dispatches = []
+
+        def host(frame):
+            if frame["operation"] == "submit_meny_edit":
+                dispatches.append(frame["call_id"])
+                return None
+            if frame["operation"] == "observe_meny_payment_outcome":
+                return self.native_payment_reply(frame, {"status": "shop_readback", "origin": "https://meny.no",
+                    "path": "/varer", "account_sha256": self.binding["account_sha256"], "authenticated": True,
+                    "order_id": None, "confirmation_visible": False, "no_payment_pending": live["payment_closed"]})
+            return original_host(frame)
+
+        saved = self.state()
+        state_path = self.root / "state/state.json"
+        short_review = datetime.now(timezone.utc) + timedelta(seconds=40)
+        saved["native_meny_edit"]["expires_at"] = short_review.isoformat()
+        state_path.write_text(json.dumps(saved))
+        submit = {**request, "action": "change_submit", "review_id": review["review_id"], "review_digest": review["review_digest"],
+                  "approved_reservation_ore": review["quote"]["reservation_ore"]}
+        self.assertEqual(self.call(submit, host=host)[0], 1)
+        saved = self.state()
+        pending = saved["native_meny_edit"]
+        self.assertGreater(datetime.fromisoformat(pending["expires_at"]), short_review)
+        preview = {**request, "action": "change_archive_unknown", "original_executor_stopped": True}
+        before = len(self.frames)
+        self.assertEqual(self.call(preview, host=host)[0], 1)
+        self.assertEqual(len(self.frames), before)
+        expired = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+        pending["merchant"].update(emitted_at=expired, expires_at=expired)
+        state_path.write_text(json.dumps(saved))
+        live["payment_closed"] = False
+        self.assertEqual(self.call(preview, host=host)[0], 1)
+        live["payment_closed"] = True
+        code, reviewed = self.call(preview, host=host)
+        self.assertEqual(code, 0, reviewed)
+        self.assertTrue(reviewed["result"]["archive_acceptance_required"])
+        self.assertIsNotNone(self.state()["pending_checkout"])
+        digest = reviewed["result"]["archive_review"]["digest"]
+        acceptance = {**preview, "archive_digest": digest, "owner_accepted_unknown": True,
+                      "owner_confirmed_no_pending_payment": True}
+        stale = self.state()
+        stale["native_meny_edit"]["archive_review"]["expires_at"] = expired
+        state_path.write_text(json.dumps(stale))
+        self.assertEqual(self.call(acceptance, host=host)[0], 1)
+        code, refreshed = self.call(preview, host=host)
+        self.assertEqual(code, 0, refreshed)
+        self.assertNotEqual(refreshed["result"]["archive_review"]["digest"], digest)
+        self.assertEqual(self.call(acceptance, host=host)[0], 1)
+        acceptance["archive_digest"] = refreshed["result"]["archive_review"]["digest"]
+        live["original"]["reservation_ore"] += 1
+        self.assertEqual(self.call(acceptance, host=host)[0], 1)
+        live["original"]["reservation_ore"] -= 1
+        accepted_call = str(uuid.uuid4())
+        code, finished = self.call(acceptance, accepted_call, host=host)
+        self.assertEqual(code, 0, finished)
+        self.assertEqual(finished["result"]["status"], "edit_archived_unknown")
+        self.assertFalse(finished["result"]["observed"])
+        self.assertIsNone(self.state()["pending_checkout"])
+        self.assertEqual(self.call(submit, host=host)[0], 1)
+        self.assertEqual(len(dispatches), 1)
+        (self.root / "calls" / accepted_call / "result.json").unlink()
+        next_edit = self.meny_edit_host()[0]
+        code, next_draft = self.call(next_edit, host=host)
+        self.assertEqual(code, 0, next_draft)
+        self.assertNotEqual(next_draft["result"]["edit_id"], request["edit_id"])
+        before = len(self.frames)
+        code, history = self.call(acceptance, host=host)
+        self.assertEqual(code, 0, history)
+        self.assertEqual(history["result"]["status"], "edit_archived_unknown")
+        self.assertEqual(history["result"]["observation_scope"], "historical")
+        self.assertEqual(len(self.frames), before)
 
     def test_meny_edit_fee_drift_requires_new_approval_and_handoff_is_never_replayed(self):
         request, review, live, host = self.begin_meny_edit()

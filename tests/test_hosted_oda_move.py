@@ -58,6 +58,8 @@ class HostedOdaMoveTests(unittest.TestCase):
                                    "cutoffTime": "2030-04-08T19:00:00+02:00", "isSelected": False,
                                    "isFull": False, "isUnavailable": False}]})
         if kind == "checkout":
+            for line in response["order"]["products"]:
+                line["uncreditedQuantity"] = line["quantity"]
             response["checkout"] = {"url": move.addition_url(order_id), "browser_id": "fixture-browser", "tab_id": "fixture-tab",
                                     "address_label": "Synthetic address", "delivery_date": "2030-04-09", "delivery_display": "10–12",
                                     "only_delivery": True, "added_lines": 0, "removed_lines": 0, "blocking_prompt": False,
@@ -165,6 +167,19 @@ class HostedOdaMoveTests(unittest.TestCase):
         self.assertEqual(self.record["status"], "move_inactive")
         self.assertFalse(self.record["move"]["result"]["delivery_change_verified"])
 
+    def archive_evidence(self):
+        response = self.observation("readback")
+        receipt = response["receipt"]
+        response["merchant_status"] = {field: receipt[field] for field in ("url", "order_number", "browser_id", "tab_id")}
+        response["merchant_status"]["observed_at"] = response["observed_at"]
+        for field, state in {"draft": "no_active_draft", "amendment": "no_active_or_pending_amendment",
+                             "payment": "no_pending_payment", "bank": "no_pending_bank_action"}.items():
+            response["merchant_status"][field] = {"source": "visible_signed_in_order_status", "field_ref": "fixture/" + field,
+                                                "displayed_text": f"No pending {field} (fixture)", "explicit_state": state}
+        for line in response["order"]["products"]:
+            line["uncreditedQuantity"] = line["quantity"]
+        return response
+
     def test_shared_registry_replays_neither_stage_nor_submit(self):
         build = {"source_commit": "f" * 40, "source_sha256": "e" * 64, "installed_runtime_sha256": "d" * 64}
         with tempfile.TemporaryDirectory() as directory:
@@ -202,3 +217,73 @@ class HostedOdaMoveTests(unittest.TestCase):
                 self.assertTrue(final["dispatch"])
                 self.assertEqual(final["hosted_request"]["native_browser"]["action"], "submit_order_move")
                 self.assertFalse(step({"action": "status"})["dispatch"])
+                self.tick()
+                step({"action": "review_order_move_archive", "review_digest": review["review_digest"]})
+                preview = step(self.archive_evidence())
+                self.assertFalse(preview["dispatch"])
+                self.assertNotIn("hosted_request", preview)
+                with self.assertRaises(ValueError):
+                    cart.require_no_pending_write(home)
+                step({"action": "archive_order_move_unknown", "archive_digest": preview["archive_review"]["archive_digest"],
+                      "owner_accepted_unknown": True, "original_executor_stopped": True, "owner_confirmed_no_pending_payment": True})
+                self.tick(1)
+                ending = step(self.archive_evidence())
+                self.assertEqual(ending["status"], "move_archived_unknown")
+                self.assertEqual(ending, step({"action": "status"}))
+                self.assertFalse(ending["dispatch"])
+                self.assertNotIn("hosted_request", ending)
+                self.assertEqual(cart.read_private(registry / "ledger.json", cart.JOURNAL_LIMIT)["write_generation"], 2)
+                cart.require_no_pending_write(home)
+
+    def test_full_order_move_archive_requires_final_lease_and_complete_unchanged_effective_goods(self):
+        target = self.record["move"]
+        preview_action = "review_order_move_archive"
+        self.stage()
+        self.tick()
+        with self.assertRaisesRegex(ValueError, "final submission"):
+            self.step({"action": preview_action, "review_digest": "unsubmitted"})
+        self.step({"action": "recheck_order_move"})
+        self.step(self.observation("checkout"))
+        self.step({"action": "approve_order_move", "review_digest": target["review_digest"],
+                   "approved_payable_ore": 0, "approved_total_ore": 3400})
+        self.assertTrue(self.step(self.observation("checkout")))
+        self.tick()
+        self.assertFalse(self.step({"action": preview_action, "review_digest": target["review_digest"]}))
+
+        response = self.archive_evidence()
+        del response["order"]["products"][0]["uncreditedQuantity"]
+        with self.assertRaises(ValueError):
+            self.step(response)
+        response = self.archive_evidence()
+        response["order"]["products"][0]["uncreditedQuantity"] = 1
+        with self.assertRaisesRegex(ValueError, "effective quantity"):
+            self.step(response)
+        response = self.archive_evidence()
+        response["tracking"]["status"] = "unpaid_order_change"
+        with self.assertRaisesRegex(ValueError, "original Oda order"):
+            self.step(response)
+        self.assertFalse(self.step(self.archive_evidence()))
+        self.assertFalse(self.step({"action": "archive_order_move_unknown", "archive_digest": target["archive_review"]["archive_digest"],
+                                    "owner_accepted_unknown": True, "original_executor_stopped": True, "owner_confirmed_no_pending_payment": True}))
+        self.tick(1)
+        self.assertFalse(self.step(self.archive_evidence()))
+        self.assertEqual(self.record["status"], "move_archived_unknown")
+        self.assertEqual(target["result"]["original_dispatch_outcome"], "unknown")
+        self.assertEqual(target["result"]["payment_adjustment"], "unknown")
+        self.assertNotIn("frame", self.record)
+
+    def test_move_without_effective_goods_at_final_preflight_cannot_archive_unknown(self):
+        self.stage()
+        self.tick()
+        self.step({"action": "recheck_order_move"})
+        self.step(self.observation("checkout"))
+        target = self.record["move"]
+        self.step({"action": "approve_order_move", "review_digest": target["review_digest"],
+                   "approved_payable_ore": 0, "approved_total_ore": 3400})
+        preflight = self.observation("checkout")
+        del preflight["order"]["products"][0]["uncreditedQuantity"]
+        self.assertTrue(self.step(preflight))
+        self.tick()
+        with self.assertRaisesRegex(ValueError, "original effective quantity"):
+            self.step({"action": "review_order_move_archive", "review_digest": target["review_digest"]})
+        self.assertFalse(self.step({"action": "recheck_order_move"}))

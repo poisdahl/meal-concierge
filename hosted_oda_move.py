@@ -8,7 +8,8 @@ import uuid
 import hosted_oda
 from hosted_oda_checkout import ACTIVE_ORDERS, INACTIVE_ORDERS, addition_url, order_slot_matches
 from hosted_oda_delivery import physical_address_fingerprint
-from hosted_oda_reduction import effective_quantity, modification_deadline, original_window, signed_order
+from hosted_oda_reduction import (archive_read, effective_goods_unchanged, modification_deadline, observe_archive,
+                                  original_window, signed_order)
 from oda_browser import OdaBrowser
 from oda_checkout_observation import native_amount_minor
 from retail_mcp import retail_delivery_slot_date
@@ -17,8 +18,9 @@ from retail_mcp import retail_delivery_slot_date
 START = "begin_order_move"
 BEFORE_WRITE = {"move_read", "move_slot_review", "move_slot_preflight"}
 PENDING = {"move_staged", "move_checkout_review", "move_preflight", "move_dispatched", "move_readback", "move_discard_read"}
-FINISHED = {"move_verified", "move_inactive", "move_aborted"}
-ACTIONS = {START, "observe_order_move", "approve_order_move_slot", "approve_order_move", "recheck_order_move", "abandon_order_move"}
+FINISHED = {"move_verified", "move_inactive", "move_aborted", "move_archived_unknown"}
+ACTIONS = {START, "observe_order_move", "approve_order_move_slot", "approve_order_move", "recheck_order_move", "abandon_order_move",
+           "review_order_move_archive", "archive_order_move_unknown"}
 
 
 def begin(value, account):
@@ -99,7 +101,7 @@ def frame(record):
 def view(record):
     target = record["move"]
     return {field: target[field] for field in ("order_id", "slot_ref", "offer", "offer_digest", "review",
-                                               "review_digest", "result", "dispatch_expires_at") if field in target}
+                                               "review_digest", "result", "dispatch_expires_at", "archive_review") if field in target}
 
 
 def offer_window(target, value, binding, observed):
@@ -186,6 +188,12 @@ def observe(record, value, key):
     discarding = status == "move_discard_read"
     reading = status == "move_readback" or discarding
     fields = ("action", "frame_id", "plugin_id", "addresses", "address_observed_at", "observed_at", "tracking", "order", "receipt")
+    archive_phase = record["frame"].get("archive_phase")
+    if archive_phase:
+        if "merchant_status" in value:
+            fields += ("merchant_status",)
+    if (archive_phase or status == "move_preflight") and "effective_form" in value:
+        fields += ("effective_form",)
     require_fields(value, fields + (("slots", "slot_arguments") if opening else () if reading else ("checkout",)))
     first, observed = bound_times(record, record["frame"], value, key, "observed_at")
     extra = ("original_tab_retired",) if reading else ("delivery_change_available", "modifiable_until")
@@ -194,12 +202,15 @@ def observe(record, value, key):
     goods, binding, total, tracking = signed_order(value, key, target["order_id"], extra, readback=reading,
                                                    allow_effective_difference=reading)
     if reading:
-        raw_unchanged = all(effective_quantity(item) in (None, item["quantity"]) for item in value["order"]["products"])
+        raw_unchanged = effective_goods_unchanged(target["order_id"], value, binding, goods, first, observed, require_positive=False)
         readback(record, value["receipt"], goods, binding, total, tracking, observed, discarding=discarding,
                  raw_unchanged=raw_unchanged)
+        if archive_phase and record["status"] == "move_readback":
+            observe_archive(record, value, "move", archive_phase, goods, binding, tracking, total, first, observed)
+        record.pop("frame", None)
         return False
     browser = value["receipt"]
-    original_start, _ = original_window(binding, observed)
+    original_start, original_end = original_window(binding, observed)
     cutoff, _ = modification_deadline(value, default=original_start)
     if not now() < cutoff <= original_start or browser["delivery_change_available"] is not True:
         raise ValueError("the exact Oda order no longer has a verified eligible delivery change")
@@ -212,6 +223,7 @@ def observe(record, value, key):
         if status == "move_slot_preflight":
             return stage_slot(record, target, digest, offer, baseline, first, observed)
         target.update(binding=binding, baseline=baseline, offer=offer, offer_digest=digest,
+                      original_window=[original_start.isoformat(), original_end.isoformat()],
                       offer_expires_at=min(cutoff, hosted_oda.response_time(slot["cutoff_at"]), now() + timedelta(minutes=5)).isoformat())
         record["status"] = "move_slot_review"
         record.pop("frame")
@@ -230,6 +242,9 @@ def observe(record, value, key):
         return False
     if digest != target["review_digest"]:
         raise ValueError("the approved Oda delivery move quote changed")
+    effective_verified = effective_goods_unchanged(target["order_id"], value, binding, goods, first, observed, require_positive=True)
+    if "effective_form" in value and not effective_verified:
+        raise ValueError("the effective Oda order goods differ from the final delivery move review")
     expires = min(first + timedelta(minutes=2), observed + timedelta(seconds=45), limit,
                   hosted_oda.response_time(target["review_expires_at"]))
     permit = envelope(record, expires, "submit_order_move")
@@ -238,6 +253,7 @@ def observe(record, value, key):
                                    review_digest=digest, review=review)
     record.update(status="move_dispatched", frame=permit)
     target["dispatch_expires_at"] = permit["expires_at"]
+    target["original_effective_verified"] = effective_verified
     return True
 
 
@@ -260,7 +276,6 @@ def readback(record, receipt, goods, current, total, tracking, observed, *, disc
                     and order_slot_matches(slot, current["provider_slot"], observed)
                     and total == review["amounts"]["combined_minor"]
                     and hosted_oda.arguments_digest(goods) == target["baseline"]["goods_sha256"])
-    record.pop("frame")
     if verified or tracking in INACTIVE_ORDERS | {"delivered"}:
         record["status"] = "move_verified" if verified else "move_inactive"
         target["result"] = {"observed_at": observed.isoformat(), "tracking": tracking, "delivery_change_verified": verified,
@@ -280,6 +295,8 @@ def advance(record, value, key):
     action, status, target = value["action"], record["status"], record["move"]
     if action == "observe_order_move":
         return observe(record, value, key)
+    if action in {"review_order_move_archive", "archive_order_move_unknown"}:
+        return archive_read(record, value, "move", frame)
     if action == "approve_order_move_slot" and status == "move_slot_review":
         require_fields(value, ("action", "offer_digest", "approved_calendar_fee_ore"))
         expires = hosted_oda.response_time(target["offer_expires_at"])

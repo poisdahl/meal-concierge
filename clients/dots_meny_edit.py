@@ -12,7 +12,7 @@ from meny import (CHECKOUT_URL, STORE_URL, MENY_MONTH_NAMES, MENY_WEEKDAY_NAMES,
 
 STATE_KEY = "native_meny_edit"
 ACTIONS = {"change_begin", "change_bind_reduction", "change_review", "change_approve", "change_submit", "change_request_vipps",
-           "change_reconcile", "change_discard"}
+           "change_reconcile", "change_discard", "change_archive_unknown"}
 ACTIVE = {"edit_draft", "edit_review", "edit_owner_pending", "edit_native_pending"}
 UPDATE_CONTROL = "Send oppdatering"
 READS_BY_ACTION = {
@@ -24,6 +24,7 @@ READS_BY_ACTION = {
     "change_reconcile": {"observe_edit_handoff", "observe_meny_payment_outcome", "read_edit_receipt"},
     "change_discard": {"observe_edit_handoff", "observe_meny_payment_outcome", "read_edit_receipt",
                        "verify_observation_context", "get_cart"},
+    "change_archive_unknown": {"observe_meny_payment_outcome", "read_edit_receipt", "verify_observation_context", "get_cart"},
 }
 CHANGES = {"addition", "reduction", "delivery_change"}
 
@@ -109,6 +110,11 @@ def validate(request):
     if action == "change_request_vipps":
         fields |= {"approved_phone_amount_ore", "amount_scope"}
     optional = {"accept_observed_digest"} if action == "change_reconcile" else set()
+    if action == "change_archive_unknown":
+        fields.add("original_executor_stopped")
+        approval_fields = {"archive_digest", "owner_accepted_unknown", "owner_confirmed_no_pending_payment"}
+        if approval_fields & request.keys():
+            fields |= approval_fields
     dots.object_fields(request, fields | optional, fields)
     if not canonical_uuid(request["edit_id"]):
         raise ValueError("use the original MENY edit reference")
@@ -122,6 +128,11 @@ def validate(request):
         raise ValueError("approve the exact MENY Vipps amount and whether it is a reservation update or an increase")
     if "accept_observed_digest" in request and not fingerprint(request["accept_observed_digest"]):
         raise ValueError("use the exact owner-accepted MENY receipt discrepancy")
+    if action == "change_archive_unknown" and (request["original_executor_stopped"] is not True
+            or ("archive_digest" in request and (request["owner_accepted_unknown"] is not True
+                                                  or request["owner_confirmed_no_pending_payment"] is not True
+                                                  or not fingerprint(request["archive_digest"])))):
+        raise ValueError("archive only the exact owner-accepted unknown MENY edit after its executor stopped")
 
 
 def account_binding(host):
@@ -358,7 +369,7 @@ def output(record, **extra):
             "original_product_subtotal_ore": original["product_subtotal_ore"], "dispatch": False,
             **payment.view(record), **{key: record[key] for key in ("quote", "review_id", "review_digest", "expires_at",
                                                                 "receipt_product_subtotal_ore", "discrepancy",
-                                                                "reduction_target_verified")
+                                                                "reduction_target_verified", "archive_review")
                                     if key in record}, **extra}
 
 
@@ -371,11 +382,13 @@ def replace(store, original, update):
     release = original["edit_id"] if (original and original["status"] == "edit_native_pending"
                                       and update["status"] not in ACTIVE) else None
     before, after = order_fence(original), order_fence(update)
-    payment.replace(store, STATE_KEY, original, update, release=release, order_fences=(before, after))
+    archive = release if update["status"] == "edit_archived_unknown" else None
+    payment.replace(store, STATE_KEY, original, update, release=release, order_fences=(before, after), archive_attempt=archive)
 
 
 def save_quote(store, record, reviewed, command_id, deadline):
     updated = {**record, "status": "edit_review", "quote": reviewed, "review_id": command_id}
+    updated["merchant_expires_at"] = deadline.isoformat()
     updated["expires_at"] = min(datetime.now(timezone.utc) + timedelta(minutes=5), deadline).isoformat()
     updated["review_digest"] = delivery.digest({"edit_id": record["edit_id"], "quote": reviewed,
                                                "review_id": command_id, "tab": record["tab"]})
@@ -386,6 +399,13 @@ def save_quote(store, record, reviewed, command_id, deadline):
 def handle(host, store, request, command_id):
     action = request["action"]
     state = store.read()
+    if action in {"change_reconcile", "change_archive_unknown"}:
+        archived = payment.archived_unknown(state, STATE_KEY, request["edit_id"])
+        if archived is not None:
+            if (account_binding(host) != archived["account"] or request.get("accept_observed_digest") is not None
+                    or request.get("archive_digest", archived["archive_review"]["digest"]) != archived["archive_review"]["digest"]):
+                raise HouseholdError("use the original archived MENY edit and account")
+            return output(archived, observation_scope="historical", observed=False)
     record = state.get(STATE_KEY)
     native_pending = record and record["status"] == "edit_native_pending"
     checkout_guard = payment.guard_for(record["edit_id"]) if native_pending else None
@@ -415,6 +435,8 @@ def handle(host, store, request, command_id):
         raise HouseholdError("use the exact original MENY edit and account")
     if action in {"change_reconcile", "change_discard"}:
         return reconcile(host, store, record, action, request.get("accept_observed_digest"))
+    if action == "change_archive_unknown":
+        return archive_unknown(host, store, record, request.get("archive_digest"))
     if action == "change_request_vipps":
         if not native_pending:
             raise HouseholdError("the original MENY edit has no Dot-operated payment pending")
@@ -456,10 +478,11 @@ def handle(host, store, request, command_id):
     if now >= admit_by:
         raise HouseholdError("the fresh MENY checkout observation expired before handoff")
     if action == "change_submit":
+        payment_expires = min(deadline, dots.timestamp(record.get("merchant_expires_at", record["expires_at"])))
         pending = host.dispatch_payment(STATE_KEY, record, record["edit_id"], "edit_native_pending", "merchant",
                                         "submit_meny_edit", {"url": CHECKOUT_URL, "control": UPDATE_CONTROL,
                                         "edit_id": record["edit_id"], "review_digest": record["review_digest"],
-                                        "original": record["original"], "quote": reviewed}, admit_by, payment_expires=expires)
+                                        "original": record["original"], "quote": reviewed}, admit_by, payment_expires=payment_expires)
         return output(pending)
     pending = {**record, "status": "edit_owner_pending", "owner_handoff_admit_by": admit_by.isoformat()}
     replace(store, record, pending)
@@ -495,6 +518,51 @@ def observe_handoff(host, record):
             or value["order_id"] is not None or value["reservation_ore"] is not None):
         raise HouseholdError("the current checkout state is unverified; preserve the original MENY checkout")
     return status, observed
+
+
+def archive_unknown(host, store, record, accepted):
+    if record["status"] == "edit_archived_unknown" and accepted == record["archive_review"]["digest"]:
+        return output(record, observation_scope="historical", observed=False)
+    if (record["status"] != "edit_native_pending" or has_update_ack(record)
+            or record["merchant"].get("ending") == "not_dispatched" or not payment.retirement_window_expired(record)):
+        raise HouseholdError("reconcile the original MENY edit; its active or known dispatch cannot be archived as unknown")
+    preview = record.get("archive_review") or {}
+    if accepted is not None and (preview.get("digest") != accepted
+            or datetime.now(timezone.utc) >= dots.timestamp(preview["expires_at"])):
+        raise HouseholdError("approve the exact current unknown MENY edit archive review")
+    original = record["original"]
+    amounts = tuple(amount for amount in payment_amounts(record).values() if amount > 0)
+    value, record, observed_at = payment.observe(host, STATE_KEY, record, record["edit_id"], amounts,
+                                                  existing_order=original["order_id"])
+    if value["status"] == "merchant_confirmed":
+        confirmed = {**record, "confirmation_observed_at": observed_at.isoformat(), "confirmation_visible_update": True}
+        replace(store, record, confirmed)
+        raise HouseholdError("the original MENY update has a merchant confirmation; reconcile its exact receipt")
+    if value["status"] != "shop_readback":
+        raise HouseholdError("reconcile the original MENY update or open Vipps request before archive")
+    host.verify_original_account()
+    if host.call("get_cart", {})["items"]:
+        raise HouseholdError("verify the original empty MENY cart before archiving the edit")
+    current = receipt(host, original["order_id"], phase="discarded")
+    if not same_original_receipt(original, current, check_cutoff=False):
+        raise HouseholdError("the original MENY order changed; reconcile its exact receipt instead of archiving")
+    facts = delivery.digest({"edit_id": record["edit_id"], "review_digest": record["review_digest"],
+                             "merchant": record["merchant"]["call_id"], "phone": (record.get("phone") or {}).get("call_id"),
+                             "receipt": current, "account": record["account"], "browser_tab": host.config["browser_binding"]["tab_id"]})
+    if accepted is None:
+        stamp = observed_at.isoformat()
+        preview = {"digest": delivery.digest({"facts": facts, "observed_at": stamp}), "facts": facts,
+                   "observed_at": stamp, "expires_at": (observed_at + timedelta(minutes=5)).isoformat(),
+                   "outcome": "unknown", "original_order_unchanged": True}
+        updated = {**record, "archive_review": preview}
+    else:
+        if (preview["facts"] != facts or observed_at <= dots.timestamp(preview["observed_at"])
+                or datetime.now(timezone.utc) >= dots.timestamp(preview["expires_at"])):
+            raise HouseholdError("the unknown MENY edit archive review changed or expired; compare fresh evidence")
+        updated = {**record, "status": "edit_archived_unknown", "acceptance_command_id": host.command_id, "archive_review": {
+                   **preview, "accepted_observed_at": observed_at.isoformat(), "owner_confirmed_no_pending_payment": True}}
+    replace(store, record, updated)
+    return output(updated, observed=False, archive_acceptance_required=accepted is None)
 
 
 def reconcile_discrepancy(store, record, observed, accepted, *, items_match, amounts_match):
