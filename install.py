@@ -781,6 +781,7 @@ def configure_installed_bytecode(release):
 
 
 def stage_release(code_root, uv_binary=None):
+    from build_identity import DOT_FILES, create, MANIFEST
     uv = executable(uv_binary, ['uv'], 'uv')
     release = code_root / ('release-' + uuid.uuid4().hex)
     release.mkdir(parents=True, mode=0o700)
@@ -790,16 +791,23 @@ def stage_release(code_root, uv_binary=None):
         shutil.copyfile(path, release / path.name)
     shutil.copyfile(SOURCE / 'runtime-requirements.txt', release / 'runtime-requirements.txt')
     shutil.copytree(SOURCE / 'skill', release / 'skill')
+    for name, files in DOT_FILES.items():
+        (release / name).mkdir()
+        for filename in files:
+            source = SOURCE / name / filename
+            if source.parent.is_symlink() or not stat.S_ISREG(source.lstat().st_mode):
+                raise RuntimeError('stage the original regular Dot package files from the selected checkout')
+            shutil.copyfile(source, release / name / filename)
     run(uv, '--no-config', 'venv', '--python', PYTHON, release / 'venv')
     run(uv, '--no-config', 'pip', 'sync', '--link-mode', 'copy', '--require-hashes', '--only-binary', ':all:',
         '--python', release / 'venv/bin/python', release / 'runtime-requirements.txt')
     configure_installed_bytecode(release)
     # Check both versions AND the actual loaded modules inside this private venv.
     run(release / 'venv/bin/python', '-I', '-B', '-c', "import sys,importlib.metadata as m,pathlib,mcp,mcp.types; assert sys.version_info[:3]==(3,12,12); assert m.version('mcp')==m.version('mcp-types')=='2.2.0'; assert all(pathlib.Path(x.__file__).is_relative_to(sys.prefix) for x in [mcp,mcp.types]); print('runtime:',sys.version.split()[0],m.version('mcp'),m.version('mcp-types'),mcp.__file__,mcp.types.__file__)")
-    # Hosted cart commands are discovered before their dependencies are loaded.
+    # The Dot loads both retailer adapters on demand after discovery.
     run(release / 'venv/bin/python', '-I', '-B', '-c',
-        "import sys; sys.path.insert(0, sys.argv[1]); import hosted_oda_cart", release)
-    from build_identity import create, MANIFEST
+        "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import hosted_oda_cart; "
+        "from clients import dots_session; assert pathlib.Path(dots_session.__file__).parent.parent == pathlib.Path(sys.argv[1])", release)
     write_json(release / MANIFEST, create(SOURCE, release, PYTHON))
     marker.unlink()
     return release
@@ -944,9 +952,12 @@ def prepare_program(home, meta, uv_binary=None):
         if receipts.is_symlink():
             raise RuntimeError('program preparation directory must not be linked')
         write_json(receipts / (identifier + '.json'), receipt)
-    next_step = ('When idle, update --prepared-program this ID and reopen the original foreground tools.'
-                 if meta.get('hosted_oda_plugin') else
-                 'When idle, stop through the existing owner, update --prepared-program this ID, then start through that owner.')
+    next_step = 'When idle, stop through the existing owner, update --prepared-program this ID, then start through that owner.'
+    if meta.get('hosted_oda_plugin'):
+        next_step = 'When idle, update --prepared-program this ID and reopen the original foreground tools.'
+    elif meta.get('manager') == 'external':
+        next_step = ('For foreground calls, update --prepared-program this ID when idle and reopen the same home. '
+                     'For a running external service, stop it through its owner before updating.')
     return {'status': 'prepared', 'prepared_program': identifier, 'build': identity,
             'service_stop_required': False, 'next': next_step}
 
@@ -1805,7 +1816,8 @@ def publish(meta, path, home, settings, uv_binary=None, prepared_release=None):
         meta['previous_release'] = meta.get('release')
         meta['release'] = str(release)
         if build.get('installed_runtime_sha256'):
-            meta['runtime_identity'] = {key: build[key] for key in ('source_sha256', 'installed_runtime_sha256', 'dependencies_sha256')}
+            meta['runtime_identity'] = {key: build[key] for key in ('source_sha256', 'installed_runtime_sha256',
+                                        'dependencies_sha256', 'source_commit', 'release_tag', 'source_modified') if key in build}
         write_json(path, meta)
         operation.update(phase='published', published_manifest=meta)
         write_json(pending, prior_pending)
@@ -1814,6 +1826,12 @@ def publish(meta, path, home, settings, uv_binary=None, prepared_release=None):
     if meta.get('hosted_oda_plugin'):
         current = Path(meta['code_root']) / 'current'
         print(f'Installed hosted Oda. Use {current / "foreground.py"} with --home {home} and tools.')
+        return
+    if meta.get('manager') == 'external' and configured_provider(
+            settings or json.loads(Path(meta['paths']['config']).read_text())) == 'none':
+        current = Path(meta['code_root']) / 'current'
+        print(f'Foreground tools: {current / "venv/bin/python"} -I -B {current / "foreground.py"} --home {home} tools')
+        print('For external service mode, use run and attach through its existing owner.')
         return
     print('Installed, stopped. Start explicitly; attach prints agent configuration without changing it.')
     print('Recipe collection is optional. Use prepare-recipes while running, then import-recipes --prepared ID while stopped.')

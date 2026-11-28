@@ -19,6 +19,10 @@ class BuildIdentityTests(unittest.TestCase):
             (source / 'example.py').write_text('value = 1\n')
             (source / 'runtime-requirements.txt').write_text('mcp==2.2.0\n')
             (source / 'skill').mkdir(); (source / 'skill/SKILL.md').write_text('guide\n')
+            for directory, files in identity.DOT_FILES.items():
+                (source / directory).mkdir()
+                for name in files:
+                    (source / directory / name).write_text('fixture\n')
             def git(*args):
                 subprocess.run(['git', '-C', str(source), *args], check=True, capture_output=True)
             git('init'); git('add','.'); git('-c','user.name=Synthetic','-c','user.email=test@example.test','commit','-m','fixture')
@@ -38,6 +42,12 @@ class BuildIdentityTests(unittest.TestCase):
                 self.assertEqual(tagged['release_tag'], 'v0.1.10')
                 self.assertFalse(tagged['source_modified'])
                 self.assertEqual(tagged['source_commit'], clean['source_commit'])
+                guide = source / 'docs/dots.md'
+                guide.write_text('modified guide\n')
+                changed_guide = identity.read(install.stage_release(root / 'code'))
+                self.assertTrue(changed_guide['source_modified'])
+                self.assertNotEqual(changed_guide['source_sha256'], tagged['source_sha256'])
+                guide.write_text('fixture\n')
                 # The actual service health and agent status projection preserve this identity.
                 from core import StateStore
                 import service

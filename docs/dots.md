@@ -10,18 +10,18 @@ receipts live in that household between turns.
 Paste this into your Dot:
 
 > Set up Meal Concierge on your own cloud computer from
-> https://github.com/poisdahl/meal-concierge. Follow docs/dots.md at a published
-> stable program release that includes foreground.py. Start with meal planning
-> and shopping lists. Reuse my existing foreground household if present.
-> Load the shared skill, verify the tools, report the release and exact commit,
-> and show me the setup question. Keep all existing households and data.
+> https://github.com/poisdahl/meal-concierge. Follow docs/dots.md at the latest
+> published stable release that includes the Dots commands. Reuse my existing
+> household if present. Load the shared skill, verify the commands, show me
+> the setup question and report the release and exact commit. Start with meal
+> planning and shopping lists. Ask which store to connect when I want to shop.
 
 If you are testing a pull request, give your Dot the **full reviewed commit**
 and ask for a separate test installation at that commit. Use that commit’s
 instructions. Report it as a test build; an untagged commit is not a published
 stable release. For a normal install use the
 [published program release selection](runtime.md#choose-a-program-release).
-If no published release has this runner, report that before installing.
+If no published release has these commands, ask for an exact candidate commit.
 
 Use a private owned directory in the Dot’s retained cloud workspace, such as
 `/workspace/shared/meal-concierge`, with separate directories for the source
@@ -51,7 +51,8 @@ household=/workspace/shared/meal-concierge/household
 ```
 
 Keep the existing home and its exact program path in your Dot’s setup context.
-Load the `skill` path returned by discovery and bind it to the household’s
+Use `guides.dots` and the `skill` path returned by discovery so the guides and
+skill match the installed code. Bind the skill to the household’s
 [foreground commands](../skill/references/dots.md). If your Dot offers a cloud
 skill installer, install or refresh the shared skill and its references using
 that supported path, with the binding for this household. Otherwise have the
@@ -81,9 +82,10 @@ owner-designated cart, preserve existing items and reserve a reviewed delivery
 window in a new cart. A test Dot completed saved-card checkout, Dot-initiated
 Vipps checkout and an eligible item addition with phone approval. Follow the
 [hosted Oda setup](#oda-cart-reads) and [Vipps workflow](#dot-initiated-vipps).
-The planning
-installation can also search the [public MENY catalog](#public-meny-catalog).
-Full MENY shopping uses the shared store runtime with a working dedicated browser.
+[Existing-order reduction and delivery moves](#oda-reductions-and-delivery-moves)
+have fixture coverage and require the signed-in Oda browser to expose the
+exact order controls and receipt fields. The planning installation can also
+search the [public MENY catalog](#public-meny-catalog).
 
 The separate [MENY native-browser interface](#native-browser-requests-over-stdinstdout)
 supports native-browser reads and guarded cart changes where an operator can
@@ -91,9 +93,11 @@ verify the owner-approved account and tab. It covers catalog search, cart,
 saved-menu product planning, delivery-window reads and selection, and rendered
 current and archived order reads. On the test Dot, independent reads verified
 a single-package add and removal and a reviewed saved-menu cart update and
-restoration. The test Dot also verified an [owner-submitted order amendment](#review-and-verify-an-item-addition-to-a-meny-order)
-against the same receipt after a tab replacement. An earlier interrupted cart
-operation kept its original journal through recovery.
+restoration. A test order and [item amendment](#review-and-verify-a-meny-order-edit)
+were submitted in private owner handoff and checked against fresh receipts.
+The Dot-operated submit and Vipps continuation, order reductions and delivery
+moves have fixture coverage. An earlier interrupted cart operation kept its
+original journal through recovery.
 The pending cart guard still applies to native catalog and order `call` commands.
 If the original cloud browser tab is gone, use a [read-only observation](#current-meny-reads-while-a-write-is-pending)
 to see the current cart and orders on the approved account. An older attempt
@@ -756,6 +760,79 @@ It exposes neither a cart selector nor a provider idempotency key here. This
 check is limited to one ordinary item in an initially empty cart. Checkout stays
 on Oda’s site.
 
+#### Oda reductions and delivery moves
+
+Use the original hosted Oda household and the same signed-in cloud browser
+account as the official app. These operations share the `hosted-cart
+OPERATION_UUID` journal with cart writes and checkout. Reopen the exact order
+and verify available changes first. Keep the issuing program while an order
+change is unresolved. `status` and a repeated start are historical views.
+
+Send the selected official `get_delivery_addresses` projection in
+`authorized_addresses` and the exact `order_id` in the start request.
+Answer the emitted read frames in `observe_order_reduction` or
+`observe_order_move` with `frame_id`, `plugin_id`, `addresses`,
+`address_observed_at`, `observed_at`, `tracking`, `order` and `receipt`. Use
+the app's structured order and tracking. Supply `receipt.url`,
+`order_number`, `address_edit_path`, `address_label`, `browser_id`, `tab_id`,
+`delivery_date`, `delivery_display`, `total_ore`, and `rows` with exact
+`product_id`, `name` and `quantity` from the signed-in receipt. Confirm the
+receipt and official order refer to the same customer, order and window.
+Never publish these records. Before a write, use `modifiable_until` from the
+merchant when shown or `null` if the receipt omits it.
+
+- To reduce one product while leaving a positive quantity, start with
+  `begin_order_reduction`, exact `product_id` and `remaining_quantity`. The
+  order must expose its exact `remove_items_url`. Open it before any staging
+  and read each visible original effective quantity. Stage the requested
+  quantity in the review and leave the actual **Fjern varer** confirmation
+  untouched. Send `form` with `url`, `browser_id`, `tab_id`,
+  `initial_observed_at`, `rows` of `name`, `initial_quantity` and
+  `selected_quantity`, plus `credit_ore`, `dialog_text`, `dialog_count`,
+  `warnings`, and `control` with `label`, `count`, `enabled` and `unobscured`.
+  The merchant's genuine modification deadline must be available in the
+  receipt or app. After owner approval pass `review_digest` and
+  `approved_credit_ore` in `approve_order_reduction`. Re-read the original
+  order and form. Use a fresh final permit once and recheck its complete
+  dialog and quantities at the actual click. After the permit expires use
+  `recheck_order_reduction` for fresh readback. An unchanged ordered quantity,
+  an absent target, or contradictory effective counts leave the operation
+  unresolved. Positive remaining quantities have fixture coverage. Use the
+  order handoff for whole-line removal pending a verifiable effective-zero
+  merchant receipt. Neither path establishes a bank refund.
+- To move delivery, start with `begin_order_move`, an exact dated `slot_ref`
+  from Oda and the owner-authorized `maximum_extra_ore`. Include
+  `delivery_change_available` in the receipt and the original `slot_arguments`
+  and app `slots` from the offer frame. Review the original day and time, new
+  day and time, and calendar fee. `approve_order_move_slot` takes `offer_digest`
+  and `approved_calendar_fee_ore`. It requires another exact live offer read
+  before the one `stage_order_move_slot` permit. Use that permit only for the
+  exact existing-order calendar cell after confirming eligibility and displayed
+  fee. This can hold the window. After the stage permit expires use
+  `recheck_order_move` to read the staged checkout. Send `checkout` with
+  `url`, `browser_id`, `tab_id`, `address_label`, `delivery_date`,
+  `delivery_display`, `only_delivery`, exact `added_lines` and `removed_lines`,
+  `blocking_prompt`, merchant-labeled `amounts`, `payment`, and `control`.
+  The amount keys are `original_minor`, `original_count`, `combined_minor`,
+  `combined_count`, and `payable_minor`. Payment needs `method:"saved_card"`,
+  `selected`, and the visible `masked_card`. The control needs `label`, `count`,
+  `enabled`, `unobscured`. Review the exact original and revised totals and
+  signed adjustment. `approve_order_move` takes `review_digest`,
+  `approved_total_ore` and `approved_payable_ore`. Re-read the checkout and use
+  its fresh final permit once, after checking the exact same cart-free
+  delivery-only view and button. Hand off any bank challenge privately.
+  `recheck_order_move` reads the exact original order after dispatch expiry.
+  An unchanged window or mismatched goods stay unresolved. Before any final
+  permit, an expired staging permit can be retired with `abandon_order_move`
+  and a fresh proof of the closed draft and untouched order.
+
+For readback supply `receipt.original_tab_retired` rather than the edit
+controls. If the original tab closed, verify the same account and exact order
+in a replacement tab of the same cloud browser. Use a fresh `recheck` for
+the same journal when an order read is incomplete. Never repeat a stage or
+final click because its result was lost. Reopen the merchant receipt and
+report the observed change separately from any adjustment or refund.
+
 ### Attachments and scheduled planning
 
 Use the shared [recipe delivery workflow](../skill/references/recipe-delivery.md)
@@ -800,6 +877,14 @@ the saved menu and a prior receipt. In the hosted Oda home, verify `tools`,
 reopen a previous receipt and use the attached plugin for a fresh read.
 Reuse the original home for repeat setup.
 
+The installed `native-meny` launcher keeps the original verified release
+selected across a planning update. Finish any original MENY review, cart
+change or payment with that release. Then run `native-meny use-current` with
+the same `--home`, recheck `tools.native_meny.build`, and reopen an old receipt
+and a fresh signed-in cart or order read. Keep the native household and its
+browser target registry. Standalone MENY households keep their original
+compatible launcher paths.
+
 For an explicitly requested PR test, use a clean checkout of the reviewed
 full commit and the same staged update steps. Confirm `tools` reports that
 commit from the installed runtime. Use the published stable tag for normal
@@ -809,8 +894,10 @@ If Oda reports an older server version or the required tool or its arguments
 are missing, refresh the original ChatGPT plugin connection, attach the same
 entry again and verify a fresh read on the approved account. Compare the
 connection with [Oda’s current specification](https://oda.com/mcp/manifest/).
-Finish any active Oda test-cart operation before updating or rolling back
-its program. Use the defer procedure for an uncertain ending.
+Finish any active Oda cart or order change before updating or rolling back.
+The [order change workflows](#oda-reductions-and-delivery-moves) require their
+issuing builds. Use the matching defer procedure for a supported uncertain
+cart or checkout ending.
 
 Use `install.sh doctor --home ABSOLUTE_HOME` to diagnose installation markers and
 version mismatches. A foreground household does not have a running RPC listener;
@@ -958,14 +1045,17 @@ result publication stays incomplete and is not replayed.
 
 ## A persistent foreground core household
 
-`clients/dots_session.py` runs the existing core directly in one bounded
-process. It provides setup, profile, supplied recipes, menus, shopping lists, feedback,
-pantry, recurring items and favorites in a separate private cloud household.
-It starts no socket, server or browser. Initialize a **new** root once:
+The installed `native-meny` command runs the existing core directly in one
+bounded process. It keeps MENY setup, recipes, menus and shopping receipts in
+a separate native household. It starts no socket, server or browser. For a
+new MENY household, read `native_meny` from the store-free `tools` response.
+Keep its discovered root, original target registry and separate signed-in MENY
+tab. Initialize it once with your confirmed household and, for store use, the
+browser binding described below.
 
 ```sh
 printf '%s\n' '{"household":"My cloud household"}' | \
-  "$CLOUD_PYTHON" -I -B "$SOURCE/clients/dots_session.py" init --root "$CORE"
+  "$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" native-meny init
 ```
 
 Initialization returns the core's setup question; it does not confirm default
@@ -976,8 +1066,14 @@ preferences or contact the merchant. Then use `call` with one JSON line:
 ```
 
 ```sh
-"$CLOUD_PYTHON" -I -B "$SOURCE/clients/dots_session.py" call --root "$CORE" < command.jsonl
+"$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" native-meny call < command.jsonl
 ```
+
+Use the same launcher prefix and the discovered `observe`, `inspect-cart`,
+`rebind-tab` or `reset-legacy-cart` action instead of `call` for the recovery
+protocols below. For a standalone root created before the installed command,
+keep invoking that root with its original retained `clients/dots_session.py`
+and compatible Python. A new `native-meny init` is a separate household.
 
 The request uses the existing [core contracts](reference.md). A command's
 intent is saved before execution. Reusing its UUID and identical input returns

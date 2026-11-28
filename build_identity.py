@@ -9,16 +9,39 @@ import subprocess
 
 MANIFEST = 'build-identity.json'
 INTERFACE_VERSION = 1
+DOT_FILES = {
+    'clients': ('dots.py', 'dots_session.py', 'dots_meny_checkout.py', 'dots_meny_delivery.py',
+                'dots_meny_edit.py', 'dots_meny_handoff.py', 'dots_meny_payment.py'),
+    'docs': ('dots.md', 'reference.md', 'maintenance.md', 'runtime.md', 'runtime-reference.md', 'on-demand.md'),
+}
+
+
+def dot_files(release):
+    # Older releases predate both directories and retain their original source digest.
+    if not any(os.path.lexists(release / name) for name in DOT_FILES):
+        return []
+    files = []
+    for name, allowed in DOT_FILES.items():
+        directory = release / name
+        if directory.is_symlink() or not directory.is_dir() or not (directory / allowed[0]).is_file():
+            raise ValueError('prepared program bytes changed; unexpected Dot package layout')
+        for path in directory.iterdir():
+            if path.name not in allowed:
+                raise ValueError('prepared program bytes changed; unexpected Dot package layout')
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError('prepared program bytes changed; irregular Dot package file')
+            files.append(path)
+    return files
 
 
 def verify_release_layout(release):
-    # stage_release ships only flat Python modules and these three directories.
     # An additional importable package or native module changes what Python can load.
     for entry in release.iterdir():
         if (entry.is_symlink()
-                or (entry.is_dir() and entry.name not in {'venv', 'skill', '__pycache__'})
+                or (entry.is_dir() and entry.name not in {'venv', 'skill', '__pycache__', *DOT_FILES})
                 or entry.suffix.casefold() in {'.so', '.pyd', '.dylib'}):
             raise RuntimeError('prepared program bytes changed; unexpected release entry')
+    dot_files(release)
 
 
 def installed_runtime_digest(release):
@@ -60,7 +83,7 @@ def create(source, release, python_version):
     cached_files = [*release.glob('*.pyc'), *cache.glob('*')]
     if any(p.is_symlink() or not p.is_file() for p in cached_files):
         raise ValueError('program bytecode cache contains an irregular file')
-    paths = sorted([*release.glob('*.py'), *cached_files, release / 'runtime-requirements.txt',
+    paths = sorted([*release.glob('*.py'), *cached_files, *dot_files(release), release / 'runtime-requirements.txt',
                     *(p for p in (release / 'skill').rglob('*') if p.is_file())],
                    key=lambda p: p.relative_to(release).as_posix())
     digest = hashlib.sha256()
@@ -78,7 +101,8 @@ def create(source, release, python_version):
         if Path(git('rev-parse', '--show-toplevel')).resolve() == source.resolve():
             commit = git('rev-parse', 'HEAD')
             dirty = bool(git('status', '--porcelain', '--untracked-files=all', '--',
-                             '*.py', 'runtime-requirements.txt', 'skill'))
+                             '*.py', 'runtime-requirements.txt', 'skill',
+                             *(f'docs/{name}' for name in DOT_FILES['docs'])))
             # Only exact stable program tags identify a release base. An untagged
             # checkout may simply lack tags; never infer that it is newer.
             tags = [tag for tag in git('tag', '--points-at', 'HEAD').splitlines()

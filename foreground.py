@@ -17,6 +17,7 @@ sys.path.insert(0, str(SOURCE))
 
 import cli
 import install
+import installed_dots
 from build_identity import verify_release_layout
 from rpc_client import ServiceError
 from runtime_ownership import file_lock
@@ -361,6 +362,12 @@ def execute(options):
             raise ValueError("complete-hosted requires a hosted Oda installation")
         if options.action == "hosted-cart" and plugin is None:
             raise ValueError("hosted-cart requires a hosted Oda installation")
+        if options.action == "native-meny":
+            if plugin is not None:
+                raise ValueError("open the native MENY runner from the original planning home")
+            from runtime_rollback import note_runtime_open
+            note_runtime_open(Path(meta["paths"]["state"]))
+            return installed_dots.launch(home, meta, SOURCE, build, options.native_action, options.root)
         if options.action == "call" and plugin is None:
             validate_request(request)
         state = Path(meta["paths"]["state"])
@@ -372,6 +379,8 @@ def execute(options):
             if options.action == "receipt":
                 return receipt_view(read_receipt(directory, options.request_id), options.request_id)
             if options.action == "tools":
+                guides = {"dots": str(SOURCE / "docs/dots.md"), "reference": str(SOURCE / "docs/reference.md"),
+                          "maintenance": str(SOURCE / "docs/maintenance.md"), "runtime": str(SOURCE / "docs/runtime.md")}
                 if plugin is not None:
                     from hosted_oda import TOOLS as ODA_TOOLS
 
@@ -386,16 +395,19 @@ def execute(options):
                             "checkout_vipps_start": "begin_vipps_checkout",
                             "checkout_vipps_retry": "prepare_vipps_retry",
                             "order_vipps_addition_start": "begin_vipps_addition",
+                            "order_reduction_start": "begin_order_reduction",
+                            "order_delivery_move_start": "begin_order_move",
                             "menu_shopping_command": "hosted-cart",
                             "menu_shopping_start": "begin_menu",
                             "menu_shopping_restore": "restore_menu",
-                            "skill": str(SOURCE / "skill/SKILL.md")}, 0
+                            "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}, 0
                 from meny_public import ACTIONS as MENY_CATALOG_ACTIONS
 
                 return {"ok": True, "provider": "none", "household": settings["household"], "build": build,
                         "operations": sorted(TOOLS), "products_actions": ["record_ingredients"],
                         "catalog": {"provider": "meny", "scope": "public_catalog", "actions": MENY_CATALOG_ACTIONS},
-                        "skill": str(SOURCE / "skill/SKILL.md")}, 0
+                        "native_meny": installed_dots.discovery(home, meta, SOURCE, build),
+                        "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}, 0
 
             if options.action == "complete-hosted":
                 receipt = read_receipt(directory, options.request_id)
@@ -450,6 +462,9 @@ def main():
     subparsers.add_parser("complete-hosted").add_argument("request_id", type=request_id)
     cart = subparsers.add_parser("hosted-cart", help="prepare and apply an approved hosted Oda cart, delivery or checkout operation")
     cart.add_argument("request_id", type=request_id)
+    native = subparsers.add_parser("native-meny", help="run the pinned MENY native-browser protocol")
+    native.add_argument("native_action", choices=installed_dots.ACTIONS)
+    native.add_argument("--root", type=Path, help="the separate native MENY root returned by tools")
     options = parser.parse_args()
     try:
         value, code = execute(options)
@@ -457,7 +472,8 @@ def main():
         value, code = {"ok": False, "error": "installed household could not start; run install.sh doctor with the original home"}, 1
     except (OSError, RuntimeError, ValueError, RecursionError, argparse.ArgumentTypeError) as exc:
         value, code = {"ok": False, "error": str(exc)}, 1
-    print(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    if value is not None:
+        print(json.dumps(value, ensure_ascii=False, allow_nan=False))
     return code
 
 
