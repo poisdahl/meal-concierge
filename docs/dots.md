@@ -791,6 +791,8 @@ merchant when shown or `null` if the receipt omits it.
   `initial_observed_at`, `rows` of `name`, `initial_quantity` and
   `selected_quantity`, plus `credit_ore`, `dialog_text`, `dialog_count`,
   `warnings`, and `control` with `label`, `count`, `enabled` and `unobscured`.
+  Use the complete visible text of the unique confirmation dialog, including
+  its action labels. Check the previewed credit separately on the removal form.
   If the merchant reports a modification deadline, include it exactly as
   observed. Otherwise eligibility depends on the current order status and
   its enabled removal control. After owner approval pass `review_digest` and

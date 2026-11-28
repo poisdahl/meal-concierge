@@ -145,6 +145,28 @@ class HostedOrderReductionTests(unittest.TestCase):
         self.assertFalse(self.call({"action": "abort"}))
         self.assertEqual(self.record["status"], "reduction_aborted")
 
+    def test_live_removal_dialog_variant_requires_the_full_approved_copy(self):
+        value = self.observation()
+        visible_dialog = ("Er du sikker på at du vil fjerne disse varene fra bestillingen din? "
+                          "Endringene vil vises i ordresammendraget. "
+                          "Prisen på de fjernede varene blir trukket fra totalen nederst på bestillingen. Fjern varer Avbryt")
+        value["form"]["dialog_text"] = visible_dialog.replace(" Endringene", "\nEndringene")
+        invalid = deepcopy(value)
+        invalid["form"]["dialog_text"] = visible_dialog.replace("Fjern varer", "Nytt gebyr på 10 kr. Fjern varer")
+        with self.assertRaisesRegex(ValueError, "changed terms"):
+            self.call(invalid)
+        self.assertFalse(self.call(value))
+        review = self.record["reduction"]
+        self.assertEqual(review["review"]["dialog_text"], visible_dialog)
+        self.assertFalse(self.call({"action": "approve_order_reduction", "review_digest": review["review_digest"],
+                                    "approved_credit_ore": 1050}))
+        legacy_variant = self.observation()
+        with self.assertRaisesRegex(ValueError, "changed or expired"):
+            self.call(legacy_variant)
+        legacy_variant["form"]["dialog_text"] = visible_dialog
+        self.assertTrue(self.call(legacy_variant))
+        self.assertEqual(self.record["frame"]["native_browser"]["required_dialog_text"], visible_dialog)
+
     def test_form_effective_quantity_deadline_sources_and_cutoff_limit(self):
         value = self.observation()
         value["form"]["rows"][0]["initial_quantity"] = 1

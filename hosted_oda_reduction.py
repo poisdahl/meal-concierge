@@ -216,9 +216,12 @@ def review_form(record, form, goods, binding, total):
             or control["enabled"] is not True or control["unobscured"] is not True):
         raise ValueError("verify the unique enabled Oda removal confirmation in the dialog")
     dialog_text = " ".join(form["dialog_text"].split())
-    message = " ".join(spec["dialog_fragments"])
-    if dialog_text not in {message + suffix for suffix in
-                           ("", " Fjern varer", " Avbryt Fjern varer", " Fjern varer Avbryt")}:
+    question, credit_notice = spec["dialog_fragments"]
+    message = f"{question} {credit_notice}"
+    allowed_dialogs = {message + suffix for suffix in
+                       ("", " Fjern varer", " Avbryt Fjern varer", " Fjern varer Avbryt")}
+    allowed_dialogs.add(f"{question} Endringene vil vises i ordresammendraget. {credit_notice} Fjern varer Avbryt")
+    if dialog_text not in allowed_dialogs:
         raise ValueError("the full Oda removal confirmation contains additional or changed terms")
     wanted = {item["name"]: (remaining if product == identity else item["quantity"]) for product, item in goods.items()}
     rows = form["rows"]
