@@ -515,8 +515,8 @@ class NativeHost:
         read = verify_observation(self.reader, self.config["browser_binding"], tab_id, deadline=self.deadline)
         orders = dots_meny_checkout.history(self, read=read)
         address = dots_meny_delivery.context(DeliveryObservation(read))
-        cart, _ = read_observation_cart(read)
-        return orders, address, cart
+        cart, observed = read_observation_cart(read)
+        return orders, address, cart, dots.timestamp(observed)
 
     def select_delivery(self, record, started):
         review, monotonic_now = record["review"], time.monotonic()
@@ -1560,7 +1560,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
     if native_checkout and "observation_tab_id" in request:
         observation_tab = observation_tab_id(request["observation_tab_id"])
     if expired_checkout_only and (not native_checkout or (request["action"] != "reconcile_native"
-            and (request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS or observation_tab is None))):
+            and (request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS | {"inspect_pending"} or observation_tab is None))):
         raise ValueError("this launcher only reconciles a timed-out MENY Vipps checkout")
     order_read = isinstance(request, dict) and (request.get("operation"), request.get("action")) == ("orders", "get")
     if not isinstance(request, dict) or (request.get("operation") not in CORE_OPERATIONS | {"native_cart_policy"}
@@ -1642,6 +1642,8 @@ def command(root, value, reader, *, expired_checkout_only=False):
             result = on_demand._json(on_demand._read_file(target / "result.json", on_demand.MAX_MENU))
             if result["ok"] and (native_delivery or handoff or native_edit or native_checkout):
                 result["result"].update(observation_scope="historical", dispatch=False)
+                if "terminal_observation_scope" in result["result"]:
+                    result["result"]["terminal_observation_scope"] = "historical"
                 result["result"].pop("next_control", None)
                 if result["result"].get("owner_handoff_ready") is True:
                     result["result"].update(owner_handoff_ready=False)

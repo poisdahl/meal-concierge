@@ -53,7 +53,8 @@ def archived_unknown(state, key, attempt):
 def archive_receipt(record):
     fields = ("status", "account", "tab", "checkout_id", "edit_id", "review_id", "review_digest", "expires_at",
               "hold_expires_at", "merchant_expires_at", "merchant",
-              "phone", "gateway_location_sha256", "gateway_transition_observed_at", "gateway_amount_ore",
+              "phone", "gateway_location_sha256", "gateway_transition_observed_at", "gateway_amount_ore", "gateway_timeout",
+              "gateway_timeout_conflict_observed_at",
               "unknown_review", "archive_review", "original_dispatch_outcome",
               "payment_outcome", "order_creation", "replay_authorized", "recovery_accepted_at", "acceptance_command_id",
               "owner_confirmed_vipps_unapproved", "retained_transition_trace")
@@ -109,12 +110,29 @@ def reject_unattributed_waiting(store, key, record, observed):
     if "unattributed_waiting_observed_at" not in phone_stage:
         pending = {**phone_stage, "unattributed_waiting_observed_at": observed.isoformat()}
         replace(store, key, record, {**record, "phone": pending})
-    raise HouseholdError("the Vipps waiting screen is unverified; keep the original MENY edit and payment pending")
+    raise HouseholdError("an unattributed Vipps request keeps the original MENY payment pending")
+
+
+def timeout_conflicted(record):
+    conflict = record.get("gateway_timeout_conflict_observed_at")
+    return conflict is not None and dots.timestamp(conflict) >= dots.timestamp(record["gateway_timeout"]["observed_at"])
+
+
+def record_timeout_conflict(store, key, record, observed):
+    if observed < dots.timestamp(record["gateway_timeout"]["observed_at"]):
+        return record
+    previous = record.get("gateway_timeout_conflict_observed_at")
+    if previous is not None and observed <= dots.timestamp(previous):
+        return record
+    updated = {**record, "gateway_timeout_conflict_observed_at": observed.isoformat()}
+    updated.pop("unknown_review", None)
+    replace(store, key, record, updated)
+    return updated
 
 
 def phone(host, key, record, attempt_id, expected_ore, expires, *, resume_verified_checkout=False):
     """Bind a unique private phone form and allow at most one request."""
-    if any(field in record for field in ("phone", "confirmation_observed_at", "order_id", "unknown_review")):
+    if any(field in record for field in ("phone", "confirmation_observed_at", "order_id", "unknown_review", "gateway_timeout")):
         raise HouseholdError("reconcile the original MENY Vipps request without sending it again")
     merchant = record.get("merchant") or {}
     if (merchant.get("ending") == "not_dispatched" or "emitted_at" not in merchant
@@ -143,22 +161,22 @@ def phone(host, key, record, attempt_id, expected_ore, expires, *, resume_verifi
             or facts["merchant"] != "MENY" or facts["currency"] != "NOK"
             or type(facts["amounts_ore"]) is not list or len(facts["amounts_ore"]) != 1
             or type(facts["amounts_ore"][0]) is not int or facts["amounts_ore"][0] != expected_ore
-            or facts["remember_selected"] is not False
+            or facts["remember_selected"] is not False or type(facts["recipient_verified"]) is not bool
             or type(facts["request_sent"]) is not bool or not dots.timestamp(merchant["emitted_at"]) <= observed < deadline):
-        raise HouseholdError("verify the exact MENY Vipps gateway, amount and private recipient")
-    if facts["recipient_verified"] is not True:
-        if (record.get("edit_id") == attempt_id and facts["request_sent"] and facts["control"] is None
-                and facts["recipient_verified"] is False):
-            reject_unattributed_waiting(host.store, key, record, observed)
         raise HouseholdError("verify the exact MENY Vipps gateway, amount and private recipient")
     if facts["request_sent"]:
         if facts["control"] is not None:
             raise HouseholdError("the MENY Vipps form and sent evidence disagree")
+        if record.get("checkout_id") == attempt_id or not facts["recipient_verified"]:
+            # This preflight runs before the runner has issued any phone permit.
+            reject_unattributed_waiting(host.store, key, record, observed)
         updated = {**record, "gateway_location_sha256": location,
                    "phone": {"location_sha256": location, "amount_ore": expected_ore,
                                        "request_observed_at": observed.isoformat()}}
         replace(host.store, key, record, updated)
         return updated
+    if not facts["recipient_verified"]:
+        raise HouseholdError("verify the exact MENY Vipps gateway, amount and private recipient")
     control = facts["control"]
     dots.object_fields(control, {"label", "enabled", "count"}, {"label", "enabled", "count"})
     if control["label"] not in PHONE_LABELS or control["enabled"] is not True or type(control["count"]) is not int or control["count"] != 1:
@@ -195,15 +213,26 @@ def observe(host, key, record, attempt_id, amounts, *, existing_order=None):
         location = value["location_sha256"]
         if (host.config["browser_binding"]["tab_id"] != record["tab"] or value["origin"] != ORIGIN or value["path"] != PATH
                 or type(value["amount_ore"]) is not int or value["amount_ore"] not in amounts
+                or type(value["recipient_verified"]) is not bool
                 or value["merchant_call_id"] != record["merchant"]["call_id"]
                 or not isinstance(location, str) or re.fullmatch(r"[a-f0-9]{64}", location) is None
                 or "direct_transition" in value and type(value["direct_transition"]) is not bool
                 or record.get("gateway_location_sha256", location) != location
                 or phone_record.get("location_sha256", location) != location):
             raise HouseholdError("the original MENY Vipps payment page could not be identified")
+        timeout = record.get("gateway_timeout")
+        binding = host.config["browser_binding"]
+        if (timeout and timeout["location_sha256"] == location and timeout["merchant_call_id"] == value["merchant_call_id"]
+                and timeout["phone_call_id"] == phone_record.get("call_id")
+                and timeout["browser_id"] == binding["browser_id"] and timeout["tab_id"] == binding["tab_id"]):
+            record = record_timeout_conflict(host.store, key, record, observed)
+            if form:
+                return value, record, observed
         if value["status"] == "vipps_waiting":
             recipient_verified = value["recipient_verified"]
-            if existing_order is not None and type(recipient_verified) is bool:
+            bound_phone = (phone_record.get("location_sha256") == location
+                           and phone_record.get("amount_ore") == value["amount_ore"])
+            if existing_order is not None:
                 transition = record.get("gateway_transition_observed_at")
                 known_amount = record.get("gateway_amount_ore")
                 if known_amount is None and len(set(amounts)) == 1:
@@ -211,12 +240,14 @@ def observe(host, key, record, attempt_id, amounts, *, existing_order=None):
                 bound_form = (record.get("gateway_location_sha256") == location and transition is not None
                               and dots.timestamp(record["merchant"]["emitted_at"]) <= dots.timestamp(transition) <= observed
                               and known_amount == value["amount_ore"])
-                bound_phone = (phone_record.get("location_sha256") == location
-                               and phone_record.get("amount_ore") == value["amount_ore"])
                 if not recipient_verified or not (bound_form or bound_phone):
                     reject_unattributed_waiting(host.store, key, record, observed)
-            elif recipient_verified is not True or not phone_record or phone_record.get("ending") == "not_dispatched":
-                raise HouseholdError("the observed Vipps request is not bound to the original phone dispatch")
+            else:
+                permitted = bound_phone and phone_record.get("call_id") and phone_record.get("ending") in (None, "dispatched")
+                if not permitted and (record.get("gateway_location_sha256") == location or bound_phone):
+                    reject_unattributed_waiting(host.store, key, record, observed)
+                if not permitted or not recipient_verified:
+                    raise HouseholdError("the observed Vipps request is not bound to the original phone dispatch")
             if "request_observed_at" not in phone_record:
                 updated = {**record, "phone": {**phone_record, "location_sha256": location,
                            "amount_ore": value["amount_ore"], "request_observed_at": observed.isoformat()}}

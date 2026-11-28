@@ -11,7 +11,7 @@ from meny import CHECKOUT_URL, meny_delivery_window_identity
 
 STATE_KEY = "native_meny_checkout"
 RECOVERY_ACTIONS = {"review_unknown", "accept_unknown"}
-ACTIONS = {"prepare_native", "submit_native", "request_vipps", "reconcile_native"} | RECOVERY_ACTIONS
+ACTIONS = {"prepare_native", "submit_native", "request_vipps", "reconcile_native", "inspect_pending"} | RECOVERY_ACTIONS
 FINISHED = {"checkout_confirmed", "checkout_not_submitted", "checkout_order_cancelled", "checkout_order_delivered_unverified",
             "checkout_archived_unknown"}
 UNKNOWN_READS = {"observe_meny_payment_outcome", "read_meny_checkout_history", "verify_observation_context",
@@ -34,19 +34,23 @@ def validate(request):
         fields |= {"review_digest", "approved_reservation_ore"}
     if action in RECOVERY_ACTIONS:
         fields.add("review_digest")
+    if action == "inspect_pending":
+        fields |= {"review_digest", "observation_tab_id"}
     if action == "accept_unknown":
         fields |= {"recovery_digest", "owner_accepted_unknown", "original_executor_stopped", "no_payment_or_submission_pending"}
         if "observation_tab_id" in request:
             fields.add("owner_confirmed_vipps_unapproved")
-    allowed = fields | {"observation_tab_id", "retained_transition_trace"} if action in RECOVERY_ACTIONS else fields
+    timeout_modes = {"retained_transition_trace", "recorded_timeout"} & request.keys()
+    allowed = fields | {"observation_tab_id", "retained_transition_trace", "recorded_timeout"} if action in RECOVERY_ACTIONS else fields
     dots.object_fields(request, allowed, fields)
-    if "retained_transition_trace" in request and (request["retained_transition_trace"] is not True or "observation_tab_id" not in request):
-        raise ValueError("original MENY trace recovery requires a separate account observation tab")
+    if (len(timeout_modes) > 1 or any(request[key] is not True for key in timeout_modes)
+            or timeout_modes and "observation_tab_id" not in request):
+        raise ValueError("use one original MENY timeout evidence mode and a separate account observation tab")
     if "checkout_id" in request and not edit.canonical_uuid(request["checkout_id"]):
         raise ValueError("use the exact original MENY checkout reference")
     if action == "submit_native" and (not edit.fingerprint(request["review_digest"]) or not edit.amount(request["approved_reservation_ore"])):
         raise ValueError("use the exact owner-approved MENY checkout review and reservation")
-    if action in RECOVERY_ACTIONS and not edit.fingerprint(request["review_digest"]):
+    if action in RECOVERY_ACTIONS | {"inspect_pending"} and not edit.fingerprint(request["review_digest"]):
         raise ValueError("use the exact original MENY checkout review")
     if action == "accept_unknown" and (not edit.fingerprint(request["recovery_digest"]) or any(request[key] is not True for key in
             ("owner_accepted_unknown", "original_executor_stopped", "no_payment_or_submission_pending"))):
@@ -94,11 +98,16 @@ def handle(host, store, request, command_id):
     if action in {"reconcile_native", "accept_unknown"}:
         archived = payment.archived_unknown(state, STATE_KEY, request["checkout_id"])
         if archived:
+            review = archived["unknown_review"]
             if (archived["account"] != context or (action == "accept_unknown" and (
                     request["review_digest"] != archived["review_digest"]
-                    or request["recovery_digest"] != archived["unknown_review"]["recovery_digest"]
-                    or ("retained_transition_trace" in request) != ("retained_transition_trace" in archived)
-                    or "retained_transition_trace" in request and request["observation_tab_id"] != archived["unknown_review"]["observation_tab_id"]))):
+                    or request["recovery_digest"] != review["recovery_digest"]
+                    or (request.get("recorded_timeout") and ("gateway_timeout" not in archived
+                        or review.get("terminal_gateway_verified") is not True
+                        or request["observation_tab_id"] != review.get("observation_tab_id")))
+                    or ("recorded_timeout" not in request
+                        and ("retained_transition_trace" in request) != ("retained_transition_trace" in archived))
+                    or ("observation_tab_id" in review and request.get("observation_tab_id") != review["observation_tab_id"])))):
                 raise HouseholdError("use the exact originally accepted unknown MENY checkout receipt")
             return {**view(archived), "observation_scope": "historical"}
     guard = payment.guard_for(record["checkout_id"]) if record and record["status"] == "checkout_pending" else None
@@ -130,6 +139,8 @@ def handle(host, store, request, command_id):
         if action == "reconcile_native" and record["status"] in FINISHED:
             return {**view(record), "observation_scope": "historical"}
         raise HouseholdError("the original MENY checkout has no pending payment")
+    if action == "inspect_pending":
+        return inspect_pending(host, record, request)
     if action == "request_vipps":
         updated = payment.phone(host, STATE_KEY, record, record["checkout_id"], record["quote"]["reservation_ore"],
                                 dots.timestamp(record["expires_at"]), resume_verified_checkout=True)
@@ -137,6 +148,35 @@ def handle(host, store, request, command_id):
     if action in RECOVERY_ACTIONS:
         return recover_unknown(host, store, record, request)
     return reconcile(host, store, record)
+
+
+def inspect_pending(host, record, request):
+    merchant = record["merchant"]
+    original_orders = merchant.get("before_orders")
+    if (request["review_digest"] != record["review_digest"] or request["observation_tab_id"] == record["tab"]
+            or not payment.leases_expired(record)
+            or datetime.now(timezone.utc) < checkout_expiry(record)
+            or not isinstance(original_orders, list) or not edit.fingerprint(merchant.get("original_cart_sha256"))):
+        raise HouseholdError("inspection requires the original MENY review, expired leases, complete baseline and a separate tab")
+    orders, address, cart, observed = host.expired_checkout_reads(request["observation_tab_id"])
+    added = len(orders) - len(original_orders)
+    anchor_intact = added >= 0 and orders[added:] == original_orders
+    phone = record.get("phone") or {}
+    return {"status": record["status"], "checkout_id": record["checkout_id"], "observation_scope": "fresh",
+            "observed_at": observed.isoformat(), "dispatch": False,
+            "history_anchor_intact": anchor_intact, "complete_history_unchanged": orders == original_orders,
+            "candidate_count": added if anchor_intact else None,
+            "original_cart_unchanged": cart_digest(cart) == merchant["original_cart_sha256"],
+            "original_address_unchanged": address["address_sha256"] == record["quote"]["address_sha256"],
+            "merchant_click_acknowledged": merchant.get("ending") == "dispatched", "phone_permit_issued": "call_id" in phone,
+            "vipps_request_observed": "request_observed_at" in phone,
+            "unattributed_vipps_waiting_recorded": "unattributed_waiting_observed_at" in phone,
+            "gateway_location_recorded": (edit.fingerprint(record.get("gateway_location_sha256"))
+                                          or edit.fingerprint(phone.get("location_sha256"))),
+            "direct_transition_recorded": "gateway_transition_observed_at" in record,
+            "terminal_timeout_recorded": isinstance(record.get("gateway_timeout"), dict),
+            "terminal_timeout_conflicted": payment.timeout_conflicted(record),
+            "linked_order_recorded": "order_id" in record}
 
 
 def submit(host, store, record, request):
@@ -185,23 +225,31 @@ def recover_unknown(host, store, record, request):
             or not payment.retirement_window_expired(record)
             or observation_tab is None and now < dots.timestamp(quote["delivery"]["end_at"])):
         raise HouseholdError("unknown checkout recovery requires the original complete baseline, expired payment leases and ended delivery")
+    if observation_tab is not None and now < checkout_expiry(record):
+        raise HouseholdError("wait for the original MENY checkout hold and continuation to expire before timeout recovery")
     accept = request["action"] == "accept_unknown"
     previous = record.get("unknown_review") or {}
     if accept and (request["recovery_digest"] != previous.get("recovery_digest") or now >= dots.timestamp(previous["expires_at"])):
         raise HouseholdError("obtain and accept the exact current unknown checkout recovery review")
-    trace = None
+    timeout = None
     if observation_tab is not None:
-        if request.get("retained_transition_trace"):
-            trace = read_retained_transition(host, record)
-        observed = expired_gateway(host, record, retained_trace=trace)
-        orders, address, cart = host.expired_checkout_reads(observation_tab)
+        if observation_tab == record["tab"]:
+            raise HouseholdError("use a separate account observation tab for this MENY checkout")
+        if request.get("recorded_timeout"):
+            timeout = recorded_timeout(host, record)
+        else:
+            trace = read_retained_transition(host, record) if request.get("retained_transition_trace") else None
+            record, timeout = capture_timeout(host, store, record, trace)
+        orders, address, cart, observed = host.expired_checkout_reads(observation_tab)
+        if observed <= dots.timestamp(timeout["observed_at"]):
+            raise HouseholdError("obtain fresh account evidence after the original MENY gateway timeout")
         source = "original_vipps_timeout" if "phone" in record else "original_vipps_timeout_before_phone"
     else:
         value, record, observed = payment.observe(host, STATE_KEY, record, record["checkout_id"], (quote["reservation_ore"],))
         if value["status"] == "merchant_confirmed":
             attached = attach_confirmation(store, record, value["order_id"], observed)
             return {**view(attached), "payment_state": "merchant_confirmed", "next_action": "reconcile_native"}
-        if value["status"] != "shop_readback":
+        if value["status"] != "shop_readback" or payment.timeout_conflicted(record):
             raise HouseholdError("the original checkout has an open payment; reconcile it before navigating")
         host.verify_original_account()
         orders, address, cart = history(host), delivery.context(host), host.call("get_cart", {})
@@ -233,10 +281,8 @@ def recover_unknown(host, store, record, request):
              "account": record["account"], "tab": host.config["browser_binding"]["tab_id"], "merchant_call_id": merchant["call_id"],
              "history_sha256": delivery.digest(orders), "cart_sha256": goods, "address_sha256": address["address_sha256"],
              **current}
-    if observation_tab is not None:
-        facts["observation_tab"] = observation_tab
-        if trace is not None:
-            facts["retained_transition_trace"] = trace
+    if timeout is not None:
+        facts.update(observation_tab=observation_tab, gateway_timeout_sha256=delivery.digest(timeout))
     else:
         facts["no_payment_pending"] = True
     proof = delivery.digest(facts)
@@ -247,26 +293,35 @@ def recover_unknown(host, store, record, request):
         updated = {**record, "status": "checkout_archived_unknown", "original_dispatch_outcome": "unknown",
                    "payment_outcome": "unknown", "order_creation": "unknown", "replay_authorized": False,
                    "recovery_accepted_at": observed.isoformat(), "acceptance_command_id": host.command_id}
-        if observation_tab is not None:
+        if timeout is not None:
             updated["owner_confirmed_vipps_unapproved"] = True
-        if trace is not None:
-            updated["retained_transition_trace"] = trace
+            if "retained_transition_trace" in timeout:
+                updated["retained_transition_trace"] = timeout["retained_transition_trace"]
         payment.replace(store, STATE_KEY, record, updated, release=record["checkout_id"], archive_attempt=record["checkout_id"])
     else:
         review = {"proof_sha256": proof, "observed_at": observed.isoformat(), "order_count": len(orders),
                   **current, "expires_at": (observed + timedelta(minutes=5)).isoformat()}
-        review["terminal_gateway_verified" if observation_tab is not None else "no_payment_pending"] = True
+        review["terminal_gateway_verified" if timeout is not None else "no_payment_pending"] = True
         if source == "original_vipps_timeout_before_phone":
             review["phone_permit_issued"] = False
-        if trace is not None:
-            review.update(retained_transition_trace=trace, observation_tab_id=observation_tab)
+        if timeout is not None:
+            review.update(terminal_gateway_observed_at=timeout["observed_at"], observation_tab_id=observation_tab)
+            if "retained_transition_trace" in timeout:
+                review["retained_transition_trace"] = timeout["retained_transition_trace"]
         review["recovery_digest"] = delivery.digest(review)
         updated = {**record, "unknown_review": review}
         payment.replace(store, STATE_KEY, record, updated)
-    return view(updated)
+    result = view(updated)
+    if timeout is not None:
+        result["terminal_observation_scope"] = "historical" if request.get("recorded_timeout") else "fresh"
+    return result
 
 
-def read_retained_transition(host, record):
+def checkout_expiry(record):
+    return max(dots.timestamp(record["expires_at"]), dots.timestamp(record.get("hold_expires_at", record["expires_at"])))
+
+
+def retained_transition_identity(host, record):
     merchant = record["merchant"]
     binding = host.config["browser_binding"]
     location = record.get("gateway_location_sha256")
@@ -276,10 +331,14 @@ def read_retained_transition(host, record):
             or not all(edit.canonical_uuid(merchant.get(key)) for key in ("command_id", "call_id"))
             or datetime.now(timezone.utc) < hold):
         raise HouseholdError("retained trace recovery requires the original expired hold, unacknowledged merchant permit and unsent gateway")
-    identity = {"checkout_id": record["checkout_id"], "merchant_command_id": merchant["command_id"],
-                "merchant_call_id": merchant["call_id"], "browser_id": binding["browser_id"], "tab_id": record["tab"],
-                "location_sha256": location, "amount_ore": record["quote"]["reservation_ore"]}
-    proof, observed = host.exchange("read_retained_meny_vipps_transition", identity, observation_time=True)
+    return {"checkout_id": record["checkout_id"], "merchant_command_id": merchant["command_id"],
+            "merchant_call_id": merchant["call_id"], "browser_id": binding["browser_id"], "tab_id": record["tab"],
+            "location_sha256": location, "amount_ore": record["quote"]["reservation_ore"]}
+
+
+def verify_retained_transition(record, identity, proof, observed):
+    merchant = record["merchant"]
+    hold = dots.timestamp(record["expires_at"])
     expected = {**identity, "source": "retained_contemporaneous_browser_trace", "checkout_url": CHECKOUT_URL,
                 "control": "Til betaling", "merchant": "MENY", "currency": "NOK", "origin": payment.ORIGIN, "path": payment.PATH}
     fields = set(expected) | {"original_artifacts_reopened", "click_observed", "click_count", "direct_transition",
@@ -304,10 +363,16 @@ def read_retained_transition(host, record):
             or clicked >= dots.timestamp(record["hold_expires_at"])
             or not clicked < form_seen <= observed or form_seen >= emitted + timedelta(minutes=3)):
         raise HouseholdError("the retained MENY click or first Vipps form falls outside the original attempt")
-    return proof
 
 
-def expired_gateway(host, record, *, retained_trace=None):
+def read_retained_transition(host, record):
+    identity = retained_transition_identity(host, record)
+    proof, observed = host.exchange("read_retained_meny_vipps_transition", identity, observation_time=True)
+    verify_retained_transition(record, identity, proof, observed)
+    return proof, observed
+
+
+def timeout_identity(host, record, retained_trace):
     binding = host.config["browser_binding"]
     merchant = record["merchant"]
     phone = record.get("phone")
@@ -323,16 +388,67 @@ def expired_gateway(host, record, *, retained_trace=None):
             raise HouseholdError("verify the original direct MENY transition before archiving an unsent Vipps request")
     if (record["tab"] != binding["tab_id"] or not edit.fingerprint(location)):
         raise HouseholdError("early recovery requires the original observed MENY Vipps gateway and tab")
-    identity = {"merchant_call_id": merchant["call_id"], "phone_call_id": phone_call_id,
-                "location_sha256": location, "tab_id": record["tab"]}
+    return {"merchant_call_id": merchant["call_id"], "phone_call_id": phone_call_id,
+            "location_sha256": location, "tab_id": record["tab"]}
+
+
+def verified_timeout_record(host, record):
+    timeout = record.get("gateway_timeout")
+    if not isinstance(timeout, dict):
+        raise HouseholdError("no verified original MENY gateway timeout was recorded")
+    trace = timeout.get("retained_transition_trace")
+    identity = timeout_identity(host, record, trace)
+    observed = dots.timestamp(timeout.get("observed_at"))
+    expected = {**identity, "browser_id": host.config["browser_binding"]["browser_id"], "observed_at": timeout["observed_at"]}
+    if trace is not None:
+        verify_retained_transition(record, retained_transition_identity(host, record), trace, observed)
+        expected["retained_transition_trace"] = trace
+    earliest = max(checkout_expiry(record), dots.timestamp(record["merchant"]["expires_at"]))
+    if "phone" in record:
+        earliest = max(earliest, dots.timestamp(record["phone"]["expires_at"]))
+    if timeout != expected or not earliest <= observed <= datetime.now(timezone.utc):
+        raise HouseholdError("the recorded timeout does not match the original MENY gateway")
+    return timeout
+
+
+def recorded_timeout(host, record):
+    timeout = verified_timeout_record(host, record)
+    if payment.timeout_conflicted(record):
+        raise HouseholdError("later original MENY gateway evidence contradicts the recorded timeout")
+    return timeout
+
+
+def capture_timeout(host, store, record, trace_read):
+    retained_trace, trace_observed = trace_read if trace_read is not None else (None, None)
+    identity = timeout_identity(host, record, retained_trace)
+    previous = verified_timeout_record(host, record) if "gateway_timeout" in record else None
+    if previous and retained_trace != previous.get("retained_transition_trace"):
+        old_trace = previous.get("retained_transition_trace")
+        if old_trace and retained_trace and any(old_trace[key] != retained_trace[key] for key in ("clicked_at", "form_observed_at")):
+            payment.record_timeout_conflict(store, STATE_KEY, record, trace_observed)
+        raise HouseholdError("the timeout observations identify different original MENY transition evidence")
     facts, observed = host.exchange("observe_expired_meny_vipps", {"checkout_id": record["checkout_id"], **identity},
                                    observation_time=True)
     message = facts.get("message")
     expected = {**identity, "origin": payment.ORIGIN, "path": payment.PATH, "message": message, "request_pending": False}
+    if previous and isinstance(message, str) and facts.get("request_pending") is True and facts == {**expected, "request_pending": True}:
+        payment.record_timeout_conflict(store, STATE_KEY, record, observed)
     if (message not in ("Oh no, your payment timed out", "Oh no, your payment timed out.")
             or facts != expected or facts["request_pending"] is not False):
         raise HouseholdError("verify the explicit timeout on the original MENY Vipps gateway")
-    return observed
+    proof = {**identity, "browser_id": host.config["browser_binding"]["browser_id"], "observed_at": observed.isoformat()}
+    if retained_trace is not None:
+        proof["retained_transition_trace"] = retained_trace
+    if previous:
+        if proof != {**previous, "observed_at": proof["observed_at"]}:
+            raise HouseholdError("the timeout observations identify different MENY gateways")
+        if not payment.timeout_conflicted(record):
+            return record, previous
+        if observed <= dots.timestamp(record["gateway_timeout_conflict_observed_at"]):
+            raise HouseholdError("obtain an original MENY gateway timeout observed after the conflicting evidence")
+    updated = {**record, "gateway_timeout": proof}
+    payment.replace(store, STATE_KEY, record, updated)
+    return updated, proof
 
 
 def attach_confirmation(store, record, order_id, observed):

@@ -1713,9 +1713,20 @@ MENY reads. Include its `observation_tab_id` in both recovery requests. Use
 an installed household, or `dots_session.py recover-expired-checkout --root
 ORIGINAL_ROOT` from a verified clean checkout for a standalone household. The
 installed recovery command keeps the original program pin and accepts only
-`checkout.reconcile_native`, `checkout.review_unknown` and
-`checkout.accept_unknown`. Use its read-only reconciliation to record the
-direct transition while the original form is visible with an older pin.
+`checkout.reconcile_native`, `checkout.inspect_pending`,
+`checkout.review_unknown` and `checkout.accept_unknown`. Use its read-only
+reconciliation to record the direct transition while the original form is
+visible with an older pin. Use the updated launcher for all payment
+observations during timeout recovery. Early recovery waits for the entire
+original hold, including any continuation allowed by the older program.
+
+To inspect a pending checkout after its payment leases and hold expire, send
+`checkout.inspect_pending` with the original `checkout_id`, `review_digest`
+and a separate `observation_tab_id`. The runner reads the original signed-in
+account’s complete first order-history page, cart and delivery address. It
+reports baseline comparisons, unlinked candidate count, evidence availability
+and the last cart observation time. The checkout and write guard stay in
+place. Use a new command ID for a fresh observation.
 
 On `observe_expired_meny_vipps`, verify the visible **Oh no, your payment timed
 out** message in the exact original gateway tab. A final period is optional.
@@ -1734,6 +1745,24 @@ the executor, payment and submission activity have stopped. Add
 `owner_confirmed_vipps_unapproved:true` to the acceptance for this path.
 Accept the exact recovery digest only after repeating the evidence. Start a
 fresh, separately authorized checkout with new IDs after the archive is recorded.
+
+The runner saves a verified original gateway timeout before reading the cart
+and history. If the payment tab disappears afterward, keep the original
+household and browser binding. Use `recorded_timeout:true` with the same
+separate `observation_tab_id` on `review_unknown` or `accept_unknown`. The
+runner checks the saved original identity, keeps its historical observation
+time, and obtains fresh account reads for each pass. It can also accept a
+review begun while the original tab was open, with the same observation tab
+and unchanged evidence. The `terminal_observation_scope` of `historical`
+identifies the saved timeout. This path requires a verified timeout already
+recorded in the original journal. If the exact gateway later shows an active
+payment, the runner keeps the checkout pending and invalidates the old review.
+Obtain a fresh original timeout or reconcile the linked merchant order.
+
+If the cloud computer shows an older installation and the original pending
+checkout is absent, recover the original household and its exact checkout
+journal before making another purchase. The absence of that record in the
+older copy leaves the original checkout outcome unknown.
 
 An older journal can retain the gateway fingerprint while missing the direct
 transition marker after a lost merchant acknowledgement. Once the original
