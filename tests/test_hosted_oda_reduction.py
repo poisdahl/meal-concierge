@@ -569,6 +569,102 @@ class HostedOrderReductionTests(unittest.TestCase):
         self.assertEqual(self.record["status"], "reduction_inactive")
         self.assertFalse(self.record["reduction"]["result"]["quantity_change_verified"])
 
+    def terminal_receipt_with_unmodeled_lines(self, *, residual=False):
+        if residual:
+            value = self.signed_readback()
+            value["order"]["products"][-1].update(quantity=-2, totalGrossAmount="-20.99")
+            value["receipt"]["rows"][-1].update(quantity=-2, amount_ore=-2099)
+            value["order"]["grossAmount"], value["receipt"]["total_ore"] = 13.01, 1301
+            status, label = "delivered", "Levert"
+        else:
+            value = self.observation(readback=True)
+            products, rows = value["order"]["products"], value["receipt"]["rows"]
+            products[0].update(quantity=1, totalGrossAmount="10.50")
+            rows[0].update(quantity=1)
+            products.append(deepcopy(products[0]))
+            rows.append(dict(rows[0]))
+            status, label = "cancelled", "Kansellert"
+        value["tracking"]["status"] = status
+        value["receipt"]["terminal_status_label"] = label
+        return value
+
+    def test_terminal_receipt_can_close_an_unmodeled_ledger_without_claiming_the_reduction(self):
+        self.dispatch()
+        self.recheck()
+        self.assertFalse(self.call(self.observation(readback=True)))
+        self.assertEqual(self.record["reduction"]["last_readback"]["observed_target_quantity"], 2)
+        self.recheck()
+        pending = deepcopy(self.record)
+        for residual in (False, True):
+            with self.subTest(residual=residual):
+                self.record = deepcopy(pending)
+                value = self.terminal_receipt_with_unmodeled_lines(residual=residual)
+                self.assertFalse(self.call(value))
+                self.assertEqual(self.record["status"], "reduction_inactive")
+                target = self.record["reduction"]
+                self.assertFalse(target["result"]["quantity_change_verified"])
+                self.assertEqual(target["result"]["refund"], "unknown")
+                self.assertEqual(target["result"].get("original_dispatch_outcome", "unknown"), "unknown")
+                self.assertEqual(target["result"]["evidence_scope"], "terminal_status_only")
+                self.assertEqual(target["result"]["tracking"], value["tracking"]["status"])
+                self.assertIsNone(target.get("last_readback", {}).get("observed_target_quantity"))
+                self.assertNotIn("frame", self.record)
+                with self.assertRaises(ValueError):
+                    self.call(value)
+
+        self.record = pending
+        strong = self.signed_readback()
+        strong["tracking"]["status"] = "delivered"
+        strong["receipt"]["terminal_status_label"] = "Levert"
+        self.assertFalse(self.call(strong))
+        self.assertEqual(self.record["status"], "reduction_verified")
+        self.assertTrue(self.record["reduction"]["result"]["quantity_change_verified"])
+        self.assertEqual(self.record["reduction"]["result"]["refund"], "unknown")
+
+    def test_terminal_fallback_requires_fresh_matching_order_context_and_raw_credit_rows(self):
+        self.dispatch()
+        stale = self.terminal_receipt_with_unmodeled_lines(residual=True)
+        with self.assertRaises(ValueError):
+            self.call(stale)
+        self.recheck()
+        value = self.terminal_receipt_with_unmodeled_lines(residual=True)
+        missing_label = deepcopy(value)
+        del missing_label["receipt"]["terminal_status_label"]
+        invalid_observations = [
+            missing_label, stale, {**value, "addresses": [{"id": 9, "isSelected": True}]},
+            {**value, "order": {**value["order"], "orderNumber": "OTHER-123"}},
+            {**value, "tracking": {**value["tracking"], "status": "paid_and_modifiable"}},
+            {**value, "tracking": {**value["tracking"], "orderNumber": "OTHER-123"}},
+        ]
+        for changes in ({"terminal_status_label": "Kansellert"}, {"terminal_status_label": "Levert?"},
+                        {"tab_id": "another-open-tab"}, {"browser_id": "another-browser"},
+                        {"address_label": "Other fixture address"}, {"total_ore": 1302}):
+            invalid_observations.append({**value, "receipt": {**value["receipt"], **changes}})
+        contradictory_rows = deepcopy(value)
+        contradictory_rows["receipt"]["rows"][-1]["amount_ore"] = -2100
+        invalid_observations.append(contradictory_rows)
+        larger_residual = deepcopy(value)
+        larger_residual["order"]["products"][-1]["totalGrossAmount"] = "-20.98"
+        larger_residual["receipt"]["rows"][-1]["amount_ore"] = -2098
+        larger_residual["order"]["grossAmount"], larger_residual["receipt"]["total_ore"] = 13.02, 1302
+        invalid_observations.append(larger_residual)
+        invalid_observations.append({**value, "effective_form": self.effective_form(value, 1)})
+        for invalid in invalid_observations:
+            with self.subTest(receipt=invalid["receipt"]), self.assertRaises((ValueError, HouseholdError)):
+                self.call(invalid)
+            self.assertEqual(self.record["status"], "reduction_readback")
+        active = self.observation(readback=True)
+        active["receipt"]["terminal_status_label"] = "Levert"
+        try:
+            self.assertFalse(self.call(active))
+        except (ValueError, HouseholdError):
+            pass
+        self.assertEqual(self.record["status"], "reduction_readback")
+        self.call({"action": "review_order_reduction_archive", "review_digest": self.record["reduction"]["review_digest"]})
+        with self.assertRaises((ValueError, HouseholdError)):
+            self.call(self.terminal_receipt_with_unmodeled_lines(residual=True))
+        self.assertEqual(self.record["status"], "reduction_readback")
+
     def test_shared_registry_fences_other_operations_and_history_never_reopens_permit(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         state = root / "state"

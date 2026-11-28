@@ -602,6 +602,44 @@ class HostedOdaMoveTests(unittest.TestCase):
         self.assertEqual(self.record["status"], "move_inactive")
         self.assertFalse(self.record["move"]["result"]["delivery_change_verified"])
 
+    def delivered_receipt_with_split_purchase(self):
+        value = self.observation("readback", changed=True)
+        products, rows = value["order"]["products"], value["receipt"]["rows"]
+        products[0].update(quantity=1, uncreditedQuantity=1, totalGrossAmount="10.50")
+        rows[0].update(quantity=1)
+        products.append(deepcopy(products[0]))
+        rows.append(dict(rows[0]))
+        value["tracking"]["status"] = "delivered"
+        value["receipt"]["terminal_status_label"] = "Levert"
+        return value
+
+    def test_explicit_terminal_order_cannot_verify_a_move_with_an_unmodeled_purchase(self):
+        self.submit()
+        self.tick()
+        self.assertFalse(self.step({"action": "recheck_order_move"}))
+        value = self.delivered_receipt_with_split_purchase()
+        for tracking, label in (("shipped", "Levert"), ("delivered", "Kansellert")):
+            invalid = deepcopy(value)
+            invalid["tracking"]["status"], invalid["receipt"]["terminal_status_label"] = tracking, label
+            with self.subTest(tracking=tracking, label=label), self.assertRaises(ValueError):
+                self.step(invalid)
+        self.assertFalse(self.step(value))
+        self.assertEqual(self.record["status"], "move_inactive")
+        self.assertFalse(self.record["move"]["result"]["delivery_change_verified"])
+        self.assertEqual(self.record["move"]["result"]["payment_adjustment"], "unknown")
+        self.assertEqual(self.record["move"]["result"]["evidence_scope"], "terminal_status_only")
+        self.assertNotIn("frame", self.record)
+
+    def test_stage_only_move_has_no_terminal_fallback_after_cutoff(self):
+        self.stage()
+        self.clock.return_value = datetime.fromisoformat(self.record["move"]["baseline"]["cutoff_at"])
+        self.assertFalse(self.step({"action": "recheck_order_move"}))
+        self.assertEqual(self.record["status"], "move_readback")
+        self.assertNotIn("dispatch_expires_at", self.record["move"])
+        with self.assertRaises(ValueError):
+            self.step(self.delivered_receipt_with_split_purchase())
+        self.assertEqual(self.record["status"], "move_readback")
+
     def archive_evidence(self):
         response = self.observation("readback")
         receipt = response["receipt"]

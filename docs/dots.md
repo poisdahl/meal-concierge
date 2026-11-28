@@ -910,6 +910,16 @@ the same journal when an order read is incomplete. Never repeat a stage or
 final click because its result was lost. Reopen the merchant receipt and
 report the observed change separately from any adjustment or refund.
 
+After the original final click permit expires, an order that Oda explicitly
+marks as cancelled or delivered can be reconciled when Oda repeats a purchase
+row for the same product or leaves a one-øre balance on a fully credited line.
+Keep the complete receipt and its signed-in account, tab, order, date and
+total evidence. Include the exact visible
+`receipt.terminal_status_label` of `Kansellert` or `Levert`. Fresh official
+tracking must independently report `cancelled` or `delivered` for that same
+order. This fallback closes an inactive journal. The quantity or delivery
+change and any bank adjustment remain unverified.
+
 An unchanged receipt after dispatch leaves the original outcome unknown.
 If the merchant positively confirms that the exact order has no draft,
 amendment, payment or bank approval pending, use

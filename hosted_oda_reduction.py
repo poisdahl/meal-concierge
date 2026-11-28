@@ -23,6 +23,7 @@ ACTIONS = {START, "observe_order_reduction", "approve_order_reduction", "recheck
            "review_order_reduction_archive", "archive_order_reduction_unknown"}
 MAX_PURCHASE_ROWS = 32
 MAX_CREDIT_ROWS = 32
+TERMINAL_LABELS = {"cancelled": "Kansellert", "delivered": "Levert"}
 
 
 def remaining_quantity(value):
@@ -94,7 +95,8 @@ def receipt(record, value, key):
     readback = record["status"] == "reduction_readback"
     extra = ("original_tab_retired",) if readback else ("remove_items_url", "modifiable_until")
     ledger, binding, total, tracking = signed_order(value, key, order_id, extra, readback=readback,
-                                                   allow_effective_difference=readback)
+                                                   allow_effective_difference=readback,
+                                                   terminal_label=terminal_label_allowed(record, value, "reduction"))
     if not readback and value["receipt"]["remove_items_url"] != form_url(order_id):
         raise ValueError("the original order has no eligible Oda item removal")
     if not readback and len(ledger.credits) >= MAX_CREDIT_ROWS:
@@ -138,19 +140,22 @@ def original_window(binding, observed, *, require_future=True):
     return start, end
 
 
-def verify_receipt_rows(rows, lines, ledger):
+def verify_receipt_rows(rows, lines):
     from hosted_oda_cart import provider_id, require_fields
 
     observed, expected = Counter(), Counter()
     names = {}
-    for pid, line in ledger.purchases.items():
-        names.setdefault(line["name"], []).append(pid)
+    signed = any(line["quantity"] < 0 for line in lines)
     for line in lines:
-        amount = int(Decimal(line["totalGrossAmount"]) * 100) if ledger.credits else None
+        if line["quantity"] > 0:
+            product = line["product"]
+            names.setdefault(product["name"], set()).add(product["id"])
+    for line in lines:
+        amount = int(Decimal(line["totalGrossAmount"]) * 100) if signed else None
         expected[(line["product"]["id"], line["product"]["name"], line["quantity"], amount)] += 1
     for row in rows:
         fields = ("product_id", "name", "quantity")
-        if ledger.credits:
+        if signed:
             fields += ("amount_ore",)
             if isinstance(row, dict) and type(row.get("quantity")) is int and row["quantity"] < 0:
                 fields += ("label",)
@@ -158,13 +163,13 @@ def verify_receipt_rows(rows, lines, ledger):
         pid, name, count = row["product_id"], row["name"], row["quantity"]
         if not isinstance(name, str) or type(count) is not int or not 0 < abs(count) <= 1_000_000:
             raise ValueError("the visible Oda order lines are ambiguous")
-        if ledger.credits:
+        if signed:
             if type(row["amount_ore"]) is not int or count < 0 and row["label"] != "Fjernet":
                 raise ValueError("verify the signed Oda line amount and visible removal label")
             # Some receipt rows expose only a name. Never assume an ID when
             # more than one original product has that name.
             if pid is None and len(names.get(name, [])) == 1:
-                pid = names[name][0]
+                pid = next(iter(names[name]))
         if not provider_id(pid):
             raise ValueError("the visible Oda order lines are ambiguous")
         observed[(pid, name, count, row.get("amount_ore"))] += 1
@@ -172,18 +177,66 @@ def verify_receipt_rows(rows, lines, ledger):
         raise ValueError("the complete visible Oda receipt disagrees with the official order")
 
 
-def signed_order(value, key, order_id, extra_fields, *, readback, allow_effective_difference=False):
+def terminal_label_allowed(record, value, kind):
+    if not isinstance(value["receipt"], dict) or "terminal_status_label" not in value["receipt"]:
+        return False
+    target, frame = record[kind], record["frame"]
+    return (record["status"] == f"{kind}_readback" and not frame.get("archive_phase")
+            and frame["native_browser"]["action"] == f"read_order_{kind}_receipt"
+            and "dispatch_expires_at" in target
+            and hosted_oda.response_time(target["dispatch_expires_at"]) <= hosted_oda.response_time(frame["issued_at"]))
+
+
+def terminal_ledger_supported(products, lines):
+    """Recognize duplicate purchases or a one-øre residual without accepting malformed credits."""
+    grouped = {}
+    positive = negative = 0
+    for raw, line in zip(products, lines):
+        product, count, price = line["product"], line["quantity"], line["totalGrossAmount"]
+        if type(count) is not int or not 0 < abs(count) <= 1_000_000 or (count < 0) != price.startswith("-"):
+            return False
+        amount = int(Decimal(price) * 100)
+        if count < 0 and amount >= 0:
+            return False
+        positive += count > 0
+        negative += count < 0
+        grouped.setdefault(product["id"], []).append((product["name"], count, amount, effective_quantity(raw)))
+    if positive > MAX_PURCHASE_ROWS or negative > MAX_CREDIT_ROWS:
+        return False
+    exceptional = False
+    for group in grouped.values():
+        if len({name for name, _, _, _ in group}) != 1:
+            return False
+        purchases = [(count, effective) for _, count, _, effective in group if count > 0]
+        quantity = sum(count for _, count, _, _ in group)
+        amount = sum(price for _, _, price, _ in group)
+        if not purchases or min(quantity, amount) < 0 or quantity == 0 and amount > 1:
+            return False
+        if len(purchases) < len(group):
+            reported = sum(effective for _, effective in purchases if effective is not None)
+            missing = sum(count for count, effective in purchases if effective is None)
+            if not reported <= quantity <= reported + missing:
+                return False
+        exceptional |= len(purchases) > 1 or quantity == 0 and amount == 1
+    return exceptional
+
+
+def signed_order(value, key, order_id, extra_fields, *, readback, allow_effective_difference=False, terminal_label=False):
     from hosted_oda_cart import address_selection, require_fields
 
     browser = value["receipt"]
     fields = ("url", "browser_id", "tab_id", "order_number", "address_edit_path", "address_label",
               "delivery_date", "delivery_display", "total_ore", "rows")
+    if terminal_label:
+        fields += ("terminal_status_label",)
     require_fields(browser, (*fields, *extra_fields))
     order = verified_provider_result(value["order"])
     arguments = {"order_number": order_id}
     hosted_oda.require_order_number(order, order_id)
     hosted_oda.order_row(order)
     tracking = hosted_oda.orders_view("order_tracking", verified_provider_result(value["tracking"]), arguments)["status"]
+    if terminal_label and (tracking not in TERMINAL_LABELS or browser["terminal_status_label"] != TERMINAL_LABELS[tracking]):
+        raise ValueError("the visible terminal Oda receipt status must match official tracking for the original order")
     selected = address_selection(value["addresses"])["selected"]
     slot = order.get("deliverySlotDisplay")
     if slot is not None and (not isinstance(slot, str) or not slot.isprintable() or len(slot) > 300):
@@ -206,13 +259,19 @@ def signed_order(value, key, order_id, extra_fields, *, readback, allow_effectiv
             or not products and not (readback and tracking in {"delivered", "cancelled"})):
         raise ValueError("observe every original Oda order line")
     lines = [hosted_oda.product_line(item, signed=True) for item in products]
-    ledger = hosted_oda.order_ledger(lines)
-    if len(ledger.purchases) > MAX_PURCHASE_ROWS or len(ledger.credits) > MAX_CREDIT_ROWS:
-        raise ValueError("the Oda receipt exceeds the bounded purchase or credit history")
-    for pid, effective in reported_quantities(products, ledger).items():
-        if effective is not None and effective != ledger.goods[pid]["quantity"] and not allow_effective_difference:
-            raise ValueError("the original Oda ordered and effective quantities differ")
-    verify_receipt_rows(browser["rows"], lines, ledger)
+    try:
+        ledger = hosted_oda.order_ledger(lines)
+    except ValueError:
+        if not terminal_label or "effective_form" in value or not terminal_ledger_supported(products, lines):
+            raise
+        ledger = None
+    if ledger is not None:
+        if len(ledger.purchases) > MAX_PURCHASE_ROWS or len(ledger.credits) > MAX_CREDIT_ROWS:
+            raise ValueError("the Oda receipt exceeds the bounded purchase or credit history")
+        for pid, effective in reported_quantities(products, ledger).items():
+            if effective is not None and effective != ledger.goods[pid]["quantity"] and not allow_effective_difference:
+                raise ValueError("the original Oda ordered and effective quantities differ")
+    verify_receipt_rows(browser["rows"], lines)
     binding = {"browser_id": browser["browser_id"], "tab_id": browser["tab_id"],
                "address": physical_address_fingerprint(browser["address_label"], key), "address_id": selected,
                "delivery_date": browser["delivery_date"], "delivery_display": browser["delivery_display"],
@@ -468,6 +527,15 @@ def observe_archive(record, value, kind, phase, ledger, binding, tracking, total
     record.pop("frame", None)
 
 
+def verify_readback_binding(target, current, retired):
+    before = target["binding"]
+    if (any(current[field] != before[field] for field in ("browser_id", "address", "address_id")) or type(retired) is not bool
+            or retired != (current["tab_id"] != before["tab_id"]) or target.get("original_tab_retired") and not retired):
+        raise ValueError("recheck the original Oda order address and browser and identify a retired original tab")
+    if retired:
+        target["original_tab_retired"] = True
+
+
 def observe(record, value, key):
     from hosted_oda_cart import bound_times, now, require_fields
 
@@ -484,17 +552,17 @@ def observe(record, value, key):
     require_fields(value, fields if status == "reduction_readback" else (*fields, "form"))
     first, observed = bound_times(record, record["frame"], value, key, "observed_at")
     ledger, binding, total, tracking = receipt(record, value, key)
-    goods = ledger.goods
     target = record["reduction"]
     if status == "reduction_readback":
-        before = target["binding"]
-        retired = value["receipt"]["original_tab_retired"]
-        if (any(binding[field] != before[field] for field in ("browser_id", "address", "address_id")) or type(retired) is not bool
-                or retired != (binding["tab_id"] != before["tab_id"])
-                or target.get("original_tab_retired") and not retired):
-            raise ValueError("recheck the original Oda order address and browser and identify a retired original tab")
-        if retired:
-            target["original_tab_retired"] = True
+        verify_readback_binding(target, binding, value["receipt"]["original_tab_retired"])
+        if ledger is None:
+            target.pop("last_readback", None)
+            target["result"] = {"observed_at": observed.isoformat(), "tracking": tracking, "refund": "unknown",
+                                "quantity_change_verified": False, "evidence_scope": "terminal_status_only"}
+            record["status"] = "reduction_inactive"
+            record.pop("frame")
+            return False
+        goods = ledger.goods
         line = goods.get(target["product_id"])
         try:
             start, end = original_window(binding, observed, require_future=False)
@@ -525,6 +593,7 @@ def observe(record, value, key):
                             "quantity_change_verified": record["status"] == "reduction_verified"}
         record.pop("frame")
         return False
+    goods = ledger.goods
     start, end = original_window(binding, observed)
     deadline, provider_reported = modification_deadline(value, default=start)
     if deadline > start:

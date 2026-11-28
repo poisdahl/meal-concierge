@@ -10,7 +10,8 @@ import hosted_oda
 from hosted_oda_checkout import ACTIVE_ORDERS, INACTIVE_ORDERS, addition_url, order_slot_matches
 from hosted_oda_delivery import physical_address_fingerprint
 from hosted_oda_reduction import (archive_read, effective_goods_unchanged, form_url, modification_deadline,
-                                  observe_archive, original_window, reported_quantities, signed_order, unstaged_counts)
+                                  observe_archive, original_window, reported_quantities, signed_order, terminal_label_allowed,
+                                  unstaged_counts, verify_readback_binding)
 from oda_browser import CHECKOUT_URL, ODA_DELIVERY_CHANGE_LABELS, OdaBrowser, _retail_store_url
 from oda_checkout_observation import native_amount_minor
 from retail_mcp import retail_delivery_slot_date
@@ -333,7 +334,16 @@ def observe(record, value, key):
     if discarding:
         extra += ("no_active_draft",)
     ledger, binding, total, tracking = signed_order(value, key, target["order_id"], extra, readback=reading,
-                                                   allow_effective_difference=reading or track_effective)
+                                                   allow_effective_difference=reading or track_effective,
+                                                   terminal_label=terminal_label_allowed(record, value, "move"))
+    if reading:
+        verify_readback_binding(target, binding, value["receipt"]["original_tab_retired"])
+        if ledger is None:
+            target["result"] = {"observed_at": observed.isoformat(), "tracking": tracking, "payment_adjustment": "unknown",
+                                "delivery_change_verified": False, "evidence_scope": "terminal_status_only"}
+            record["status"] = "move_inactive"
+            record.pop("frame")
+            return False
     goods = ledger.goods
     history = ledger.history_digest(ledger.credits)
     if reading:
@@ -420,13 +430,6 @@ def observe(record, value, key):
 def readback(record, receipt, goods, current, total, tracking, observed, *, discarding, quantities_unchanged):
     target = record["move"]
     before = target["binding"]
-    retired = receipt["original_tab_retired"]
-    if (current["browser_id"] != before["browser_id"] or any(current[field] != before[field] for field in ("address", "address_id"))
-            or type(retired) is not bool or retired != (current["tab_id"] != before["tab_id"])
-            or target.get("original_tab_retired") and not retired):
-        raise ValueError("recheck the original Oda address and browser, including any retired original tab")
-    if retired:
-        target["original_tab_retired"] = True
     verified = False
     if tracking in ACTIVE_ORDERS and "dispatch_expires_at" in target:
         review = target["review"]
