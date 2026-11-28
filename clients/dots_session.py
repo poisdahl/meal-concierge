@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl, urlsplit
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from clients import dots, dots_meny_delivery, dots_meny_edit, dots_meny_handoff
+from clients import dots, dots_meny_checkout, dots_meny_delivery, dots_meny_edit, dots_meny_handoff, dots_meny_payment
 from core import HouseholdError, STATE_VERSION, StateStore, _flush_drive_cache, cart_summary
 from menu_planning import digest as planning_digest
 from meny import (MenyCartStoppedError, meny_order_card_status, normalize_cart_snapshot,
@@ -495,6 +495,11 @@ class NativeHost:
         if (dots_meny_edit.active(state)
                 and (self.request.get("operation") != "orders" or operation not in allowed_edit_reads)):
             raise HouseholdError("keep the original MENY edit tab; reconcile the edit before another browser operation")
+        if dots_meny_payment.guard_present(state):
+            allowed = (dots_meny_checkout.READS_BY_ACTION if self.request.get("operation") == "checkout"
+                       else dots_meny_edit.READS_BY_ACTION)
+            if operation not in allowed.get(self.request.get("action"), ()):
+                raise HouseholdError("keep the original MENY payment tab; reconcile before another browser operation")
         return state.get("pending_cart_change")
 
     def verify_original_account(self):
@@ -539,6 +544,45 @@ class NativeHost:
             state[dots_meny_delivery.STATE_KEY] = pending
         return pending
 
+    def dispatch_payment(self, key, record, attempt_id, status, stage, operation, arguments, expires):
+        """Persist each one-time control before any native host emission."""
+        self.pending_binding(operation)
+        binding = self.config["browser_binding"]
+        monotonic_now = time.monotonic()
+        deadline = min(self.deadline, monotonic_now + 45,
+                       monotonic_now + (expires - datetime.now(timezone.utc)).total_seconds())
+        if deadline <= monotonic_now or record["tab"] != binding["tab_id"]:
+            raise HouseholdError("the approved MENY payment browser or deadline changed")
+        frame = native_frame(self.command_id, operation, arguments, binding, deadline)
+        frame.update(effect="vipps_phone_request" if stage == "phone" else "merchant_submission",
+                     stop_before_first_click_result=PRE_CLICK_STOP)
+        evidence = {field: frame[field] for field in ("command_id", "call_id", "emitted_at", "expires_at")}
+        if stage == "phone":
+            evidence.update(location_sha256=arguments["location_sha256"], amount_ore=arguments["amount_ore"])
+        if operation == "submit_meny_checkout":
+            evidence["before_orders"] = arguments["before_orders"]
+        pending = {**record, "status": status, stage: evidence}
+        guard = dots_meny_payment.guard_for(attempt_id)
+        with self.store.locked() as state:
+            occupied = any(state.get(name) for name in dots_meny_delivery.ORDINARY - {"pending_checkout"})
+            delivery_pending = (state.get(dots_meny_delivery.STATE_KEY) or {}).get("status") in dots_meny_delivery.PENDING
+            if (state.get(key) != record or stage in record or occupied or delivery_pending
+                    or state.get("pending_checkout") != (guard if stage == "phone" else None)
+                    or state.get("native_config_sha256") != dots.digest(dots.encoded(self.config))):
+                raise HouseholdError("the original MENY review changed; reconcile without replay")
+            state[key] = pending
+            state["pending_checkout"] = guard
+        result, seen = native_reply(self.reader, frame, deadline)
+        if result == PRE_CLICK_STOP and all(result[name] is flag for name, flag in PRE_CLICK_STOP.items()):
+            ending = "not_dispatched"
+        elif set(result) == {"dispatched"} and result["dispatched"] is True:
+            ending = "dispatched"
+        else:
+            raise HouseholdError("MENY payment dispatch is uncertain; reconcile without replay")
+        updated = {**pending, stage: {**evidence, "ending": ending, "observed_at": seen.isoformat()}}
+        dots_meny_payment.replace(self.store, key, pending, updated)
+        return updated
+
     def exchange(self, operation, arguments, *, deadline=None, write=False, observation_time=False):
         binding = self.config.get("browser_binding")
         if binding is None:
@@ -553,7 +597,7 @@ class NativeHost:
         if deadline <= time.monotonic():
             raise HouseholdError("native host operation deadline reached")
         frame = native_frame(self.command_id, operation, arguments, binding, deadline, write=write)
-        if operation == "review_checkout":
+        if operation in {"review_checkout", "review_meny_checkout"}:
             frame["effect"] = "checkout_review"
         ordinary_write = (write and self.request.get("operation") == "cart"
                           and self.request.get("action") in {"ensure", "clear"})
@@ -1148,7 +1192,7 @@ def current_account_observation(root, value, reader):
 
 def rebind_tab(root, value, reader):
     fields = {"tab_id", "previous_tab_id", "original_tab_retired"}
-    dots.object_fields(value, fields | {"delivery_recovery", "edit_recovery"}, fields)
+    dots.object_fields(value, fields | {"delivery_recovery", "edit_recovery", "checkout_recovery", "original_payment_closed"}, fields)
     tab_id = observation_tab_id(value["tab_id"])
     previous_tab = observation_tab_id(value["previous_tab_id"])
     if value["original_tab_retired"] is not True:
@@ -1177,10 +1221,26 @@ def rebind_tab(root, value, reader):
             retired.add(config["browser_binding"]["tab_id"])
         if binding is None or previous_tab != binding["tab_id"] or tab_id == previous_tab or tab_id in retired:
             raise ValueError("use a new tab in the original MENY cloud browser")
-        if any(saved.get(key) for key in dots_meny_delivery.ORDINARY):
-            raise HouseholdError("resolve the original MENY operation before replacing its browser tab")
         edit = saved.get(dots_meny_edit.STATE_KEY) or {}
+        checkout = saved.get(dots_meny_checkout.STATE_KEY) or {}
         edit_recovery = value.get("edit_recovery")
+        checkout_recovery = value.get("checkout_recovery")
+        native_checkout = saved.get("pending_checkout")
+        if dots_meny_payment.guard_present(saved):
+            purchase = checkout.get("status") == "checkout_pending"
+            pending_record = checkout if purchase else edit
+            attempt = pending_record.get("checkout_id" if purchase else "edit_id")
+            if (not attempt or native_checkout != dots_meny_payment.guard_for(attempt)
+                    or (purchase and (checkout_recovery != attempt or not checkout.get("order_id") or edit_recovery is not None))
+                    or (not purchase and (edit.get("status") != "edit_native_pending" or edit_recovery != attempt
+                                          or checkout_recovery is not None))
+                    or not dots_meny_payment.leases_expired(pending_record)
+                    or value.get("original_payment_closed") is not True):
+                raise HouseholdError("verify the exact original MENY order, retired tab and closed payment for read-only recovery")
+        elif native_checkout or checkout_recovery is not None or "original_payment_closed" in value:
+            raise HouseholdError("resolve the original MENY operation before replacing its browser tab")
+        if any(saved.get(key) for key in dots_meny_delivery.ORDINARY - {"pending_checkout"}):
+            raise HouseholdError("resolve the original MENY operation before replacing its browser tab")
         if dots_meny_edit.active(saved):
             if (edit_recovery != edit["edit_id"] or (edit["status"] == "edit_owner_pending"
                     and datetime.now(timezone.utc) < dots.timestamp(edit["owner_handoff_admit_by"]))):
@@ -1222,7 +1282,8 @@ def rebind_tab(root, value, reader):
         publish_native_record(registry / (tab_target(binding, tab_id) + ".json"), target_owner(root, config))
         with store.locked() as state:
             if (state.get("native_config_sha256") != saved["native_config_sha256"]
-                    or any(state.get(key) for key in dots_meny_delivery.ORDINARY)
+                    or state.get("pending_checkout") != native_checkout
+                    or any(state.get(key) for key in dots_meny_delivery.ORDINARY - {"pending_checkout"})
                     or (state.get(dots_meny_delivery.STATE_KEY) or {}).get("status") in dots_meny_delivery.PENDING):
                 raise HouseholdError("the original MENY browser configuration changed")
             if history:
@@ -1426,10 +1487,13 @@ def command(root, value, reader):
         ("checkout", "prepare"), ("orders", "change_handoff"))
     native_edit = (isinstance(request, dict) and request.get("operation") == "orders"
                    and isinstance(request.get("action"), str) and request["action"] in dots_meny_edit.ACTIONS)
+    native_checkout = (isinstance(request, dict) and request.get("operation") == "checkout"
+                       and isinstance(request.get("action"), str) and request["action"] in dots_meny_checkout.ACTIONS)
     order_read = isinstance(request, dict) and (request.get("operation"), request.get("action")) == ("orders", "get")
     if not isinstance(request, dict) or (request.get("operation") not in CORE_OPERATIONS | {"native_cart_policy"}
             and not handoff
             and not native_edit
+            and not native_checkout
             and not (request.get("operation") == "catalog" and request.get("action") in {"products", "recipes"})
             and not (request.get("operation") == "products" and request.get("action", "prepare") in {"prepare", "get", "apply"})
             and not (request.get("operation") == "delivery" and request.get("action", "list") in {
@@ -1445,6 +1509,8 @@ def command(root, value, reader):
         dots_meny_handoff.validate(request)
     if native_edit:
         dots_meny_edit.validate(request)
+    if native_checkout:
+        dots_meny_checkout.validate(request)
     if native_delivery:
         dots_meny_delivery.validate(request)
     elif request.get("operation") == "delivery":
@@ -1501,11 +1567,11 @@ def command(root, value, reader):
             if not os.path.lexists(target / "result.json"):
                 return {"ok": False, "status": "incomplete", "message": "Original command has no ending; no replay."}
             result = on_demand._json(on_demand._read_file(target / "result.json", on_demand.MAX_MENU))
-            if result["ok"] and (native_delivery or handoff or native_edit):
+            if result["ok"] and (native_delivery or handoff or native_edit or native_checkout):
                 result["result"].update(observation_scope="historical", dispatch=False)
+                result["result"].pop("next_control", None)
                 if result["result"].get("owner_handoff_ready") is True:
                     result["result"].update(owner_handoff_ready=False)
-                    result["result"].pop("next_control", None)
                     result["result"].pop("owner_handoff_admit_by", None)
             if result["ok"] and order_read and result["result"]["order"].get("receipt_layout") == "current":
                 result["result"]["observation_scope"] = "historical"
@@ -1519,7 +1585,10 @@ def command(root, value, reader):
             raise ValueError("prepare and review a new saved product plan after resetting the legacy cart")
         write = apply or (request.get("operation") == "cart" and request.get("action") in {"ensure", "clear"})
         enabling_writes = request.get("operation") == "native_cart_policy" and request.get("enabled") is True
-        if dots_meny_edit.active(saved) and (write or enabling_writes or native_delivery or handoff):
+        if (dots_meny_payment.guard_present(saved) and not (native_checkout or native_edit)
+                and request.get("operation") not in CORE_OPERATIONS):
+            raise ValueError("reconcile the original MENY payment before another store operation")
+        if dots_meny_edit.active(saved) and (write or enabling_writes or native_delivery or handoff or native_checkout):
             raise ValueError("reconcile the original MENY order edit before another write or handoff")
         if (dots_meny_edit.active(saved)
                 and not native_edit and request["operation"] in {"orders", "catalog", "cart", "delivery", "products"}):
@@ -1565,6 +1634,8 @@ def command(root, value, reader):
                     result = dots_meny_handoff.handle(app.provider_client, app.store, request)
                 elif native_edit:
                     result = dots_meny_edit.handle(app.provider_client, app.store, request, command_id)
+                elif native_checkout:
+                    result = dots_meny_checkout.handle(app.provider_client, app.store, request, command_id)
                 else:
                     result = app.handle(request)
                 if write and request["operation"] == "cart" and result.get("status") == "not_dispatched":

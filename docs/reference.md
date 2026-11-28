@@ -77,10 +77,12 @@ reconcile uncertain outcomes before another attempt.
 The table describes the managed store runtimes. The [ChatGPT Dots guide](dots.md#store-availability)
 lists public MENY search, signed-in rendered MENY cart and order reads,
 hosted Oda catalog, cart and order reads, reviewed saved-menu shopping, and
-reviewed delivery selection. It documents guarded saved-card checkout in the
-Oda cloud browser and private handoffs for Oda Vipps and native MENY checkout.
-The owner submits eligible order changes in the signed-in shop. The native
-MENY item-addition workflow checks the revised quote and the original receipt.
+reviewed delivery selection. The Oda cloud browser supports guarded saved-card
+and Vipps checkout and an eligible item addition using Vipps. Native MENY
+checkout and item edits review the exact quote in the signed-in cloud shop.
+The Dot can request Vipps approval after the owner approves that quote. The
+owner completes payment on their phone. Private browser handoff is available
+for supported workflows. The Dot verifies changes on the original receipt.
 
 Oda and Mathem share their retail connection and checkout implementation, with
 separate accounts, currencies and store-specific payment controls. Mathem uses `provider="mathem"`, `https://www.mathem.se/mcp` and the separate

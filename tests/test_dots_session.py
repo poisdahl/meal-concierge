@@ -2275,6 +2275,140 @@ raise SystemExit(client.main())
         self.assertFalse(ready["result"]["dispatch"])
         self.assertEqual(live["writes"], 1)
 
+    def native_payment_reply(self, frame, result):
+        return {"reply_to": frame["call_id"], "browser_binding": self.binding,
+                "observed_at": datetime.now(timezone.utc).isoformat(), "result": result}
+
+    def native_checkout_host(self):
+        self.quantity = 1
+        slot_ref, selected, ordinary = self.protected_delivery_host()
+        selected["selected"] = True
+        live = {"merchant_clicks": 0, "phone_clicks": 0, "lose_merchant": False, "lose_phone": False,
+                "reprice": False, "wrong_gateway": False, "phase": "vipps_form", "order_id": "123457",
+                "history": ["123456"], "receipt_order": None, "form_sha256": "e" * 64}
+
+        def host(frame):
+            op = frame["operation"]
+            if op == "review_meny_checkout":
+                result = ordinary({**frame, "operation": "review_checkout"})["result"]
+                result.update(authenticated=True, account_sha256=self.binding["account_sha256"],
+                              hold_expires_at=(datetime.now(timezone.utc) + timedelta(minutes=4)).isoformat(),
+                              submit_label="Til betaling", item_lines=[{"identity": "Synthetic oats", "product_id": PRODUCT,
+                                                                        "quantity": 1, "unit_price_ore": 2000}])
+                live["display"] = result["payment"]["delivery"]
+                if live["reprice"]:
+                    rows = result["payment"]["price_rows"][1]
+                    rows[1:2] = [["delivery_price", 4000], ["picking_fee", 900]]
+            elif op == "read_meny_checkout_history":
+                result = {"source_origin": "https://meny.no", "source_path": "/trumf-profil/nettbutikk",
+                          "authenticated": True, "account_sha256": self.binding["account_sha256"], "ready": True,
+                          "order_ids": live["history"], "empty_verified": not live["history"]}
+            elif op == "submit_meny_checkout":
+                self.assertEqual(frame["effect"], "merchant_submission")
+                pending = self.state()
+                record = pending["native_meny_checkout"]
+                self.assertEqual(record["merchant"]["call_id"], frame["call_id"])
+                self.assertEqual(pending["pending_checkout"]["native_meny_payment"], record["checkout_id"])
+                self.assertEqual(frame["arguments"]["quote"]["reservation_ore"], 6900)
+                live["merchant_clicks"] += 1
+                if live["lose_merchant"]:
+                    return None
+                result = {"dispatched": True}
+            elif op == "observe_meny_vipps_form":
+                result = {"origin": "https://api.vipps.no",
+                          "path": "/dwo-api-application/v1/deeplink/vippsgateway", "location_sha256": live["form_sha256"],
+                          "merchant_call_id": frame["arguments"]["merchant_call_id"],
+                          "official_url_verified": True, "direct_transition": True, "merchant": "MENY", "currency": "NOK",
+                          "amounts_ore": [4900 if live["wrong_gateway"] else 6900], "recipient_verified": True,
+                          "remember_selected": False, "request_sent": False,
+                          "control": {"label": "Continue to pay with Vipps", "enabled": True, "count": 1}}
+            elif op == "send_meny_vipps_request":
+                self.assertEqual(frame["effect"], "vipps_phone_request")
+                pending = self.state()["native_meny_checkout"]["phone"]
+                self.assertEqual(pending["call_id"], frame["call_id"])
+                self.assertEqual(pending["location_sha256"], frame["arguments"]["location_sha256"])
+                live["phone_clicks"] += 1
+                live["phase"] = "vipps_waiting"
+                if live["lose_phone"]:
+                    return None
+                result = {"dispatched": True}
+            elif op == "observe_meny_payment_outcome":
+                if live["phase"] == "merchant_confirmed":
+                    result = {"status": live["phase"], "origin": "https://meny.no", "path": "/kassen/bekreftelse",
+                              "account_sha256": self.binding["account_sha256"], "authenticated": True,
+                              "order_id": live["order_id"], "confirmation_visible": True, "no_payment_pending": True,
+                              "original_return_observed": True, "merchant_call_id": frame["arguments"]["merchant_call_id"]}
+                else:
+                    result = {"status": live["phase"], "origin": "https://api.vipps.no",
+                              "path": "/dwo-api-application/v1/deeplink/vippsgateway", "location_sha256": "e" * 64,
+                              "amount_ore": 6900, "recipient_verified": True,
+                              "merchant_call_id": frame["arguments"]["merchant_call_id"]}
+            elif op == "read_meny_checkout_receipt":
+                order_id = live["receipt_order"] or live["order_id"]
+                result = {"url": f"https://meny.no/profil/nettbutikk/bestilling/{order_id}", "order_id": order_id,
+                          "authenticated": True, "account_sha256": self.binding["account_sha256"], "status": "editable",
+                          "address_sha256": "c" * 64, "slot_ref": slot_ref, "delivery_display": live["display"],
+                          "reservation_ore": 6900, "items_complete": True, "item_count": 1,
+                          "items": [{"identity": "Synthetic oats", "quantity": 1}]}
+            else:
+                return ordinary(frame)
+            return self.native_payment_reply(frame, result)
+
+        return live, host
+
+    def test_native_meny_checkout_fences_lost_clicks_and_reads_the_exact_original(self):
+        live, host = self.native_checkout_host()
+        code, prepared = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)
+        self.assertEqual(code, 0, prepared)
+        review = prepared["result"]
+        ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
+        submit = {**ref, "action": "submit_native", "review_digest": review["review_digest"],
+                  "approved_reservation_ore": 6900}
+        live["reprice"] = True
+        code, stale = self.call(submit, host=host)
+        self.assertEqual(code, 1, stale)
+        self.assertEqual(live["merchant_clicks"], 0)
+        live.update(reprice=False, lose_merchant=True)
+        dispatch_id = str(uuid.uuid4())
+        code, original = self.call(submit, dispatch_id, host=host)
+        self.assertEqual(code, 1, original)
+        before = len(self.frames)
+        self.assertEqual(self.call(submit, dispatch_id, host=host), (1, original))
+        self.assertEqual(self.call(submit, host=host)[0], 1)
+        self.assertEqual(self.call({"operation": "cart", "action": "get"}, host=host)[0], 1)
+        self.assertEqual(len(self.frames), before)
+        self.assertEqual(live["merchant_clicks"], 1)
+
+        phone = {**ref, "action": "request_vipps"}
+        reconcile = {**ref, "action": "reconcile_native"}
+        self.assertEqual(self.call(reconcile, host=host)[0], 0)
+        live["form_sha256"] = "f" * 64
+        self.assertEqual(self.call(phone, host=host)[0], 1)
+        live["form_sha256"] = "e" * 64
+        live["wrong_gateway"] = True
+        self.assertEqual(self.call(phone, host=host)[0], 1)
+        self.assertEqual(live["phone_clicks"], 0)
+        live.update(wrong_gateway=False, lose_phone=True)
+        self.assertEqual(self.call(phone, host=host)[0], 1)
+        self.assertEqual(self.call(phone, host=host)[0], 1)
+        self.assertEqual(live["phone_clicks"], 1)
+        code, waiting = self.call(reconcile, host=host)
+        self.assertEqual(code, 0, waiting)
+        self.assertTrue(waiting["result"]["vipps_request_observed"])
+        self.assertFalse(waiting["result"]["vipps_click_acknowledged"])
+        live.update(phase="merchant_confirmed", order_id="123456")
+        self.assertEqual(self.call(reconcile, host=host)[0], 1)
+        self.assertNotIn("order_id", self.state()["native_meny_checkout"])
+        live.update(order_id="123457", receipt_order="123458")
+        self.assertEqual(self.call(reconcile, host=host)[0], 1)
+        self.assertEqual(self.state()["native_meny_checkout"]["order_id"], "123457")
+        live["receipt_order"] = None
+        code, confirmed = self.call(reconcile, host=host)
+        self.assertEqual(code, 0, confirmed)
+        self.assertEqual(confirmed["result"]["status"], "checkout_confirmed")
+        self.assertFalse(confirmed["result"]["dispatch"])
+        self.assertIsNone(self.state()["pending_checkout"])
+
     def test_delivery_lost_reply_reconciles_same_selection_after_restart(self):
         reference, live, host = self.protected_delivery_host(lose_reply=True, altered_address=True)
         code, prepared = self.call({"operation": "delivery", "action": "prepare", "slot_ref": reference}, host=host)
@@ -2491,6 +2625,70 @@ raise SystemExit(client.main())
         return self.call({**request, "action": "change_approve", "review_id": review["review_id"],
                           "review_digest": review["review_digest"], "approved_reservation_ore": review["quote"]["reservation_ore"]},
                          command_id=command_id, host=host)
+
+    def test_native_meny_edit_uses_increment_and_preserves_the_original_until_receipt(self):
+        request, review, live, owner_host = self.begin_meny_edit()
+        actions = []
+        phase = "waiting"
+
+        def host(frame):
+            action = frame["operation"]
+            if action == "submit_meny_edit":
+                self.assertEqual(frame["arguments"]["control"], "Send oppdatering")
+                self.assertEqual(self.state()["native_meny_edit"]["merchant"]["call_id"], frame["call_id"])
+                self.assertEqual(self.state()["pending_checkout"]["native_meny_payment"], request["edit_id"])
+                actions.append(action)
+                result = {"dispatched": True}
+            elif action == "observe_meny_vipps_form":
+                result = {"origin": "https://api.vipps.no",
+                          "path": "/dwo-api-application/v1/deeplink/vippsgateway", "location_sha256": "e" * 64,
+                          "official_url_verified": True, "direct_transition": True, "merchant": "MENY", "currency": "NOK",
+                          "merchant_call_id": frame["arguments"]["merchant_call_id"],
+                          "amounts_ore": [1690], "recipient_verified": True, "remember_selected": False,
+                          "request_sent": False, "control": {"label": "Next", "enabled": True, "count": 1}}
+            elif action == "send_meny_vipps_request":
+                self.assertEqual(frame["arguments"]["amount_ore"], 1690)
+                actions.append(action)
+                result = {"dispatched": True}
+            elif action == "observe_meny_payment_outcome":
+                if phase == "waiting":
+                    result = {"status": "vipps_waiting", "origin": "https://api.vipps.no",
+                              "path": "/dwo-api-application/v1/deeplink/vippsgateway", "location_sha256": "e" * 64,
+                              "amount_ore": 1690, "recipient_verified": True,
+                              "merchant_call_id": frame["arguments"]["merchant_call_id"]}
+                else:
+                    result = {"status": "merchant_confirmed", "origin": "https://meny.no", "path": "/kassen/bekreftelse",
+                              "account_sha256": self.binding["account_sha256"], "authenticated": True,
+                              "order_id": live["original"]["order_number"], "confirmation_visible": True,
+                              "no_payment_pending": True, "original_return_observed": True, "visible_update_ack": True,
+                              "merchant_call_id": frame["arguments"]["merchant_call_id"]}
+            else:
+                return owner_host(frame)
+            return self.native_payment_reply(frame, result)
+
+        submit = {**request, "action": "change_submit", "review_id": review["review_id"], "review_digest": review["review_digest"],
+                  "approved_reservation_ore": review["quote"]["reservation_ore"]}
+        code, pending = self.call(submit, host=host)
+        self.assertEqual(code, 0, pending)
+        self.assertEqual(pending["result"]["status"], "edit_native_pending")
+        self.assertEqual(self.call(submit, host=host)[0], 1)
+        self.assertEqual(self.call({**request, "action": "change_discard", "owner_confirmed_no_submit": True}, host=host)[0], 1)
+        phone = {**request, "action": "change_request_vipps", "approved_phone_amount_ore": 1690, "amount_scope": "increase"}
+        self.assertEqual(self.call(phone, host=host)[0], 0)
+        self.assertEqual(self.call(phone, host=host)[0], 1)
+        read = {**request, "action": "change_reconcile"}
+        code, waiting = self.call(read, host=host)
+        self.assertEqual(code, 0, waiting)
+        self.assertTrue(waiting["result"]["vipps_request_observed"])
+        phase = "confirmed"
+        live["original"].update(items=[{key: line[key] for key in ("identity", "quantity")} for line in live["draft"]["items"]],
+                                item_count=2, reservation_ore=14490, product_subtotal_ore=3690)
+        code, confirmed = self.call(read, host=host)
+        self.assertEqual(code, 0, confirmed)
+        self.assertEqual(confirmed["result"]["status"], "edit_observed")
+        self.assertTrue(confirmed["result"]["original_confirmation_seen"])
+        self.assertIsNone(self.state()["pending_checkout"])
+        self.assertEqual(actions, ["submit_meny_edit", "send_meny_vipps_request"])
 
     def test_meny_edit_fee_drift_requires_new_approval_and_handoff_is_never_replayed(self):
         request, review, live, host = self.begin_meny_edit()

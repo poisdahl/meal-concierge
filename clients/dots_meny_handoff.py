@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import re
 
-from clients import dots, dots_meny_delivery as delivery
+from clients import dots, dots_meny_delivery as delivery, dots_meny_edit as edit, dots_meny_payment as native_payment
 from core import HouseholdError, money_cents
 from meny import (CHECKOUT_URL, meny_delivery_window_identity, meny_selected_delivery,
                   normalize_checkout_payment_snapshot, normalize_product_ref)
@@ -18,7 +18,7 @@ def validate(request):
         dots.object_fields(request, fields, fields)
 
 
-def checkout(host):
+def checkout(host, *, native=False):
     cart = host.call("get_cart", {})
     if not cart["items"]:
         return {"status": "checkout_cart_empty", "dispatch": False}
@@ -36,10 +36,12 @@ def checkout(host):
     quantities = {item["product_id"]: item["quantity"] for item in cart["items"]}
     if len(quantities) != len(cart["items"]):
         raise HouseholdError("the MENY cart contains ambiguous product quantities")
-    result = host.exchange("review_checkout", {"url": CHECKOUT_URL, "payment_method": "vipps",
-                           "window": selected, "address_sha256": context["address_sha256"],
-                           "quantities": quantities})
+    arguments = {"url": CHECKOUT_URL, "payment_method": "vipps", "window": selected,
+                 "address_sha256": context["address_sha256"], "quantities": quantities}
+    result = host.exchange("review_meny_checkout" if native else "review_checkout", arguments)
     fields = {"url", "ordinary_cart", "address_sha256", "items", "payment"}
+    if native:
+        fields |= {"authenticated", "account_sha256", "hold_expires_at", "submit_label", "item_lines"}
     dots.object_fields(result, fields, fields)
     if (result["url"] != CHECKOUT_URL or result["ordinary_cart"] is not True
             or result["address_sha256"] != context["address_sha256"]):
@@ -54,6 +56,23 @@ def checkout(host):
     total = money_cents(payment["total"])
     cart_total = money_cents(cart["total"])
     breakdown = payment.get("price_breakdown")
+    if native:
+        hold_expires = dots.timestamp(result["hold_expires_at"])
+        if (result["authenticated"] is not True
+                or result["account_sha256"] != host.config["browser_binding"]["account_sha256"]
+                or result["submit_label"] != "Til betaling"
+                or not datetime.now(timezone.utc) < hold_expires <= dots.timestamp(selected["start_at"])
+                or any(line["price"] is None for line in cart["items"])):
+            raise HouseholdError("verify the original MENY account, active delivery hold and complete payable review")
+        lines = edit.items_view(result["item_lines"], cart["count"], quote=True)
+        if {line["product_id"]: line["quantity"] for line in lines.values()} != quantities:
+            raise HouseholdError("the reviewed MENY package lines do not match the original cart")
+        native_payment.verify_subtotal(lines, breakdown)
+        return {"quote": {"reservation_ore": total, "price_breakdown": breakdown,
+                          "price_rows": sorted(payment["price_rows"][1]),
+                          "items": lines, "cart_items": sorted(cart["items"], key=lambda item: item["product_id"]),
+                          "address_sha256": context["address_sha256"], "delivery": selected},
+                "hold_expires_at": hold_expires.isoformat()}
     return {"status": "owner_checkout_ready", "dispatch": False, "payment_status": "unverified",
             "currency": "NOK", "cart_total_ore": cart_total, "checkout_total_ore": total,
             "cart_to_checkout_difference_ore": total - cart_total, "reviewed_quantities": quantities,

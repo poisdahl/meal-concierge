@@ -4,21 +4,25 @@ import re
 import uuid
 from zoneinfo import ZoneInfo
 
-from clients import dots, dots_meny_delivery as delivery
+from clients import dots, dots_meny_delivery as delivery, dots_meny_payment as payment
 from core import HouseholdError, money_cents
 from meny import (CHECKOUT_URL, MENY_MONTH_NAMES, MENY_WEEKDAY_NAMES, meny_delivery_window_identity,
                   normalize_checkout_payment_snapshot, normalize_delivery_slot_ref, normalize_product_ref)
 
 
 STATE_KEY = "native_meny_edit"
-ACTIONS = {"change_begin", "change_review", "change_approve", "change_reconcile", "change_discard"}
-ACTIVE = {"edit_draft", "edit_review", "edit_owner_pending"}
+ACTIONS = {"change_begin", "change_review", "change_approve", "change_submit", "change_request_vipps",
+           "change_reconcile", "change_discard"}
+ACTIVE = {"edit_draft", "edit_review", "edit_owner_pending", "edit_native_pending"}
 UPDATE_CONTROL = "Send oppdatering"
 READS_BY_ACTION = {
     "change_review": {"review_edit_checkout"},
     "change_approve": {"read_edit_receipt", "review_edit_checkout"},
-    "change_reconcile": {"observe_edit_handoff", "read_edit_receipt"},
-    "change_discard": {"observe_edit_handoff", "read_edit_receipt", "verify_observation_context", "get_cart"},
+    "change_submit": {"read_edit_receipt", "review_edit_checkout", "submit_meny_edit"},
+    "change_request_vipps": {"observe_meny_vipps_form", "send_meny_vipps_request", "observe_meny_payment_outcome"},
+    "change_reconcile": {"observe_edit_handoff", "observe_meny_payment_outcome", "read_edit_receipt"},
+    "change_discard": {"observe_edit_handoff", "observe_meny_payment_outcome", "read_edit_receipt",
+                       "verify_observation_context", "get_cart"},
 }
 
 
@@ -79,25 +83,34 @@ def validate(request):
             raise ValueError("the MENY addition needs an exact positive package quantity")
         return
     fields |= {"edit_id"}
-    if action == "change_approve":
+    approval = action in {"change_approve", "change_submit"}
+    if approval:
         fields |= {"review_id", "review_digest", "approved_reservation_ore"}
     if action == "change_discard":
         fields |= {"owner_confirmed_no_submit"}
+    if action == "change_request_vipps":
+        fields |= {"approved_phone_amount_ore", "amount_scope"}
     optional = {"accept_observed_digest"} if action == "change_reconcile" else set()
     dots.object_fields(request, fields | optional, fields)
     if not canonical_uuid(request["edit_id"]):
         raise ValueError("use the original MENY edit reference")
-    if action == "change_approve" and (not canonical_uuid(request["review_id"])
+    if approval and (not canonical_uuid(request["review_id"])
             or not fingerprint(request["review_digest"]) or not amount(request["approved_reservation_ore"])):
         raise ValueError("use the exact owner-approved MENY edit review and reservation")
     if action == "change_discard" and request["owner_confirmed_no_submit"] is not True:
         raise ValueError("the owner must confirm no original edit submission or payment")
+    if action == "change_request_vipps" and (not amount(request["approved_phone_amount_ore"])
+            or request["amount_scope"] not in ("increase", "revised_reservation")):
+        raise ValueError("approve the exact MENY Vipps amount and whether it is a reservation update or an increase")
     if "accept_observed_digest" in request and not fingerprint(request["accept_observed_digest"]):
         raise ValueError("use the exact owner-accepted MENY receipt discrepancy")
 
 
 def account_binding(host):
-    return {key: value for key, value in host.config["browser_binding"].items() if key != "tab_id"}
+    binding = host.config.get("browser_binding")
+    if not binding:
+        raise HouseholdError("the native MENY cloud browser and account binding are required")
+    return {key: value for key, value in binding.items() if key != "tab_id"}
 
 
 def check_account(host, result):
@@ -243,19 +256,12 @@ def quote(host, record):
     if ({key: line["quantity"] for key, line in items.items()} != expected
             or items[added]["product_id"] != addition["product_id"]):
         raise HouseholdError("the staged MENY basket does not match the original order and exact addition")
-    payment = normalize_checkout_payment_snapshot(value["payment"])
-    window(original["slot_ref"], payment["delivery"])
-    breakdown = payment.get("price_breakdown") or {}
-    if breakdown.get("status") != "itemized":
-        raise HouseholdError("the complete itemized MENY edit reservation is required")
-    package_total = sum(line["quantity"] * line["unit_price_ore"] for line in items.values())
-    subtotal = breakdown["product_subtotal_ore"]
-    if (package_total != subtotal
-            and not (breakdown["discounts_already_in_subtotal"] is True
-                     and package_total + breakdown["discounts_ore"] == subtotal)):
-        raise HouseholdError("the MENY package prices do not match the reviewed goods subtotal")
+    snapshot = normalize_checkout_payment_snapshot(value["payment"])
+    window(original["slot_ref"], snapshot["delivery"])
+    breakdown = snapshot.get("price_breakdown")
+    payment.verify_subtotal(items, breakdown)
     return {"items": [items[key] for key in sorted(items)], "price_breakdown": breakdown,
-            "price_rows": sorted(payment["price_rows"][1]), "reservation_ore": money_cents(payment["total"])}, observed
+            "price_rows": sorted(snapshot["price_rows"][1]), "reservation_ore": money_cents(snapshot["total"])}, observed
 
 
 def output(record, **extra):
@@ -264,16 +270,20 @@ def output(record, **extra):
             "slot_ref": original["slot_ref"], "cutoff_at": original["cutoff_at"],
             "original_reservation_ore": original["reservation_ore"],
             "original_product_subtotal_ore": original["product_subtotal_ore"], "dispatch": False,
-            **delivery.EVIDENCE, **{key: record[key] for key in ("quote", "review_id", "review_digest", "expires_at",
+            **payment.view(record), **{key: record[key] for key in ("quote", "review_id", "review_digest", "expires_at",
                                                                 "receipt_product_subtotal_ore", "discrepancy")
                                     if key in record}, **extra}
 
 
+def payment_amounts(record):
+    revised = record["quote"]["reservation_ore"]
+    return {"increase": revised - record["original"]["reservation_ore"], "revised_reservation": revised}
+
+
 def replace(store, original, update):
-    with store.locked() as state:
-        if state.get(STATE_KEY) != original:
-            raise HouseholdError("the original MENY edit record changed")
-        state[STATE_KEY] = update
+    release = original["edit_id"] if (original and original["status"] == "edit_native_pending"
+                                      and update["status"] not in ACTIVE) else None
+    payment.replace(store, STATE_KEY, original, update, release=release)
 
 
 def save_quote(store, record, reviewed, command_id):
@@ -290,7 +300,10 @@ def handle(host, store, request, command_id):
     action = request["action"]
     state = store.read()
     record = state.get(STATE_KEY)
-    if (any(state.get(key) for key in delivery.ORDINARY)
+    native_pending = record and record["status"] == "edit_native_pending"
+    checkout_guard = payment.guard_for(record["edit_id"]) if native_pending else None
+    if (state.get("pending_checkout") != checkout_guard
+            or any(state.get(key) for key in delivery.ORDINARY - {"pending_checkout"})
             or (state.get(delivery.STATE_KEY) or {}).get("status") in delivery.PENDING):
         raise HouseholdError("reconcile the original MENY operation before working on an order edit")
     if action == "change_begin":
@@ -309,17 +322,27 @@ def handle(host, store, request, command_id):
         raise HouseholdError("use the exact original MENY edit and account")
     if action in {"change_reconcile", "change_discard"}:
         return reconcile(host, store, record, action, request.get("accept_observed_digest"))
+    if action == "change_request_vipps":
+        if not native_pending:
+            raise HouseholdError("the original MENY edit has no Dot-operated payment pending")
+        approved = request["approved_phone_amount_ore"]
+        if approved != payment_amounts(record)[request["amount_scope"]]:
+            raise HouseholdError("the MENY Vipps amount differs from the approved edit amount")
+        updated = payment.phone(host, STATE_KEY, record, record["edit_id"], approved,
+                                dots.timestamp(record["expires_at"]))
+        return output(updated)
     if record["status"] not in {"edit_draft", "edit_review"}:
         raise HouseholdError("reconcile the original MENY owner handoff without submitting again")
     if (host.config["browser_binding"]["tab_id"] != record["tab"]
             or datetime.now(timezone.utc) >= dots.timestamp(record["original"]["cutoff_at"])):
         raise HouseholdError("the original MENY edit tab or cutoff changed")
-    if action == "change_approve" and (record["status"] != "edit_review"
+    approval = action in {"change_approve", "change_submit"}
+    if approval and (record["status"] != "edit_review"
             or any(request[key] != record[key] for key in ("review_id", "review_digest"))
             or request["approved_reservation_ore"] != record["quote"]["reservation_ore"]
             or datetime.now(timezone.utc) >= dots.timestamp(record["expires_at"])):
         raise HouseholdError("the exact MENY quote approval expired or changed")
-    if action == "change_approve":
+    if approval:
         original = record["original"]
         observed = receipt(host, original["order_id"], phase="approval")
         if not same_original_receipt(original, observed, check_cutoff=True):
@@ -329,7 +352,7 @@ def handle(host, store, request, command_id):
         raise HouseholdError("the original MENY edit cutoff passed during review")
     if action == "change_review" or reviewed != record["quote"]:
         updated = save_quote(store, record, reviewed, command_id)
-        return output(updated, approval_required=True, quote_changed=action == "change_approve")
+        return output(updated, approval_required=True, quote_changed=approval)
     now = datetime.now(timezone.utc)
     expires = dots.timestamp(record["expires_at"])
     if now >= expires:
@@ -337,6 +360,12 @@ def handle(host, store, request, command_id):
     admit_by = min(observed + timedelta(minutes=1), expires)
     if now >= admit_by:
         raise HouseholdError("the fresh MENY checkout observation expired before handoff")
+    if action == "change_submit":
+        pending = host.dispatch_payment(STATE_KEY, record, record["edit_id"], "edit_native_pending", "merchant",
+                                        "submit_meny_edit", {"url": CHECKOUT_URL, "control": UPDATE_CONTROL,
+                                        "edit_id": record["edit_id"], "review_digest": record["review_digest"],
+                                        "original": record["original"], "quote": reviewed}, admit_by)
+        return output(pending)
     pending = {**record, "status": "edit_owner_pending", "owner_handoff_admit_by": admit_by.isoformat()}
     replace(store, record, pending)
     return output(pending, owner_handoff_ready=True, next_control=UPDATE_CONTROL,
@@ -411,10 +440,30 @@ def reconcile(host, store, record, action, accepted):
     if record["status"] not in ACTIVE:
         return output(record, observation_scope="historical")
     original = record["original"]
+    native = record["status"] == "edit_native_pending"
     if (action == "change_discard" and record["status"] == "edit_owner_pending"
             and datetime.now(timezone.utc) < dots.timestamp(record["owner_handoff_admit_by"])):
         raise HouseholdError("wait for the original MENY handoff admission to expire before discard")
-    handoff, observed_at = observe_handoff(host, record)
+    if native and action == "change_discard":
+        merchant = record["merchant"]
+        if (merchant.get("ending") != "not_dispatched" or "phone" in record
+                or datetime.now(timezone.utc) < dots.timestamp(merchant["expires_at"])):
+            raise HouseholdError("reconcile the original MENY submission rather than discarding it")
+    if native and action == "change_reconcile":
+        if record["merchant"].get("ending") == "not_dispatched":
+            raise HouseholdError("the native edit stopped before submission; restore and discard its draft")
+        if has_update_ack(record):
+            handoff, observed_at = "ready_for_readback", None
+        else:
+            amounts = tuple(amount for amount in payment_amounts(record).values() if amount > 0)
+            value, record, observed_at = payment.observe(host, STATE_KEY, record, record["edit_id"], amounts,
+                                                          existing_order=original["order_id"])
+            if value["status"] in {"vipps_form", "vipps_waiting"}:
+                return output(record, observed=False, owner_payment_pending=True,
+                              gateway_amount_ore=value["amount_ore"], payment_state=value["status"])
+            handoff = "edit_confirmed" if value["status"] == "merchant_confirmed" else "ready_for_readback"
+    else:
+        handoff, observed_at = observe_handoff(host, record)
     if handoff == "payment_pending":
         return output(record, observed=False, owner_payment_pending=True)
     if action == "change_discard":
@@ -433,7 +482,7 @@ def reconcile(host, store, record, action, accepted):
                          "confirmation_visible_update": True}
             replace(store, record, confirmed)
             record = confirmed
-        replacement_after_handoff = (record["status"] == "edit_owner_pending"
+        replacement_after_handoff = (record["status"] in {"edit_owner_pending", "edit_native_pending"}
                                      and host.config["browser_binding"]["tab_id"] != record["tab"])
         phase = "closed_outcome" if accepted is not None or replacement_after_handoff else "outcome"
         observed = receipt(host, original["order_id"], phase=phase)
@@ -450,7 +499,7 @@ def reconcile(host, store, record, action, accepted):
                 raise HouseholdError("the exact original MENY order, address or window changed during readback")
             if delivered and (not has_ack or date_only):
                 return reconcile_discrepancy(store, record, observed, accepted, items_match=None, amounts_match=None)
-            if record["status"] != "edit_owner_pending":
+            if record["status"] not in {"edit_owner_pending", "edit_native_pending"}:
                 raise HouseholdError("no original MENY owner handoff to reconcile")
             reviewed = record["quote"]
             items_match = ({key: line["quantity"] for key, line in observed["items"].items()}

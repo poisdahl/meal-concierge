@@ -1333,6 +1333,89 @@ total and reports incomplete itemization. The owner reviews the actual
 merchant page and completes payment through private browser handoff and Vipps.
 The handoff does not establish payment or order completion.
 
+#### Dot-operated MENY Vipps checkout and order updates
+
+Use the original native MENY household and its bound signed-in cloud browser.
+The owner approves the exact vendor quote. They complete bank approval in
+Vipps on their phone. Existing owner handoff actions are also available.
+
+1. Call `checkout.prepare_native`. Answer `review_meny_checkout` with the
+   same visible fields as `review_checkout`, plus `authenticated`,
+   `account_sha256`, `hold_expires_at`, `submit_label`, and `item_lines`.
+   Verify an active hold from the merchant's real countdown. The single
+   enabled control is **Til betaling**. Each line gives the checkout's
+   visible full package `identity`, exact `product_id`, `quantity`, and
+   `unit_price_ore`. Supply every price row from the page and the full reserve.
+2. Show the owner the exact goods, delivery window, fees and reserve. On
+   approval, call `checkout.submit_native` with the `checkout_id`,
+   `review_digest`, and exact `approved_reservation_ore`. The history
+   frame `read_meny_checkout_history` asks for up to five current order
+   references before the click. Return observed `source_origin`,
+   `source_path`, `authenticated`, `account_sha256`, `ready`, `order_ids`,
+   and `empty_verified` from the signed-in order history. Use an empty
+   list only with affirmative empty-history evidence.
+3. The fresh `submit_meny_checkout` frame authorizes one native click before
+   `expires_at`. Recheck the original account, tab, active hold, complete quote,
+   and unique control on the reviewed shop page immediately before clicking.
+   Start a native checkout report when supported. Return `{"dispatched":true}`
+   only after the click, or the frame's exact stop-before-click result with
+   affirmative evidence no delayed click can still happen.
+4. Use `checkout.request_vipps` with the original `checkout_id` when the
+   merchant directly opened the official MENY Vipps form in the same tab.
+   For `observe_meny_vipps_form`, supply the observed official `origin` and
+   `path`, a local `location_sha256` of the current gateway URL, the exact
+   original `merchant_call_id`, `official_url_verified`, `direct_transition`,
+   `merchant`, `currency`, and the visible `amounts_ore`. The user may
+   enter their number privately or expressly approve entering their number
+   into this exact official form. Verify the actual recipient, leave
+   Remember unselected, and return `recipient_verified`, `remember_selected`,
+   `request_sent` and the observed `control` with `label`, `enabled` and
+   `count` (use `null` if already sent). Keep the number and token out of
+   prompts, receipts and logs. With a fresh `send_meny_vipps_request` frame,
+   recheck that same form and press the approved control once.
+5. Use `checkout.reconcile_native` with the original ID. The
+   `observe_meny_payment_outcome` frame reads the original tab before any
+   further navigation. For `vipps_form` or `vipps_waiting`, report
+   `status`, `origin`, `path`, `merchant_call_id`, `location_sha256`,
+   `amount_ore`, and `recipient_verified`. Use `vipps_waiting` only when
+   the original gateway shows an affirmative sent/request-pending indicator.
+   Ask the owner to approve only that matching request in Vipps.
+6. On an actual merchant return, report `status`, `origin`, `path`,
+   `account_sha256`, `authenticated`, `order_id`, `confirmation_visible`
+   and `no_payment_pending`. Use `merchant_confirmed` only with the actual
+   order reference directly returned by this original merchant click.
+   Include `original_return_observed: true` and its `merchant_call_id`.
+   For `shop_readback` use `order_id: null` and `confirmation_visible: false`.
+   The linked `read_meny_checkout_receipt` frame checks the exact original
+   signed-in order. Return `url`, `order_id`, `authenticated`,
+   `account_sha256`, and affirmative `status`. For an active receipt include
+   `address_sha256`, `slot_ref`, `delivery_display`, `reservation_ore`,
+   `items_complete`, `item_count`, and all visible packages with
+   `identity` and `quantity`.
+
+For an existing item update, follow the item edit review below. Use
+`orders.change_submit` with the same approval fields as
+`orders.change_approve` to choose the Dot-operated route. The fresh
+`submit_meny_edit` frame grants one **Send oppdatering** click after the
+original receipt, draft, revised quote, tab and cutoff all match. If Vipps
+opens, use `orders.change_reconcile` to read its amount. The owner approves the
+exact displayed phone amount and whether it updates the full reservation or
+authorizes just the increase. Pass `edit_id`, `approved_phone_amount_ore` and
+`amount_scope` of `revised_reservation` or `increase` to
+`orders.change_request_vipps`. Use the same gateway evidence and one-time
+control. Reconcile the exact existing order afterward. For a merchant update
+confirmation also require `visible_update_ack: true` on the original
+confirmation or receipt page.
+
+Keep the active order journal after a lost result or unfamiliar payment page.
+Replayed commands return historical observations. A matching receipt on the
+replacement tab is usable for a new purchase only after the original tab
+already captured the exact merchant order reference. For a closed payment use
+`rebind-tab` with the original `checkout_recovery` or `edit_recovery` ID,
+`original_payment_closed: true`, the original retired tab, and a freshly
+verified replacement on the same account. The one-time frames must be expired.
+Reconcile the same operation without issuing another click.
+
 For orders, `orders.change_handoff` takes the exact `order_id` and issues
 `review_order_change` on the signed-in tab. Open the original receipt from the
 rendered order list. Supply only `source_origin`, `source_path`,
