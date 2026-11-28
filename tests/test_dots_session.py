@@ -2639,7 +2639,7 @@ raise SystemExit(client.main())
 
         observation_tab = "synthetic-expiry-observation"
         account = {key: self.binding[key] for key in ("account_sha256", "cart_context_sha256")}
-        freshness = {"correct_gateway": False}
+        freshness = {"correct_gateway": False, "timeout_message": "Oh no, your payment timed out"}
 
         def recovery(frame):
             operation = frame["operation"]
@@ -2650,7 +2650,7 @@ raise SystemExit(client.main())
                     identity["location_sha256"] = "f" * 64
                 return self.native_payment_reply(frame, {**identity, "origin": "https://api.vipps.no",
                     "path": "/dwo-api-application/v1/deeplink/vippsgateway", "request_pending": False,
-                    "message": "Oh no, your payment timed out."})
+                    "message": freshness["timeout_message"]})
             self.assertEqual(frame["scope"], "current_account_observation")
             self.assertEqual(frame["browser_binding"]["tab_id"], observation_tab)
             if operation == "verify_observation_context":
@@ -2671,6 +2671,9 @@ raise SystemExit(client.main())
         self.assertEqual(recover({"operation": "checkout", "action": "prepare_native"})[0], 1)
         self.assertEqual(recover(check)[0], 1)
         freshness["correct_gateway"] = True
+        freshness["timeout_message"] = "Oh no, your payment timed out. Your payment may have been collected."
+        self.assertEqual(recover(check)[0], 1)
+        freshness["timeout_message"] = "Oh no, your payment timed out"
         live["history"].insert(0, "123459")
         self.assertEqual(recover(check)[0], 1)
         live["history"].pop(0)
@@ -2687,6 +2690,7 @@ raise SystemExit(client.main())
         self.quantity = 2
         self.assertEqual(recover(accept)[0], 1)
         self.quantity = 1
+        freshness["timeout_message"] = "Oh no, your payment timed out."
         code, accepted = recover(accept)
         self.assertEqual(code, 0, accepted)
         self.assertEqual(accepted["result"]["status"], "checkout_archived_unknown")

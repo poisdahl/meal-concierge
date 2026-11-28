@@ -80,11 +80,12 @@ windows and orders when the official Oda plugin is callable in the Dot.
 It can also [shop a saved planning menu](#oda-saved-menu-shopping) into an
 owner-designated cart, preserve existing items and reserve a reviewed delivery
 window in a new cart. A test Dot completed saved-card checkout, Dot-initiated
-Vipps checkout and an eligible item addition with phone approval. Follow the
+Vipps checkout, an eligible item addition with phone approval and a quantity
+reduction verified on the original order. Follow the
 [hosted Oda setup](#oda-cart-reads) and [Vipps workflow](#dot-initiated-vipps).
-[Existing-order reduction and delivery moves](#oda-reductions-and-delivery-moves)
-have fixture coverage and require the signed-in Oda browser to expose the
-exact order controls and receipt fields. The planning installation can also
+[Existing-order delivery moves](#oda-reductions-and-delivery-moves) have
+fixture coverage. Both operations require the signed-in Oda browser to expose
+the exact order controls and receipt fields. The planning installation can also
 search the [public MENY catalog](#public-meny-catalog).
 
 The separate [MENY native-browser interface](#native-browser-requests-over-stdinstdout)
@@ -1643,7 +1644,8 @@ installed recovery command keeps the original program pin and accepts only
 `checkout.review_unknown` and `checkout.accept_unknown`.
 
 On `observe_expired_meny_vipps`, verify the visible **Oh no, your payment timed
-out.** message in the exact original gateway tab. Return the observed `origin`,
+out** message in the exact original gateway tab. A final period is optional.
+Return the observed `origin`,
 `path`, `location_sha256`, `tab_id`, `merchant_call_id`, `phone_call_id`,
 `message` and `request_pending:false`. Verify the locally hashed URL matches
 the original request. The separate observation tab supplies a fresh original

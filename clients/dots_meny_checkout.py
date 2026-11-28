@@ -257,9 +257,10 @@ def expired_gateway(host, record):
                 "location_sha256": phone["location_sha256"], "tab_id": record["tab"]}
     facts, observed = host.exchange("observe_expired_meny_vipps", {"checkout_id": record["checkout_id"], **identity},
                                    observation_time=True)
-    expected = {**identity, "origin": payment.ORIGIN, "path": payment.PATH,
-                "message": "Oh no, your payment timed out.", "request_pending": False}
-    if facts != expected or facts["request_pending"] is not False:
+    message = facts.get("message")
+    expected = {**identity, "origin": payment.ORIGIN, "path": payment.PATH, "message": message, "request_pending": False}
+    if (message not in ("Oh no, your payment timed out", "Oh no, your payment timed out.")
+            or facts != expected or facts["request_pending"] is not False):
         raise HouseholdError("verify the explicit timeout on the original MENY Vipps gateway")
     return observed
 
