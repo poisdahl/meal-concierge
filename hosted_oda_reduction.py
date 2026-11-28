@@ -340,7 +340,7 @@ def archive_read(record, value, kind, make_frame):
     return False
 
 
-def observe_archive(record, value, kind, phase, goods, binding, tracking, total, first, observed):
+def observe_archive(record, value, kind, phase, goods, binding, tracking, total, first, observed, *, move_effective_verified=None):
     from hosted_oda_cart import now, require_fields
 
     target = record[kind]
@@ -355,7 +355,11 @@ def observe_archive(record, value, kind, phase, goods, binding, tracking, total,
             or hosted_oda.arguments_digest(goods) != baseline["goods_sha256"]
             or [instant.isoformat() for instant in original_window(binding, observed, require_future=False)] != expected_window):
         raise ValueError("the original Oda order, goods, total and delivery must all match the archive review")
-    if not effective_goods_unchanged(target["order_id"], value, binding, goods, first, observed, require_positive=True):
+    if kind == "move" and "effective_quantities" in baseline:
+        quantities_verified = move_effective_verified is True
+    else:
+        quantities_verified = effective_goods_unchanged(target["order_id"], value, binding, goods, first, observed, require_positive=True)
+    if not quantities_verified:
         raise ValueError("the original Oda effective quantity of every product must be directly verified")
     evidence = value.get("merchant_status")
     require_fields(evidence, ("url", "browser_id", "tab_id", "order_number", "observed_at", *ARCHIVE_STATES))

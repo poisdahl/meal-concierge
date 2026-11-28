@@ -10,6 +10,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hosted_oda_cart as cart
 import hosted_oda_move as move
+import hosted_oda_reduction as reduction
 from hosted_oda_reduction import form_url
 
 
@@ -44,7 +45,7 @@ class HostedOdaMoveTests(unittest.TestCase):
                     "order": {"orderNumber": order_id, "deliveryDate": current_day, "deliveryAddressId": 7,
                               "deliverySlotDisplay": "10:00–12:00", "currency": "NOK", "grossAmount": 34.0,
                               "products": [{"product": {"id": row["product_id"], "name": row["name"]},
-                                            "quantity": row["quantity"], "totalGrossAmount": price}
+                                            "quantity": row["quantity"], "uncreditedQuantity": row["quantity"], "totalGrossAmount": price}
                                            for row, price in zip(rows, ["21.00", "13.00"])]}, "receipt": receipt}
         if kind in {"readback", "discard"}:
             receipt["original_tab_retired"] = False
@@ -73,8 +74,6 @@ class HostedOdaMoveTests(unittest.TestCase):
                                    "cutoffTime": "2030-04-08T19:00:00+02:00", "isSelected": False,
                                    "isFull": False, "isUnavailable": False}]})
         if kind == "checkout":
-            for line in response["order"]["products"]:
-                line["uncreditedQuantity"] = line["quantity"]
             response["checkout"] = {"url": move.addition_url(order_id), "browser_id": "fixture-browser", "tab_id": "fixture-tab", "observed_at": stamp,
                                     "address_label": "Synthetic address", "delivery_date": "2030-04-09", "delivery_display": "10–12",
                                     "only_delivery": True, "added_lines": 0, "removed_lines": 0, "blocking_prompt": False,
@@ -86,6 +85,149 @@ class HostedOdaMoveTests(unittest.TestCase):
 
     def step(self, value):
         return move.advance(self.record, value, self.key)
+
+    def credited_observation(self, kind="offer", *, changed=False):
+        value = self.observation(kind, changed=changed)
+        receipt, order = value["receipt"], value["order"]
+        receipt["total_ore"], order["grossAmount"] = 3090, 30.90
+        # The paid receipt keeps the original two packages and original line
+        # amounts. Only the order total and effective quantities reflect the credit.
+        order["products"][0].update(uncreditedQuantity=1, totalGrossAmount="35.80")
+        value["effective_form"] = {"url": form_url(self.intent["order_id"]), "browser_id": receipt["browser_id"],
+                                   "tab_id": receipt["tab_id"], "observed_at": value["observed_at"],
+                                   "unstaged": True, "credit_ore": 0,
+                                   "rows": [{"name": row["name"], "quantity": 1} for row in receipt["rows"]]}
+        if kind == "checkout":
+            value["checkout"]["amounts"].update(original_minor=3090, original_count=2, combined_minor=3090, combined_count=2)
+        return value
+
+    def dispatch_credited_move(self):
+        self.assertFalse(self.step(self.credited_observation()))
+        target = self.record["move"]
+        self.assertEqual(target["baseline"]["effective_quantities"], {"101": 1, "102": 1})
+        self.step({"action": "approve_order_move_slot", "offer_digest": target["offer_digest"], "approved_calendar_fee_ore": 0})
+        no_form = self.credited_observation()
+        del no_form["effective_form"]
+        with self.assertRaisesRegex(ValueError, "effective quantity"):
+            self.step(no_form)
+        self.assertTrue(self.step(self.credited_observation()))
+        self.tick()
+        self.step({"action": "recheck_order_move"})
+        raw = self.credited_observation("checkout")
+        raw["checkout"]["amounts"].update(original_count=3, combined_count=3)
+        with self.assertRaisesRegex(ValueError, "changed goods"):
+            self.step(raw)
+        self.step(self.credited_observation("checkout"))
+        self.step({"action": "approve_order_move", "review_digest": target["review_digest"],
+                   "approved_payable_ore": 0, "approved_total_ore": 3090})
+        conflicting = self.credited_observation("checkout")
+        conflicting["order"]["products"][0]["uncreditedQuantity"] = 2
+        with self.assertRaisesRegex(ValueError, "effective quantity"):
+            self.step(conflicting)
+        final = self.credited_observation("checkout")
+        del final["order"]["products"][0]["uncreditedQuantity"]
+        self.assertTrue(self.step(final))
+        self.assertEqual(self.record["frame"]["native_browser"]["tab_id"], "fixture-tab")
+
+    def test_verified_reduction_then_move_keeps_immutable_receipt_and_active_counts(self):
+        intent = {"action": reduction.START, "order_id": self.intent["order_id"], "authorized_addresses": self.addresses,
+                  "product_id": 101, "remaining_quantity": 1}
+        record = {**reduction.begin(intent, self.account), "plugin_id": "fixture", "operation_id": str(uuid.uuid4())}
+        record["frame"] = reduction.frame(record)
+        value = self.observation("readback")
+        receipt = value["receipt"]
+        receipt["total_ore"], value["order"]["grossAmount"] = 4880, 48.80
+        value["order"]["products"][0]["totalGrossAmount"] = "35.80"
+        del receipt["original_tab_retired"]
+        receipt.update(modifiable_until=None, remove_items_url=form_url(intent["order_id"]))
+        value.update(action="observe_order_reduction", frame_id=record["frame"]["frame_id"],
+                     form={"url": receipt["remove_items_url"], "browser_id": receipt["browser_id"], "tab_id": receipt["tab_id"],
+                           "initial_observed_at": value["observed_at"], "credit_ore": 1790, "dialog_count": 1, "warnings": [],
+                           "dialog_text": ("Er du sikker på at du vil fjerne disse varene fra bestillingen din? "
+                                           "Endringene vil vises i ordresammendraget. "
+                                           "Prisen på de fjernede varene blir trukket fra totalen nederst på bestillingen. "
+                                           "Fjern varer Avbryt"),
+                           "control": {"label": "Fjern varer", "count": 1, "enabled": True, "unobscured": True},
+                           "rows": [{"name": row["name"], "initial_quantity": row["quantity"], "selected_quantity": 1}
+                                    for row in receipt["rows"]]})
+        self.assertFalse(reduction.advance(record, value, self.key))
+        self.assertFalse(reduction.advance(record, {"action": "approve_order_reduction", "approved_credit_ore": 1790,
+                                                    "review_digest": record["reduction"]["review_digest"]}, self.key))
+        value["frame_id"] = record["frame"]["frame_id"]
+        self.assertTrue(reduction.advance(record, value, self.key))
+        self.tick()
+        reduction.advance(record, {"action": "recheck_order_reduction"}, self.key)
+        reduced = self.credited_observation("readback")
+        reduced.update(action="observe_order_reduction", frame_id=record["frame"]["frame_id"])
+        self.assertFalse(reduction.advance(record, reduced, self.key))
+        self.assertEqual(record["status"], "reduction_verified")
+        self.dispatch_credited_move()
+        self.tick()
+        self.step({"action": "recheck_order_move"})
+        missing = self.credited_observation("readback", changed=True)
+        del missing["effective_form"]
+        self.assertFalse(self.step(missing))
+        self.assertEqual(self.record["status"], "move_readback")
+        self.step({"action": "recheck_order_move"})
+        self.assertFalse(self.step(self.credited_observation("readback", changed=True)))
+        self.assertEqual(self.record["status"], "move_verified")
+
+    def test_credited_move_archive_requires_original_effective_and_historical_goods(self):
+        self.dispatch_credited_move()
+        self.tick()
+        target = self.record["move"]
+        self.step({"action": "review_order_move_archive", "review_digest": target["review_digest"]})
+        def evidence():
+            value = self.credited_observation("readback")
+            value["merchant_status"] = self.archive_evidence()["merchant_status"]
+            return value
+        response = evidence()
+        response["order"]["products"][0]["totalGrossAmount"] = "10.50"
+        with self.assertRaisesRegex(ValueError, "original Oda order"):
+            self.step(response)
+        response = evidence()
+        response["effective_form"]["rows"][0]["quantity"] = 2
+        with self.assertRaisesRegex(ValueError, "effective quantity"):
+            self.step(response)
+        self.assertFalse(self.step(evidence()))
+        self.step({"action": "archive_order_move_unknown", "archive_digest": target["archive_review"]["archive_digest"],
+                   "owner_accepted_unknown": True, "original_executor_stopped": True, "owner_confirmed_no_pending_payment": True})
+        self.tick(1)
+        self.assertFalse(self.step(evidence()))
+        self.assertEqual(self.record["status"], "move_archived_unknown")
+
+    def test_credited_move_form_is_complete_same_order_and_current_before_home(self):
+        for field, value in (("tab_id", "other-tab"), ("browser_id", "other-browser"),
+                             ("url", form_url("OTHER")), ("credit_ore", 1), ("unstaged", False)):
+            with self.subTest(field=field):
+                obs = self.credited_observation()
+                obs["effective_form"][field] = value
+                with self.assertRaisesRegex(ValueError, "unstaged effective-quantity"):
+                    self.step(obs)
+        for rows in ([{"name": "Synthetic oats", "quantity": 1}],
+                     [{"name": "Synthetic oats", "quantity": 1}, {"name": "Other", "quantity": 1}],
+                     [{"name": "Synthetic oats", "quantity": 1}, {"name": "Synthetic pears", "quantity": 2}]):
+            with self.subTest(rows=rows):
+                obs = self.credited_observation()
+                obs["effective_form"]["rows"] = rows
+                with self.assertRaises(ValueError):
+                    self.step(obs)
+        self.step(self.credited_observation())
+        self.step({"action": "approve_order_move_slot", "offer_digest": self.record["move"]["offer_digest"],
+                   "approved_calendar_fee_ore": 0})
+        obs = self.credited_observation()
+        self.tick(55)
+        obs["home_card"]["observed_at"] = obs["observed_at"] = self.clock.return_value.isoformat()
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.step(obs)
+        obs["receipt_observed_at"] = obs["observed_at"]
+        with self.assertRaisesRegex(ValueError, "unstaged effective-quantity"):
+            self.step(obs)
+        obs = self.credited_observation()
+        obs["effective_form"]["observed_at"] = (self.clock.return_value + timedelta(seconds=1)).isoformat()
+        with self.assertRaisesRegex(ValueError, "unstaged effective-quantity"):
+            self.step(obs)
+        self.assertEqual(self.record["status"], "move_slot_preflight")
 
     def stage(self):
         self.assertFalse(self.step(self.observation()))
@@ -413,7 +555,11 @@ class HostedOdaMoveTests(unittest.TestCase):
         self.assertEqual(target["result"]["payment_adjustment"], "unknown")
         self.assertNotIn("frame", self.record)
 
-    def test_move_without_effective_goods_at_final_preflight_cannot_archive_unknown(self):
+    def test_new_move_requires_effective_goods_throughout(self):
+        offer = self.observation()
+        del offer["order"]["products"][0]["uncreditedQuantity"]
+        with self.assertRaisesRegex(ValueError, "effective quantity"):
+            self.step(offer)
         self.stage()
         self.tick()
         self.step({"action": "recheck_order_move"})
@@ -423,8 +569,27 @@ class HostedOdaMoveTests(unittest.TestCase):
                    "approved_payable_ore": 0, "approved_total_ore": 3400})
         preflight = self.observation("checkout")
         del preflight["order"]["products"][0]["uncreditedQuantity"]
-        self.assertTrue(self.step(preflight))
+        with self.assertRaisesRegex(ValueError, "effective quantity"):
+            self.step(preflight)
+        self.assertTrue(self.step(self.observation("checkout")))
+        self.tick()
+        self.assertFalse(self.step({"action": "recheck_order_move"}))
+        missing = self.observation("readback", changed=True)
+        del missing["order"]["products"][0]["uncreditedQuantity"]
+        self.assertFalse(self.step(missing))
+        self.assertEqual(self.record["status"], "move_readback")
+
+    def test_legacy_move_without_effective_counts_still_reconciles(self):
+        self.submit()
+        target = self.record["move"]
+        del target["baseline"]["effective_quantities"]
+        target["original_effective_verified"] = False
         self.tick()
         with self.assertRaisesRegex(ValueError, "original effective quantity"):
             self.step({"action": "review_order_move_archive", "review_digest": target["review_digest"]})
         self.assertFalse(self.step({"action": "recheck_order_move"}))
+        immutable = self.observation("readback", changed=True)
+        for item in immutable["order"]["products"]:
+            del item["uncreditedQuantity"]
+        self.assertFalse(self.step(immutable))
+        self.assertEqual(self.record["status"], "move_verified")

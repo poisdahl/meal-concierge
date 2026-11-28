@@ -1,9 +1,9 @@
 # ChatGPT Dots
 
 Use Meal Concierge on your Dot’s cloud computer. Its foreground runner opens
-the same private household for each command. No persistent service or MCP
-registration is required. Your recipes, menus, shopping lists and command
-receipts live in that household between turns.
+the same private household for each command. Planning needs only the foreground
+runner. Oda shopping uses the official Oda app attached to the Dot. Your recipes,
+menus, shopping lists and command receipts live in that household between turns.
 
 ## Install with your Dot
 
@@ -95,9 +95,11 @@ current and archived order reads. On the test Dot, independent reads verified
 a single-package add and removal and a reviewed saved-menu cart update and
 restoration. A test order and [item amendment](#review-and-verify-a-meny-order-edit)
 were submitted in private owner handoff and checked against fresh receipts.
-The Dot-operated submit and Vipps continuation, order reductions and delivery
-moves have fixture coverage. An earlier interrupted cart operation kept its
-original journal through recovery.
+The Dot also submitted checkout and sent one Vipps request. The gateway showed
+the phone request pending and later expired. A live confirmed order from that
+Dot-operated path is still outstanding. Dot-operated order updates, reductions
+and delivery moves have fixture coverage. An earlier interrupted cart operation
+kept its original journal through recovery.
 The pending cart guard still applies to native catalog and order `call` commands.
 If the original cloud browser tab is gone, use a [read-only observation](#current-meny-reads-while-a-write-is-pending)
 to see the current cart and orders on the approved account. An older attempt
@@ -820,9 +822,16 @@ merchant when shown or `null` if the receipt omits it.
   `expanded_after`. Include
   `visible_menu_count` and `entry` with `label`, `visible_count`,
   `in_visible_menu`, `role`, `enabled` and the merchant's actual `href`.
-  Read the exact receipt first, then in the same tab observe its matching
-  card and unique enabled **Vis mulige handlinger** button. Bind the
-  `menuitem` href to the original order. Keep opaque values private.
+  Keep the original receipt rows, line amounts and signed-in order total.
+  Verify each product’s effective quantity from the official order. If any
+  effective quantity is missing or differs from the ordered quantity, supply
+  the complete fresh, unstaged `effective_form` described above. After a
+  prior credit leaves historical quantities on the receipt, supply this form
+  on every offer, preflight, checkout and active-order readback, including archive. Each
+  available official effective quantity must agree with its form row.
+  Read the exact receipt, then the form when required, then in that same
+  tab observe the matching card and unique enabled **Vis mulige handlinger**
+  button. Bind the `menuitem` href to the original order. Keep opaque values private.
   Use the original `slot_arguments` and app `slots` from the offer frame.
   Review the original day and time, new
   day and time, and calendar fee. `approve_order_move_slot` takes `offer_digest`
@@ -832,14 +841,16 @@ merchant when shown or `null` if the receipt omits it.
   dialog heading, eligibility and displayed fee. This can hold the window.
   After the stage permit expires use
   `recheck_order_move` to read the staged checkout. Keep it in the original
-  tab. Read the receipt and the matching home card again in a separate tab
+  tab. Read the receipt, any required form and the matching home card in a separate tab
   of the same signed-in browser before rechecking the original checkout.
   Send `checkout` with `observed_at`, `url`, `browser_id`, `tab_id`,
   `address_label`, `delivery_date`,
   `delivery_display`, `only_delivery`, exact `added_lines` and `removed_lines`,
   `blocking_prompt`, merchant-labeled `amounts`, `payment`, and `control`.
   The amount keys are `original_minor`, `original_count`, `combined_minor`,
-  `combined_count`, and `payable_minor`. Payment needs `method:"saved_card"`,
+  `combined_count`, and `payable_minor`. Both package counts must equal the
+  sum of the verified effective quantities. The original amount must match
+  the current signed receipt total. Payment needs `method:"saved_card"`,
   `selected`, and the visible `masked_card`. The control needs `label`, `count`,
   `enabled`, `unobscured`. Review the exact original and revised totals and
   signed adjustment. `approve_order_move` takes `review_digest`,
@@ -1614,11 +1625,12 @@ candidates if all original IDs remain in the same order and the cart matches
 the original or is positively empty. Incomplete or displaced history keeps
 the guard. Candidate IDs in the history never establish purchase identity.
 Have the owner verify the original executor stopped and there is no pending
-payment or submission. Use `checkout.accept_unknown` with the current
-`recovery_digest`, original approval reference and owner confirmation flags.
-The runner re-reads the exact observations and may archive the original
-attempt with outcome unknown. A matching history entry alone establishes
-neither the original purchase nor its absence.
+payment or submission. Use `checkout.accept_unknown` with the same `checkout_id`
+and `review_digest`, the current `recovery_digest`, and all three flags set to
+`true`: `owner_accepted_unknown`, `original_executor_stopped`, and
+`no_payment_or_submission_pending`. The runner re-reads the exact observations
+before archiving the original attempt with outcome unknown. Keep the original
+attempt pending if only a matching history entry is available.
 
 For orders, `orders.change_handoff` takes the exact `order_id` and issues
 `review_order_change` on the signed-in tab. Open the original receipt from the
