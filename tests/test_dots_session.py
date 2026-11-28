@@ -2937,7 +2937,7 @@ raise SystemExit(client.main())
             record["phone"]["expires_at"] = retired
         journal.write_text(json.dumps(state))
 
-        observation_tab = "synthetic-expiry-observation"
+        observation_tab = "synthetic-observation-tab"
         account = {key: self.binding[key] for key in ("account_sha256", "cart_context_sha256")}
         freshness = {"correct_gateway": False, "timeout_message": "Oh no, your payment timed out"}
 
