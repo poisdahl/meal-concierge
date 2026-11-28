@@ -1847,8 +1847,9 @@ the original delivery window ends in Oslo time. For a delivery change, wait
 until the later of the original and approved replacement windows ends. A
 read-only replacement tab has the same waiting period. A pending request on the
 original gateway takes precedence over a local pre-click stop. A waiting screen
-on the original tab whose gateway or amount still lacks a verified link to the
-edit also blocks further phone requests and requires the same waiting period.
+on the original tab also blocks further phone requests and requires the same
+waiting period if the gateway, amount or recipient lacks a verified link to
+the edit.
 Use
 `orders.change_reconcile` to verify a confirmed amendment or cancelled
 original order that MENY can already identify. Keep the original account and verify

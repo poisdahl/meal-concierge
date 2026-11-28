@@ -3380,12 +3380,12 @@ raise SystemExit(client.main())
         read = {**request, "action": "change_reconcile"}
         send = {**request, "action": "change_request_vipps", "amount_scope": "increase", "approved_phone_amount_ore": 1690}
         archive = {**request, "action": "change_archive_unknown", "original_executor_stopped": True}
-        for source in ("unattributed", "original_form", "changed_form_amount", "stopped_phone"):
+        for source in ("unattributed", "original_form", "changed_form_amount", "unverified_recipient", "stopped_phone"):
             with self.subTest(source=source):
                 state_path.write_bytes(original)
-                screen["amount_ore"] = 1690
+                screen.update(amount_ore=1690, recipient_verified=True)
                 linked = source in ("original_form", "stopped_phone")
-                if source in ("original_form", "changed_form_amount"):
+                if source in ("original_form", "changed_form_amount", "unverified_recipient"):
                     screen.update(status="vipps_form", direct_transition=True)
                     self.assertEqual(self.call(read, host=host)[0], 0)
                     screen.update(status="vipps_waiting")
@@ -3396,6 +3396,8 @@ raise SystemExit(client.main())
                     screen["location_sha256"] = "e" * 64
                     if source == "changed_form_amount":
                         screen["amount_ore"] = review["quote"]["reservation_ore"]
+                    if source == "unverified_recipient":
+                        screen["recipient_verified"] = False
                 if source == "stopped_phone":
                     state = self.state()
                     edit = state["native_meny_edit"]
@@ -3428,6 +3430,41 @@ raise SystemExit(client.main())
                 self.assertIn("delivery windows end", denied["error"])
                 self.assertEqual(len(self.frames), before)
                 self.assertIsNotNone(self.state()["pending_checkout"])
+
+    def test_native_meny_edit_sent_form_with_hidden_recipient_blocks_phone_retry(self):
+        request, review, _, review_host = self.begin_meny_edit()
+        form = {"origin": "https://api.vipps.no", "path": "/dwo-api-application/v1/deeplink/vippsgateway",
+                "location_sha256": "e" * 64, "official_url_verified": True, "direct_transition": True,
+                "merchant": "MENY", "currency": "NOK", "amounts_ore": [1690], "recipient_verified": False,
+                "remember_selected": False, "request_sent": True, "control": None}
+        changes = {}
+
+        def host(frame):
+            if frame["operation"] == "submit_meny_edit":
+                return self.native_payment_reply(frame, {"dispatched": True})
+            if frame["operation"] == "observe_meny_vipps_form":
+                return self.native_payment_reply(frame, {**form, **changes, "merchant_call_id": frame["arguments"]["merchant_call_id"]})
+            return review_host(frame)
+
+        submit = {**request, "action": "change_submit", "review_id": review["review_id"], "review_digest": review["review_digest"],
+                  "approved_reservation_ore": review["quote"]["reservation_ore"]}
+        self.assertEqual(self.call(submit, host=host)[0], 0)
+        send = {**request, "action": "change_request_vipps", "amount_scope": "increase", "approved_phone_amount_ore": 1690}
+        for changes in ({"request_sent": False}, {"control": {"label": "Next", "enabled": True, "count": 1}},
+                        {"direct_transition": False}, {"amounts_ore": [1691]}, {"recipient_verified": 0}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.call(send, host=host)[0], 1)
+                self.assertNotIn("phone", self.state()["native_meny_edit"])
+
+        changes = {}
+        self.assertEqual(self.call(send, host=host)[0], 1)
+        state = self.state()
+        self.assertEqual(set(state["native_meny_edit"]["phone"]), {"unattributed_waiting_observed_at"})
+        self.assertEqual(state["pending_checkout"]["native_meny_payment"], request["edit_id"])
+        count = len(self.frames)
+        self.assertEqual(self.call(send, host=host)[0], 1)
+        self.assertEqual(len(self.frames), count)
+        self.assertNotIn("send_meny_vipps_request", [frame["operation"] for frame in self.frames])
 
     def test_native_meny_edit_phone_archive_waits_for_both_windows_across_rebind(self):
         begin, live, review_host = self.meny_edit_host("delivery_change")
