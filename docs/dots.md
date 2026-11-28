@@ -1515,6 +1515,8 @@ Vipps on their phone. Existing owner handoff actions are also available.
    enabled control is **Til betaling**. Each line gives the checkout's
    visible full package `identity`, exact `product_id`, `quantity`, and
    `unit_price_ore`. Supply every price row from the page and the full reserve.
+   The read-only review frame allows up to two minutes, bounded by the command
+   deadline. The merchant hold and separate submit deadline still apply.
 2. Show the owner the exact goods, delivery window, fees and reserve. On
    approval, call `checkout.submit_native` with the `checkout_id`,
    `review_digest`, and exact `approved_reservation_ore`. The history

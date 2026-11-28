@@ -2234,6 +2234,9 @@ raise SystemExit(client.main())
                 result = {"dispatched": True}
             elif operation == "review_checkout":
                 self.assertEqual(effect, "checkout_review")
+                lifetime = datetime.fromisoformat(frame["expires_at"]) - datetime.fromisoformat(frame["emitted_at"])
+                self.assertGreater(lifetime, timedelta(seconds=60))
+                self.assertLessEqual(lifetime, timedelta(seconds=120))
                 result = {"ordinary_cart": True, "url": "https://meny.no/kassen", "address_sha256": "c" * 64,
                           "items": {PRODUCT: 1}, "payment": {"ready": True, "authenticated": True, "vipps_checked": True,
                               "home_delivery": True, "submit_enabled": True, "submit_controls": 1, "total": 69.0,

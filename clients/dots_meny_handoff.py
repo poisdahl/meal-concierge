@@ -39,6 +39,8 @@ def checkout(host, *, native=False):
     arguments = {"url": CHECKOUT_URL, "payment_method": "vipps", "window": selected,
                  "address_sha256": context["address_sha256"], "quantities": quantities}
     result = host.exchange("review_meny_checkout" if native else "review_checkout", arguments)
+    if dots.timestamp(selected["start_at"]) <= datetime.now(timezone.utc):
+        raise HouseholdError("the MENY checkout window expired")
     fields = {"url", "ordinary_cart", "address_sha256", "items", "payment"}
     if native:
         fields |= {"authenticated", "account_sha256", "hold_expires_at", "submit_label", "item_lines"}

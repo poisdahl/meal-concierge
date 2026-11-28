@@ -598,7 +598,8 @@ class NativeHost:
         if self.calls > 64:
             raise HouseholdError("native host command exceeded its call limit")
         reply_seconds = 120 if operation in {"get_delivery_slots", "product_search", "recipe_search",
-                                              "read_edit_receipt", "review_edit_checkout"} and not write else 60
+                                              "read_edit_receipt", "review_edit_checkout",
+                                              "review_checkout", "review_meny_checkout"} and not write else 60
         deadline = min(self.deadline, deadline or self.deadline, time.monotonic() + reply_seconds)
         if deadline <= time.monotonic():
             raise HouseholdError("native host operation deadline reached")
