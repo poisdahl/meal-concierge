@@ -2630,7 +2630,13 @@ raise SystemExit(client.main())
     def test_native_meny_checkout_timeout_before_any_phone_frame(self):
         self.check_meny_timeout_recovery(with_phone=False)
 
-    def check_meny_timeout_recovery(self, *, with_phone):
+    def test_native_meny_checkout_timeout_with_retained_original_transition_trace(self):
+        self.check_meny_timeout_recovery(with_phone=False, retained=True)
+
+    def check_meny_timeout_recovery(self, *, with_phone, retained=False):
+        from clients import dots_meny_delivery
+        from meny import CHECKOUT_URL
+
         live, ordinary = self.native_checkout_host()
         review = self.call({"operation": "checkout", "action": "prepare_native"}, host=ordinary)[1]["result"]
         ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
@@ -2645,6 +2651,22 @@ raise SystemExit(client.main())
         record = state["native_meny_checkout"]
         retired = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
         record["merchant"].update(emitted_at=retired, expires_at=retired)
+        if retained:
+            emitted = datetime.fromisoformat(retired)
+            permit_end = emitted + timedelta(seconds=40)
+            hold_end = emitted + timedelta(seconds=38)
+            record["merchant"]["expires_at"] = permit_end.isoformat()
+            record["expires_at"] = record["hold_expires_at"] = hold_end.isoformat()
+            clicked = hold_end - timedelta(seconds=4.462)
+            trace = {"checkout_id": record["checkout_id"], "merchant_command_id": record["merchant"]["command_id"],
+                     "merchant_call_id": record["merchant"]["call_id"], "browser_id": self.binding["browser_id"],
+                     "tab_id": self.binding["tab_id"], "location_sha256": record["gateway_location_sha256"], "amount_ore": 6900,
+                     "source": "retained_contemporaneous_browser_trace", "checkout_url": CHECKOUT_URL, "control": "Til betaling",
+                     "merchant": "MENY", "currency": "NOK", "origin": "https://api.vipps.no",
+                     "path": "/dwo-api-application/v1/deeplink/vippsgateway", "original_artifacts_reopened": True,
+                     "click_observed": True, "click_count": 1, "direct_transition": True, "no_intervening_click_or_navigation": True,
+                     "request_sent": False, "request_pending": False, "clicked_at": clicked.isoformat(),
+                     "form_observed_at": (clicked + timedelta(seconds=21.255)).isoformat(), "artifact_sha256": ["a" * 64, "b" * 64]}
         if with_phone:
             record["phone"]["expires_at"] = retired
         (self.root / "state/state.json").write_text(json.dumps(state))
@@ -2655,6 +2677,15 @@ raise SystemExit(client.main())
 
         def recovery(frame):
             operation = frame["operation"]
+            if operation == "read_retained_meny_vipps_transition":
+                self.assertTrue(retained)
+                self.assertEqual(frame["effect"], "read")
+                self.assertEqual(frame["browser_binding"], self.binding)
+                self.assertEqual(frame["arguments"], {key: trace[key] for key in
+                    ("checkout_id", "merchant_command_id", "merchant_call_id", "browser_id", "tab_id", "location_sha256", "amount_ore")})
+                projection = {**trace, **freshness.get("trace_change", {})}
+                projection["evidence_sha256"] = dots_meny_delivery.digest(projection) if not freshness.get("bad_digest") else "8" * 64
+                return self.native_payment_reply(frame, projection)
             if operation == "observe_expired_meny_vipps":
                 self.assertEqual(frame["browser_binding"], self.binding)
                 identity = {key: frame["arguments"][key] for key in ("merchant_call_id", "phone_call_id", "location_sha256", "tab_id")}
@@ -2675,6 +2706,8 @@ raise SystemExit(client.main())
             return {**self.native_payment_reply(frame, result), "browser_binding": frame["browser_binding"]}
 
         check = {**ref, "action": "review_unknown", "review_digest": review["review_digest"], "observation_tab_id": observation_tab}
+        if retained:
+            check["retained_transition_trace"] = True
 
         def recover(request):
             return self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()), "request": request}, recovery)
@@ -2683,7 +2716,37 @@ raise SystemExit(client.main())
         self.assertEqual(recover({"operation": "checkout", "action": "prepare_native"})[0], 1)
         self.assertEqual(recover(check)[0], 1)
         freshness["correct_gateway"] = True
-        if not with_phone:
+        if retained:
+            saved = self.root / "state/state.json"
+            original = saved.read_bytes()
+            for field in ("hold_expires_at", "call_id"):
+                incomplete = json.loads(original)
+                pending = incomplete["native_meny_checkout"]
+                if field == "hold_expires_at":
+                    del pending[field]
+                else:
+                    pending["merchant"][field] = "legacy-noncanonical-call"
+                saved.write_text(json.dumps(incomplete))
+                before = len(self.frames)
+                self.assertEqual(recover(check)[0], 1)
+                self.assertEqual(len(self.frames), before)
+            saved.write_bytes(original)
+            for change in ({"source": "operator_reconstruction"}, {"original_artifacts_reopened": False},
+                           {"merchant_command_id": str(uuid.uuid4())}, {"merchant_call_id": str(uuid.uuid4())},
+                           {"location_sha256": "3" * 64}, {"tab_id": "unrelated-tab"}, {"amount_ore": 6901},
+                           {"click_count": 2}, {"no_intervening_click_or_navigation": False}, {"request_sent": True},
+                           {"artifact_sha256": []}, {"clicked_at": (emitted - timedelta(seconds=1)).isoformat()},
+                           {"clicked_at": hold_end.isoformat()}, {"clicked_at": permit_end.isoformat()},
+                           {"form_observed_at": clicked.isoformat()}, {"form_observed_at": (emitted + timedelta(minutes=3)).isoformat()}):
+                with self.subTest(changed=change):
+                    freshness["trace_change"] = change
+                    self.assertEqual(recover(check)[0], 1)
+            freshness["trace_change"] = {}
+            freshness["bad_digest"] = True
+            self.assertEqual(recover(check)[0], 1)
+            freshness["bad_digest"] = False
+            self.assertNotIn("unknown_review", self.state()["native_meny_checkout"])
+        elif not with_phone:
             code, weak = recover(check)
             self.assertEqual(code, 1, weak)
             self.assertIn("original direct MENY transition", weak["error"])
@@ -2710,6 +2773,14 @@ raise SystemExit(client.main())
                   "owner_accepted_unknown": True, "original_executor_stopped": True, "no_payment_or_submission_pending": True,
                   "owner_confirmed_vipps_unapproved": True}
         self.assertEqual(recover({**accept, "owner_confirmed_vipps_unapproved": False})[0], 1)
+        if retained:
+            self.assertEqual(observed["retained_transition_trace"]["artifact_sha256"], trace["artifact_sha256"])
+            self.assertNotIn("gateway_transition_observed_at", self.state()["native_meny_checkout"])
+            freshness["trace_change"] = {"artifact_sha256": ["5" * 64, "6" * 64]}
+            self.assertEqual(recover(accept)[0], 1)
+            freshness["trace_change"] = {"clicked_at": (clicked + timedelta(milliseconds=1)).isoformat()}
+            self.assertEqual(recover(accept)[0], 1)
+            freshness["trace_change"] = {}
         self.quantity = 2
         self.assertEqual(recover(accept)[0], 1)
         self.quantity = 1
@@ -2719,6 +2790,11 @@ raise SystemExit(client.main())
         self.assertEqual(accepted["result"]["status"], "checkout_archived_unknown")
         self.assertFalse(accepted["result"]["replay_authorized"])
         self.assertIsNone(self.state()["pending_checkout"])
+        if retained:
+            saved = self.state()["native_meny_unknown_receipts"]["native_meny_checkout"][ref["checkout_id"]]
+            self.assertEqual(saved["retained_transition_trace"], observed["retained_transition_trace"])
+            self.assertNotIn("gateway_transition_observed_at", saved)
+            self.assertNotIn("phone", saved)
         self.assertEqual(self.call(submit, host=ordinary)[0], 1)
         self.assertEqual(self.call(phone, host=ordinary)[0], 1)
         self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, int(with_phone)))

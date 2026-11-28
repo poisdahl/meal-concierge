@@ -55,7 +55,7 @@ def archive_receipt(record):
               "hold_expires_at", "merchant_expires_at", "merchant",
               "phone", "gateway_location_sha256", "gateway_transition_observed_at", "unknown_review", "archive_review", "original_dispatch_outcome",
               "payment_outcome", "order_creation", "replay_authorized", "recovery_accepted_at", "acceptance_command_id",
-              "owner_confirmed_vipps_unapproved")
+              "owner_confirmed_vipps_unapproved", "retained_transition_trace")
     receipt = {name: record[name] for name in fields if name in record}
     merchant = dict(receipt["merchant"])
     if "before_orders" in merchant:

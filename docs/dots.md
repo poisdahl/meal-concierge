@@ -1663,9 +1663,9 @@ out** message in the exact original gateway tab. A final period is optional.
 Return the observed `origin`,
 `path`, `location_sha256`, `tab_id`, `merchant_call_id`, `phone_call_id`,
 `message` and `request_pending:false`. Verify the locally hashed URL matches
-the original request. Use `phone_call_id:null` only if the runner never issued
-a phone permit and reconciliation had already recorded the direct transition
-to that exact gateway.
+the original request. An unsent attempt uses `phone_call_id:null`. It needs
+the recorded direct transition to that exact gateway or the retained browser
+trace described below.
 The separate observation tab supplies a fresh original
 account check, the complete unfiltered first order-history page, the ordinary
 cart and its home-delivery context. The history and full cart baseline must
@@ -1675,6 +1675,45 @@ the executor, payment and submission activity have stopped. Add
 `owner_confirmed_vipps_unapproved:true` to the acceptance for this path.
 Accept the exact recovery digest only after repeating the evidence. Start a
 fresh, separately authorized checkout with new IDs after the archive is recorded.
+
+An older journal can retain the gateway fingerprint while missing the direct
+transition marker after a lost merchant acknowledgement. Once the original
+recorded merchant hold has expired and the journal retains its explicit
+`hold_expires_at`, add `retained_transition_trace:true` to both `review_unknown`
+and `accept_unknown` with the same separate `observation_tab_id`. This route
+requires an explicitly timed-out original gateway and no phone permit. The
+host must independently reopen the original browser-tool records on each read.
+If the original records are unavailable or the timeline has a gap, report a
+host error and keep the checkout pending.
+
+For the read-only `read_retained_meny_vipps_transition` frame, derive
+`checkout_id`, `merchant_command_id`, `merchant_call_id`, `browser_id`,
+`tab_id`, `location_sha256` and integer `amount_ore` from the original
+permit and browser events. Multiple retained records may establish the link.
+Return the following evidence from those records.
+
+- Use `source:"retained_contemporaneous_browser_trace"`,
+  `checkout_url:"https://meny.no/kassen"`, `control:"Til betaling"`,
+  `merchant:"MENY"`, `currency:"NOK"`, `origin:"https://api.vipps.no"` and
+  `path:"/dwo-api-application/v1/deeplink/vippsgateway"`.
+- Set `original_artifacts_reopened`, `click_observed`, `direct_transition` and
+  `no_intervening_click_or_navigation` to `true`. The trace must show
+  `click_count:1`, followed by the exact unsent form with `request_sent:false`
+  and `request_pending:false`. Return its actual UTC timestamps as
+  `clicked_at` and `form_observed_at`. The click must fall inside the original
+  merchant permit and hold. The first form observation may follow that permit
+  and must precede three minutes after the permit was issued.
+- Supply `artifact_sha256` as a sorted list of two to eight distinct lowercase
+  SHA-256 digests of the original retained records. Keep those records and the
+  full gateway URL private. Compute `evidence_sha256` over the response fields
+  above, including the identifiers and artifact digests, before adding
+  `evidence_sha256` itself. Use the runner's canonical JSON encoding
+  (`json.dumps(fields, sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")`).
+
+The review records the historical trace separately from native redirect
+observations. Acceptance requires the same event facts and artifact digests,
+another positive timeout read and unchanged account, cart, history and
+address. The archive records the unknown outcome and grants no payment action.
 
 For orders, `orders.change_handoff` takes the exact `order_id` and issues
 `review_order_change` on the signed-in tab. Open the original receipt from the
