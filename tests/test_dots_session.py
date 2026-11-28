@@ -3317,12 +3317,25 @@ raise SystemExit(client.main())
         expired = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
         pending["merchant"].update(emitted_at=expired, expires_at=expired)
         state_path.write_text(json.dumps(saved))
+        self.assertNotIn("phone", pending)
+        live["payment_closed"] = True
+        code, denied = self.call(preview, host=host)
+        self.assertEqual(code, 1, denied)
+        self.assertIn("delivery windows end", denied["error"])
+        self.assertEqual(len(self.frames), before)
+        live_original = dict(live["original"])
+        pending["original"]["slot_ref"] = "meny:2024-11-01T08:00/12:00"
+        live["original"].update(slot_ref=pending["original"]["slot_ref"], delivery_display="fredag 1. nov. kl. 08:00 - 12:00")
+        state_path.write_text(json.dumps(saved))
         live["payment_closed"] = False
         self.assertEqual(self.call(preview, host=host)[0], 1)
         live["payment_closed"] = True
         code, reviewed = self.call(preview, host=host)
         self.assertEqual(code, 0, reviewed)
         self.assertTrue(reviewed["result"]["archive_acceptance_required"])
+        evidence = reviewed["result"]["archive_review"]
+        self.assertEqual(evidence["delivery_windows_ended_at"], "2024-11-01T11:00:00+00:00")
+        self.assertNotIn("phone_stage_sha256", evidence)
         self.assertIsNotNone(self.state()["pending_checkout"])
         digest = reviewed["result"]["archive_review"]["digest"]
         acceptance = {**preview, "archive_digest": digest, "owner_accepted_unknown": True,
@@ -3348,6 +3361,7 @@ raise SystemExit(client.main())
         self.assertEqual(self.call(submit, host=host)[0], 1)
         self.assertEqual(len(dispatches), 1)
         (self.root / "calls" / accepted_call / "result.json").unlink()
+        live["original"].update(live_original)
         next_edit = self.meny_edit_host()[0]
         code, next_draft = self.call(next_edit, host=host)
         self.assertEqual(code, 0, next_draft)
@@ -3467,6 +3481,8 @@ raise SystemExit(client.main())
         self.assertNotIn("send_meny_vipps_request", [frame["operation"] for frame in self.frames])
 
     def test_native_meny_edit_phone_archive_waits_for_both_windows_across_rebind(self):
+        from clients.dots_meny_delivery import digest
+
         begin, live, review_host = self.meny_edit_host("delivery_change")
         code, started = self.call(begin, host=review_host)
         self.assertEqual(code, 0, started)
@@ -3475,6 +3491,7 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, reviewed)
         quote = reviewed["result"]
         reserve = quote["quote"]["reservation_ore"]
+        gateway_visible = True
 
         def host(frame):
             op = frame["operation"]
@@ -3486,6 +3503,10 @@ raise SystemExit(client.main())
                           "merchant": "MENY", "currency": "NOK", "merchant_call_id": frame["arguments"]["merchant_call_id"],
                           "amounts_ore": [reserve], "recipient_verified": True, "remember_selected": False,
                           "request_sent": False, "control": {"label": "Next", "enabled": True, "count": 1}}
+            elif op == "observe_meny_payment_outcome" and gateway_visible:
+                result = {"status": "vipps_form", "origin": "https://api.vipps.no", "path": "/dwo-api-application/v1/deeplink/vippsgateway",
+                          "location_sha256": "e" * 64, "amount_ore": reserve, "recipient_verified": True,
+                          "direct_transition": True, "merchant_call_id": frame["arguments"]["merchant_call_id"]}
             elif op == "observe_meny_payment_outcome":
                 result = {"status": "shop_readback", "origin": "https://meny.no", "path": "/varer",
                           "account_sha256": self.binding["account_sha256"], "authenticated": True,
@@ -3497,6 +3518,9 @@ raise SystemExit(client.main())
         code, submitted = self.call({**request, "action": "change_submit", "review_id": quote["review_id"],
                                      "review_digest": quote["review_digest"], "approved_reservation_ore": reserve}, host=host)
         self.assertEqual(code, 0, submitted)
+        self.assertEqual(self.call({**request, "action": "change_reconcile"}, host=host)[0], 0)
+        gateway_visible = False
+        merchant_only = self.state()["native_meny_edit"]
         code, phone = self.call({**request, "action": "change_request_vipps", "amount_scope": "revised_reservation",
                                  "approved_phone_amount_ore": reserve}, host=host)
         self.assertEqual(code, 0, phone)
@@ -3508,6 +3532,7 @@ raise SystemExit(client.main())
         past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
         for stage in ("merchant", "phone"):
             edit[stage].update(emitted_at=past, expires_at=past)
+        issued = edit["phone"]
         path.write_text(json.dumps(saved))
         preview = {**request, "action": "change_archive_unknown", "original_executor_stopped": True}
 
@@ -3521,6 +3546,12 @@ raise SystemExit(client.main())
             self.assertEqual(self.state()["order_change"]["edit_id"], request["edit_id"])
 
         assert_fenced()
+        # The original tab can disappear before a private Vipps action is observed.
+        merchant_only["merchant"].update(emitted_at=past, expires_at=past)
+        self.assertNotIn("phone", merchant_only)
+        saved["native_meny_edit"] = merchant_only
+        path.write_text(json.dumps(saved))
+        assert_fenced()
         rebind = {"tab_id": "synthetic-observation-tab", "previous_tab_id": self.binding["tab_id"],
                   "original_tab_retired": True, "original_payment_closed": True, "edit_recovery": request["edit_id"]}
         code, rebound = self.run_session("rebind-tab", rebind, self.replacement_observation_host)
@@ -3531,12 +3562,11 @@ raise SystemExit(client.main())
 
         saved = self.state()
         edit = saved["native_meny_edit"]
-        issued = dict(edit["phone"])
         expired_original = "meny:2024-11-01T08:00/12:00"
         expired_target = "meny:2024-11-02T08:00/12:00"
         future_target = edit["delivery_change"]["slot_ref"]
         edit["delivery_change"]["slot_ref"] = edit["quote"]["target_slot_ref"] = expired_target
-        edit["phone"].pop("ending")  # The phone permit was issued but its dispatch acknowledgement was lost.
+        edit["phone"] = {key: value for key, value in issued.items() if key != "ending"}
         path.write_text(json.dumps(saved))
         assert_fenced()
         edit["delivery_change"]["slot_ref"] = edit["quote"]["target_slot_ref"] = future_target
@@ -3547,12 +3577,19 @@ raise SystemExit(client.main())
         assert_fenced()  # The original day ended, but the move's later window is still open.
         edit["phone"] = {**issued, "ending": "not_dispatched"}
         path.write_text(json.dumps(saved))
-        code, stopped = self.call(preview, host=host)
-        self.assertEqual(code, 0, stopped)
-        self.assertNotIn("delivery_windows_ended_at", stopped["result"]["archive_review"])
+        assert_fenced()
 
-        edit["phone"] = issued
-        edit["archive_review"] = stopped["result"]["archive_review"]  # Shape of a pre-fix review.
+        # An older no-phone archive preview bound the same receipt without either delivery end.
+        del edit["phone"]
+        receipt = {key: value for key, value in edit["original"].items() if key != "cutoff_at"}
+        legacy_facts = digest({"edit_id": edit["edit_id"], "review_digest": edit["review_digest"],
+                               "merchant": edit["merchant"]["call_id"], "phone": None, "receipt": receipt,
+                               "account": edit["account"], "browser_tab": self.binding["tab_id"]})
+        stamp = datetime.now(timezone.utc)
+        edit["archive_review"] = {"facts": legacy_facts, "observed_at": stamp.isoformat(),
+                                  "digest": digest({"facts": legacy_facts, "observed_at": stamp.isoformat()}),
+                                  "expires_at": (stamp + timedelta(minutes=5)).isoformat(),
+                                  "outcome": "unknown", "original_order_unchanged": True}
         path.write_text(json.dumps(saved))
         old_accept = {**preview, "archive_digest": edit["archive_review"]["digest"], "owner_accepted_unknown": True,
                       "owner_confirmed_no_pending_payment": True}
@@ -3562,6 +3599,8 @@ raise SystemExit(client.main())
         edit["delivery_change"]["slot_ref"] = edit["quote"]["target_slot_ref"] = expired_target
         path.write_text(json.dumps(saved))
         self.assertEqual(self.call(old_accept, host=host)[0], 1)
+        edit["phone"] = issued
+        path.write_text(json.dumps(saved))
         code, result = self.call(preview, host=host)
         self.assertEqual(code, 0, result)
         evidence = result["result"]["archive_review"]
@@ -3576,6 +3615,8 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, archived)
         self.assertEqual(archived["result"]["status"], "edit_archived_unknown")
         self.assertFalse(archived["result"]["observed"])
+        receipt = self.state()["native_meny_unknown_receipts"]["native_meny_edit"][request["edit_id"]]
+        self.assertEqual((receipt["gateway_amount_ore"], receipt["gateway_location_sha256"]), (reserve, "e" * 64))
         self.assertIsNone(self.state()["pending_checkout"])
         self.assertIsNone(self.state()["order_change"])
 

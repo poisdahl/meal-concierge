@@ -533,19 +533,16 @@ def archive_unknown(host, store, record, accepted):
             or record["merchant"].get("ending") == "not_dispatched" or not payment.retirement_window_expired(record)):
         raise HouseholdError("reconcile the original MENY edit; its active or known dispatch cannot be archived as unknown")
     original = record["original"]
-    phone = record.get("phone") or {}
-    payment_facts = {}
-    stopped_before_click = (phone.get("ending") == "not_dispatched" and phone.get("observed_at")
-                            and phone.get("call_id") and "request_observed_at" not in phone
-                            and "unattributed_waiting_observed_at" not in phone)
-    if "phone" in record and not stopped_before_click:
-        target = target_window(record)
-        if "delivery_change" in record and target != record["quote"].get("target_slot_ref"):
-            raise HouseholdError("the approved MENY edit delivery window could not be verified")
-        end = max(window_time(original["slot_ref"], end=True), window_time(target, end=True))
-        if datetime.now(timezone.utc) < end:
-            raise HouseholdError("the original Vipps request may remain open; wait until both MENY delivery windows end or reconcile the exact order")
-        payment_facts = {"delivery_windows_ended_at": end.isoformat(), "phone_stage_sha256": delivery.digest(phone)}
+    target = target_window(record)
+    if "delivery_change" in record and target != record["quote"].get("target_slot_ref"):
+        raise HouseholdError("the approved MENY edit delivery window could not be verified")
+    end = max(window_time(original["slot_ref"], end=True), window_time(target, end=True))
+    # A private phone action can follow the merchant click without reaching the local journal.
+    if datetime.now(timezone.utc) < end:
+        raise HouseholdError("the original Vipps request may remain open; wait until both MENY delivery windows end or reconcile the exact order")
+    payment_facts = {"delivery_windows_ended_at": end.isoformat()}
+    if "phone" in record:
+        payment_facts["phone_stage_sha256"] = delivery.digest(record["phone"])
     preview = record.get("archive_review") or {}
     if accepted is not None and (preview.get("digest") != accepted
             or datetime.now(timezone.utc) >= dots.timestamp(preview["expires_at"])):

@@ -935,7 +935,9 @@ to the delivered file card or chat message. Set `transport` to
 attachment or message, its destination, access and recipient retrieval. The
 delivery claim relies on that host observation. The runner checks the
 download's size and SHA-256 and rejects the original export or a hard link
-to it before recording an accepted PDF receipt.
+to it before recording an accepted PDF receipt. A separate local copy with
+matching bytes passes that check. Verify the file came from the delivered
+card or link before acknowledging receipt.
 
 ChatGPT Library can rewrite PDFs. Check the staged attachment if the host
 allows it. When the bytes changed before posting, leave the exact job unsent.
@@ -1841,21 +1843,19 @@ with MENY before trying another edit.
 For an uncertain Dot-operated edit that leaves the original order unchanged,
 use `orders.change_archive_unknown` with `edit_id` and
 `original_executor_stopped:true`. Wait until the original action leases and
-any possible Vipps continuation expire. If a Vipps phone request was observed
-or its click permit was issued without a confirmed pre-click stop, wait until
-the original delivery window ends in Oslo time. For a delivery change, wait
-until the later of the original and approved replacement windows ends. A
-read-only replacement tab has the same waiting period. A pending request on the
-original gateway takes precedence over a local pre-click stop. A waiting screen
-on the original tab also blocks further phone requests and requires the same
-waiting period if the gateway, amount or recipient lacks a verified link to
-the edit.
-Use
-`orders.change_reconcile` to verify a confirmed amendment or cancelled
-original order that MENY can already identify. Keep the original account and verify
-the merchant has closed its edit and payment and that the ordinary cart is
-back to its original empty state. Review the resulting `archive_review.digest`
-with the owner. Call the same action with that `archive_digest` and
+the original delivery window have ended. For a delivery change, use the later
+of the original and approved replacement windows in Oslo time. This applies to
+any edit the merchant might have received, including after a tab change, a local
+phone pre-click stop, or when the runner never saw the Vipps request. A waiting
+screen on the original tab also blocks another phone request if the gateway,
+amount or recipient lacks a verified link to the edit.
+
+Use `orders.change_reconcile` to verify a confirmed amendment or cancelled
+original order that MENY can already identify. For an unknown archive, keep
+the original account and verify the merchant has closed its edit and payment
+and that the ordinary cart is back to its original empty state. Review the
+resulting `archive_review.digest` with the owner. Call the same action with
+that `archive_digest` and
 `owner_accepted_unknown:true` and `owner_confirmed_no_pending_payment:true`
 only after the owner accepts the actual unknown outcome and checks the original
 recipient and charge directly in Vipps for an approvable or processing request.
