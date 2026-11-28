@@ -113,33 +113,64 @@ class HostedOdaMoveTests(unittest.TestCase):
             value["checkout"]["amounts"].update(original_minor=3090, original_count=2, combined_minor=3090, combined_count=2)
         return value
 
-    def dispatch_credited_move(self):
-        self.assertFalse(self.step(self.credited_observation()))
+    def dispatch_credited_move(self, observation=None):
+        observation = observation or self.credited_observation
+        self.assertFalse(self.step(observation()))
         target = self.record["move"]
         self.assertEqual(target["baseline"]["effective_quantities"], {"101": 1, "102": 1})
         self.step({"action": "approve_order_move_slot", "offer_digest": target["offer_digest"], "approved_calendar_fee_ore": 0})
-        no_form = self.credited_observation()
+        no_form = observation()
         del no_form["effective_form"]
         with self.assertRaisesRegex(ValueError, "effective quantity"):
             self.step(no_form)
-        self.assertTrue(self.step(self.credited_observation()))
+        self.assertTrue(self.step(observation()))
         self.tick()
         self.step({"action": "recheck_order_move"})
-        raw = self.credited_observation("checkout")
+        raw = observation("checkout")
         raw["checkout"]["amounts"].update(original_count=3, combined_count=3)
         with self.assertRaisesRegex(ValueError, "changed goods"):
             self.step(raw)
-        self.step(self.credited_observation("checkout"))
+        self.step(observation("checkout"))
         self.step({"action": "approve_order_move", "review_digest": target["review_digest"],
                    "approved_payable_ore": 0, "approved_total_ore": 3090})
-        conflicting = self.credited_observation("checkout")
+        conflicting = observation("checkout")
         conflicting["order"]["products"][0]["uncreditedQuantity"] = 2
         with self.assertRaisesRegex(ValueError, "effective quantity"):
             self.step(conflicting)
-        final = self.credited_observation("checkout")
+        final = observation("checkout")
         del final["order"]["products"][0]["uncreditedQuantity"]
         self.assertTrue(self.step(final))
         self.assertEqual(self.record["frame"]["native_browser"]["tab_id"], "fixture-tab")
+
+    def test_move_after_signed_credit_binds_raw_history_active_counts_and_checkout(self):
+        def observation(kind="offer", *, changed=False):
+            value = self.credited_observation(kind, changed=changed)
+            value["order"]["products"].append({"product": {"id": 101, "name": "Synthetic oats"},
+                                               "quantity": -1, "totalGrossAmount": "-17.90"})
+            value["receipt"]["rows"] = [
+                {"product_id": None, "name": "Synthetic oats", "quantity": 2, "amount_ore": 3580},
+                {"product_id": None, "name": "Synthetic pears", "quantity": 1, "amount_ore": 1300},
+                {"product_id": None, "name": "Synthetic oats", "quantity": -1, "amount_ore": -1790, "label": "Fjernet"},
+            ]
+            return value
+
+        self.dispatch_credited_move(observation)
+        self.tick()
+        self.step({"action": "recheck_order_move"})
+        changed = observation("readback", changed=True)
+        # Same effective goods and prices, different original purchase/credit.
+        changed["order"]["products"][0]["totalGrossAmount"] = "35.81"
+        changed["order"]["products"][-1]["totalGrossAmount"] = "-17.91"
+        changed["receipt"]["rows"][0]["amount_ore"] = 3581
+        changed["receipt"]["rows"][-1]["amount_ore"] = -1791
+        self.assertFalse(self.step(changed))
+        self.assertEqual(self.record["status"], "move_readback")
+        self.step({"action": "recheck_order_move"})
+        exact = observation("readback", changed=True)
+        for line in exact["order"]["products"]:
+            line.pop("uncreditedQuantity", None)
+        self.assertFalse(self.step(exact))
+        self.assertEqual(self.record["status"], "move_verified")
 
     def test_verified_reduction_then_move_keeps_immutable_receipt_and_active_counts(self):
         intent = {"action": reduction.START, "order_id": self.intent["order_id"], "authorized_addresses": self.addresses,

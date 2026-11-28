@@ -9,8 +9,8 @@ from urllib.parse import parse_qsl, urlsplit
 import hosted_oda
 from hosted_oda_checkout import ACTIVE_ORDERS, INACTIVE_ORDERS, addition_url, order_slot_matches
 from hosted_oda_delivery import physical_address_fingerprint
-from hosted_oda_reduction import (archive_read, effective_goods_unchanged, effective_quantity, form_url, modification_deadline,
-                                  observe_archive, original_window, signed_order, unstaged_counts)
+from hosted_oda_reduction import (archive_read, effective_goods_unchanged, form_url, modification_deadline,
+                                  observe_archive, original_window, reported_quantities, signed_order, unstaged_counts)
 from oda_browser import CHECKOUT_URL, ODA_DELIVERY_CHANGE_LABELS, OdaBrowser, _retail_store_url
 from oda_checkout_observation import native_amount_minor
 from retail_mcp import retail_delivery_slot_date
@@ -182,14 +182,15 @@ def home_entry(target, value, binding, first, observed, *, separate_read_tab):
     return href, hosted_oda.arguments_digest(entry_proof), seen, label
 
 
-def active_quantities(value, goods, binding, first, last, expected):
+def active_quantities(value, ledger, binding, first, last, expected):
     """Bind each active count to a signed historical product without changing the original lines or amounts."""
+    goods = ledger.goods
     ordered = {str(pid): line["quantity"] for pid, line in goods.items()}
-    reported = {str(item["product"]["id"]): effective_quantity(item) for item in value["order"]["products"]}
+    reported = {str(pid): count for pid, count in reported_quantities(value["order"]["products"], ledger).items()}
     # The official order may omit uncredited counts or keep historical lines
     # after a credit. Only the untouched form can corroborate those cases.
     if "effective_form" not in value:
-        if reported != ordered or expected is not None and expected != ordered:
+        if ledger.credits or not any(ordered.values()) or reported != ordered or expected is not None and expected != ordered:
             return None
         return reported
     counts = unstaged_counts(value["effective_form"], value["receipt"]["order_number"], binding, first, last, len(goods))
@@ -197,7 +198,9 @@ def active_quantities(value, goods, binding, first, last, expected):
     if len(names) != len(goods) or counts.keys() != names:
         return None
     active = {str(pid): counts[line["name"]] for pid, line in goods.items()}
+    credited = {str(pid) for pid, _, _, _ in ledger.credits}
     if (not any(active.values()) or any(count > ordered[pid] or reported[pid] not in (None, count)
+                                        or pid in credited and count != ordered[pid]
                                         for pid, count in active.items())):
         return None
     return active
@@ -329,17 +332,19 @@ def observe(record, value, key):
     extra = ("original_tab_retired",) if reading else ("modifiable_until",)
     if discarding:
         extra += ("no_active_draft",)
-    goods, binding, total, tracking = signed_order(value, key, target["order_id"], extra, readback=reading,
+    ledger, binding, total, tracking = signed_order(value, key, target["order_id"], extra, readback=reading,
                                                    allow_effective_difference=reading or track_effective)
+    goods = ledger.goods
+    history = ledger.history_digest(ledger.credits)
     if reading:
         if track_effective:
-            unchanged = active_quantities(value, goods, binding, first, observed, expected) == expected
+            unchanged = active_quantities(value, ledger, binding, first, observed, expected) == expected
         else:
-            unchanged = effective_goods_unchanged(target["order_id"], value, binding, goods, first, observed, require_positive=False)
+            unchanged = effective_goods_unchanged(target["order_id"], value, binding, ledger, first, observed, require_positive=False)
         readback(record, value["receipt"], goods, binding, total, tracking, observed, discarding=discarding,
-                 quantities_unchanged=unchanged)
+                 quantities_unchanged=unchanged and history == target["baseline"].get("credit_history_sha256"))
         if archive_phase and record["status"] == "move_readback":
-            observe_archive(record, value, "move", archive_phase, goods, binding, tracking, total, first, observed,
+            observe_archive(record, value, "move", archive_phase, ledger, binding, tracking, total, first, observed,
                             move_effective_verified=unchanged if track_effective else None)
         record.pop("frame", None)
         return False
@@ -354,9 +359,11 @@ def observe(record, value, key):
     work_tab = target["binding"]["tab_id"] if separate_read_tab else binding["tab_id"]
     baseline = {"binding": {**binding, "tab_id": work_tab}, "total_ore": total,
                 "goods_sha256": hosted_oda.arguments_digest(goods), "cutoff_at": cutoff.isoformat()}
+    if history:
+        baseline["credit_history_sha256"] = history
     proof_seen = hosted_oda.response_time(value["receipt_observed_at"])
     if track_effective:
-        active = active_quantities(value, goods, binding, proof_seen, home_seen, expected)
+        active = active_quantities(value, ledger, binding, proof_seen, home_seen, expected)
         if active is None:
             raise ValueError("verify every current effective quantity with the exact Oda order's fresh unstaged form")
         baseline["effective_quantities"] = active
@@ -394,7 +401,7 @@ def observe(record, value, key):
     if digest != target["review_digest"]:
         raise ValueError("the approved Oda delivery move quote changed")
     checkout_seen = hosted_oda.response_time(value["checkout"]["observed_at"])
-    effective_verified = track_effective or effective_goods_unchanged(target["order_id"], value, binding, goods, first,
+    effective_verified = track_effective or effective_goods_unchanged(target["order_id"], value, binding, ledger, first,
                                                                       checkout_seen, require_positive=True)
     if "effective_form" in value and not effective_verified:
         raise ValueError("the effective Oda order goods differ from the final delivery move review")

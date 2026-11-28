@@ -40,6 +40,9 @@ JOURNAL_LIMIT = 512 * 1024
 JOURNAL_ENDING_RESERVE = 64 * 1024
 BASELINE_JOURNAL_VERSION = 1
 EMPTY_KEEP_JOURNAL_VERSION = 1
+REDUCTION_READBACK_JOURNAL_VERSION = 1
+REDUCTION_READBACK_ACTIONS = {"recheck_order_reduction", "retry_read", "observe_order_reduction",
+                              "review_order_reduction_archive", "archive_order_reduction_unknown"}
 MENU_MODES = {"keep": "keep", "restore": "restore", "keep_empty": "keep", "keep_existing": "keep",
               "restore_existing": "restore", "restore_from_receipt": "restore"}
 
@@ -166,23 +169,23 @@ def registry(state, directory, *, initialize, allow_unbound=False):
         yield anchor, ledger, saved
 
 
-def supports_menu_journal(target, mode):
-    module = target / "hosted_oda_cart.py"
+def journal_declarations(target, filename):
+    module = target / filename
     if not module.is_file():
-        return False
+        return ()
     with module.open("rb") as stream:
-        lines = stream.read(8192).splitlines()
+        return stream.read(8192).splitlines()
+
+
+def supports_menu_journal(target, mode):
+    lines = journal_declarations(target, "hosted_oda_cart.py")
     return (f"BASELINE_JOURNAL_VERSION = {BASELINE_JOURNAL_VERSION}".encode() in lines
             and (mode != "keep_empty" or f"EMPTY_KEEP_JOURNAL_VERSION = {EMPTY_KEEP_JOURNAL_VERSION}".encode() in lines))
 
 
 def supports_checkout_journal(target):
-    module = target / "hosted_oda_checkout.py"
-    if not module.is_file():
-        return False
     version = hosted_oda_delivery.checkout.CHECKOUT_RECOVERY_JOURNAL_VERSION
-    with module.open("rb") as stream:
-        return f"CHECKOUT_RECOVERY_JOURNAL_VERSION = {version}".encode() in stream.read(8192).splitlines()
+    return f"CHECKOUT_RECOVERY_JOURNAL_VERSION = {version}".encode() in journal_declarations(target, "hosted_oda_checkout.py")
 
 
 def require_idle(state, *, target_program=None, check_target_later=False, activate_checkout=False):
@@ -198,6 +201,28 @@ def require_idle(state, *, target_program=None, check_target_later=False, activa
         if not current or current["owner"] != str(state):
             return
         if current["status"] not in FINISHED:
+            if "reduction" in current:
+                target = current["reduction"]
+                if current["status"] != "reduction_readback":
+                    raise ValueError("recheck the original hosted Oda order reduction before changing its program")
+                if now() < hosted_oda.response_time(target.get("dispatch_expires_at")):
+                    raise ValueError("wait for the original Oda reduction permit to expire before changing its program")
+                if "frame" in current and current["frame"]["native_browser"]["action"] != "read_order_reduction_receipt":
+                    raise ValueError("the original Oda reduction still holds a non-readback frame")
+                if check_target_later and target_program is None:
+                    return
+                marker = f"REDUCTION_READBACK_JOURNAL_VERSION = {REDUCTION_READBACK_JOURNAL_VERSION}".encode()
+                if target_program is None or marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
+                    raise ValueError("retain the original Oda reduction in a reduction-readback compatible release")
+                if activate_checkout:
+                    # Publication retires reads and previews from the previous program.
+                    # Preserve the original one-click permit's expiry and every approved fact.
+                    current.pop("frame", None)
+                    target.pop("archive_review", None)
+                    current["reduction_readback_build"] = None
+                    write_record(ledger, {"key": saved["key"], "write_generation": saved["write_generation"]}, current,
+                                 recovery_version=saved.get("checkout_recovery_version"))
+                return
             checkout = hosted_oda_delivery.checkout
             if current["status"] in checkout.PENDING:
                 delivery = current["delivery"]
@@ -703,6 +728,10 @@ def advance(record, action):
 
 
 def continue_from_other_build(record, action):
+    if "reduction" in record:
+        return ("reduction_readback_build" in record and record["status"] == "reduction_readback"
+                and action in REDUCTION_READBACK_ACTIONS
+                and now() >= hosted_oda.response_time(record["reduction"].get("dispatch_expires_at")))
     if "checkout" in record.get("delivery", {}):
         return record.get("checkout_recovery_deferred") is True and action in hosted_oda_delivery.checkout.RECOVERY_ACTIONS
     if record.get("maintenance_deferred") is not True:
@@ -973,6 +1002,12 @@ def run(state, directory, operation_id, value, plugin, build):
                 or (record["build"] != build and not approved_retry_build and not continue_from_other_build(record, action))):
             raise ValueError("use the original active hosted Oda operation and installed build")
         elif protocol := order_change(record):
+            if (protocol is hosted_oda_reduction and "reduction_readback_build" in record
+                    and record["reduction_readback_build"] != build):
+                if action in {"observe_order_reduction", "archive_order_reduction_unknown"}:
+                    raise ValueError("use a fresh Oda reduction read frame or archive preview from the selected recovery build")
+                record["reduction"].pop("archive_review", None)
+                record["reduction_readback_build"] = build
             delivery_dispatch = protocol.advance(record, value, saved["key"])
         elif "delivery" in record:
             if record["status"] in checkout.PENDING:

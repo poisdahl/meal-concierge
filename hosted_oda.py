@@ -1,4 +1,5 @@
 """Bound read-only responses supplied by the Dot's attached Oda plugin."""
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -91,7 +92,7 @@ def money(value, *, signed=False):
     return value.replace(",", ".")
 
 
-def cart_line(item):
+def product_line(item, *, signed):
     product = item.get("product") if isinstance(item, dict) else None
     if not isinstance(product, dict):
         raise ValueError("hosted Oda cart product identity is unavailable")
@@ -100,7 +101,54 @@ def cart_line(item):
             or not isinstance(name, str) or not name.strip() or len(name) > 1_000 or contains_line_controls(name)):
         raise ValueError("hosted Oda cart product identity is unavailable")
     return {"product": {"id": product_id, "name": name}, "quantity": item.get("quantity"),
-            "totalGrossAmount": money(item.get("totalGrossAmount"))}
+            "totalGrossAmount": money(item.get("totalGrossAmount"), signed=signed)}
+
+
+def cart_line(item):
+    return product_line(item, signed=False)
+
+
+@dataclass
+class OrderLedger:
+    """The original purchases, separate merchant credits and their exact net goods."""
+    purchases: dict
+    credits: list
+    goods: dict
+
+    def history_digest(self, credits):
+        if credits:
+            return arguments_digest({"purchases": self.purchases, "credits": sorted(credits)})
+        return None
+
+
+def order_ledger(lines):
+    purchases, credits = {}, []
+    for line in lines:
+        pid, name = line["product"]["id"], line["product"]["name"]
+        count, price = line["quantity"], line["totalGrossAmount"]
+        if type(count) is not int or not 0 < abs(count) <= 1_000_000 or (count < 0) != price.startswith("-"):
+            raise ValueError("the signed Oda order quantity or amount is invalid")
+        amount = int(Decimal(price) * 100)
+        if count < 0:
+            if amount >= 0:
+                raise ValueError("the Oda credit requires a negative amount")
+            credits.append((pid, name, -count, -amount))
+        else:
+            if pid in purchases:
+                raise ValueError("the original Oda purchase lines require unique product IDs")
+            purchases[pid] = {"name": name, "quantity": count, "amount_ore": amount}
+    goods = {pid: line.copy() for pid, line in purchases.items()}
+    for pid, name, count, amount in credits:
+        balance = goods.get(pid)
+        if balance is None or balance["name"] != name:
+            raise ValueError("the Oda credit has no matching purchase")
+        if count > balance["quantity"] or amount > balance["amount_ore"]:
+            raise ValueError("the Oda credit exceeds the remaining purchase")
+        balance["quantity"] -= count
+        balance["amount_ore"] -= amount
+        if not balance["quantity"] and balance["amount_ore"]:
+            raise ValueError("the wholly credited Oda purchase has an unmatched amount")
+    return OrderLedger(purchases, credits, goods)
 
 
 def cart_view(cart):
@@ -210,7 +258,7 @@ def delivery_view(data, arguments):
     return result
 
 
-def order_row(order, *, include_products=False):
+def order_row(order, *, include_products=False, allow_credits=False):
     if not isinstance(order, dict) or not isinstance(order.get("orderNumber"), str):
         raise ValueError("hosted Oda order identity is unavailable")
     order_id = safe_order_id(order["orderNumber"])
@@ -221,10 +269,19 @@ def order_row(order, *, include_products=False):
     summary = {"orderNumber": order_id, "deliveryDate": observed_date(order.get("deliveryDate")),
                "currency": "NOK", "grossAmount": total}
     if include_products:
-        lines = [cart_line(line) for line in products]
-        cart_contents({"items": lines}, require_quantities=True)
+        lines = [product_line(line, signed=allow_credits) for line in products]
+        if allow_credits and any(line["totalGrossAmount"].startswith("-") for line in lines):
+            order_ledger(lines)
+        else:
+            cart_contents({"items": lines}, require_quantities=True)
         summary["products"] = lines
     return summary
+
+
+def require_order_number(data, expected, *, tracking=False):
+    require_provider_identity(data, expected, tracking=tracking)
+    if data.get("orderNumber") != expected:
+        raise ValueError("hosted Oda orderNumber does not match the original request")
 
 
 def orders_view(tool, data, arguments):
@@ -241,12 +298,9 @@ def orders_view(tool, data, arguments):
         displayed["truncated"] = displayed.pop("next_offset", None) is not None
         return {**result, "provider": "oda", "has_more": data["hasMore"],
                 "next": "Use the exact listed order ID for its host-reported detail or tracking."}
-    expected = arguments["order_number"]
-    require_provider_identity(data, expected, tracking=tool == "order_tracking")
-    if data.get("orderNumber") != expected:
-        raise ValueError("hosted Oda orderNumber does not match the original request")
+    require_order_number(data, arguments["order_number"], tracking=tool == "order_tracking")
     if tool == "get_order":
-        result = project_agent_result("orders", "get", {"order": order_row(data, include_products=True)}, limit=20)
+        result = project_agent_result("orders", "get", {"order": order_row(data, include_products=True, allow_credits=True)}, limit=20)
         items = result["order_items"]
         items["truncated"] = items.pop("next_offset", None) is not None
         return {**result, "provider": "oda"}

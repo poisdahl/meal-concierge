@@ -1,4 +1,5 @@
 """One reviewed reduction of an existing Oda order quantity in a Dot."""
+from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hmac
@@ -20,6 +21,8 @@ PENDING = {"reduction_dispatched", "reduction_readback"}
 FINISHED = {"reduction_verified", "reduction_inactive", "reduction_aborted", "reduction_archived_unknown"}
 ACTIONS = {START, "observe_order_reduction", "approve_order_reduction", "recheck_order_reduction",
            "review_order_reduction_archive", "archive_order_reduction_unknown"}
+MAX_PURCHASE_ROWS = 32
+MAX_CREDIT_ROWS = 32
 
 
 def remaining_quantity(value):
@@ -90,11 +93,13 @@ def receipt(record, value, key):
     order_id = target["order_id"]
     readback = record["status"] == "reduction_readback"
     extra = ("original_tab_retired",) if readback else ("remove_items_url", "modifiable_until")
-    goods, binding, total, tracking = signed_order(value, key, order_id, extra, readback=readback,
+    ledger, binding, total, tracking = signed_order(value, key, order_id, extra, readback=readback,
                                                    allow_effective_difference=readback)
     if not readback and value["receipt"]["remove_items_url"] != form_url(order_id):
         raise ValueError("the original order has no eligible Oda item removal")
-    return goods, binding, total, tracking
+    if not readback and len(ledger.credits) >= MAX_CREDIT_ROWS:
+        raise ValueError("the Oda receipt has no room to verify another credit")
+    return ledger, binding, total, tracking
 
 
 def modification_deadline(value, *, default):
@@ -133,8 +138,42 @@ def original_window(binding, observed, *, require_future=True):
     return start, end
 
 
+def verify_receipt_rows(rows, lines, ledger):
+    from hosted_oda_cart import provider_id, require_fields
+
+    observed, expected = Counter(), Counter()
+    names = {}
+    for pid, line in ledger.purchases.items():
+        names.setdefault(line["name"], []).append(pid)
+    for line in lines:
+        amount = int(Decimal(line["totalGrossAmount"]) * 100) if ledger.credits else None
+        expected[(line["product"]["id"], line["product"]["name"], line["quantity"], amount)] += 1
+    for row in rows:
+        fields = ("product_id", "name", "quantity")
+        if ledger.credits:
+            fields += ("amount_ore",)
+            if isinstance(row, dict) and type(row.get("quantity")) is int and row["quantity"] < 0:
+                fields += ("label",)
+        require_fields(row, fields)
+        pid, name, count = row["product_id"], row["name"], row["quantity"]
+        if not isinstance(name, str) or type(count) is not int or not 0 < abs(count) <= 1_000_000:
+            raise ValueError("the visible Oda order lines are ambiguous")
+        if ledger.credits:
+            if type(row["amount_ore"]) is not int or count < 0 and row["label"] != "Fjernet":
+                raise ValueError("verify the signed Oda line amount and visible removal label")
+            # Some receipt rows expose only a name. Never assume an ID when
+            # more than one original product has that name.
+            if pid is None and len(names.get(name, [])) == 1:
+                pid = names[name][0]
+        if not provider_id(pid):
+            raise ValueError("the visible Oda order lines are ambiguous")
+        observed[(pid, name, count, row.get("amount_ore"))] += 1
+    if observed != expected:
+        raise ValueError("the complete visible Oda receipt disagrees with the official order")
+
+
 def signed_order(value, key, order_id, extra_fields, *, readback, allow_effective_difference=False):
-    from hosted_oda_cart import address_selection, provider_id, require_fields
+    from hosted_oda_cart import address_selection, require_fields
 
     browser = value["receipt"]
     fields = ("url", "browser_id", "tab_id", "order_number", "address_edit_path", "address_label",
@@ -142,7 +181,8 @@ def signed_order(value, key, order_id, extra_fields, *, readback, allow_effectiv
     require_fields(browser, (*fields, *extra_fields))
     order = verified_provider_result(value["order"])
     arguments = {"order_number": order_id}
-    hosted_oda.orders_view("get_order", order, arguments)
+    hosted_oda.require_order_number(order, order_id)
+    hosted_oda.order_row(order)
     tracking = hosted_oda.orders_view("order_tracking", verified_provider_result(value["tracking"]), arguments)["status"]
     selected = address_selection(value["addresses"])["selected"]
     slot = order.get("deliverySlotDisplay")
@@ -161,33 +201,23 @@ def signed_order(value, key, order_id, extra_fields, *, readback, allow_effectiv
     if not readback and tracking != "paid_and_modifiable":
         raise ValueError("the original Oda order is no longer paid and modifiable")
     products = order["products"]
-    if (len(products) > 32 or not isinstance(browser["rows"], list) or len(browser["rows"]) != len(products)
+    if (len(products) > MAX_PURCHASE_ROWS + MAX_CREDIT_ROWS or not isinstance(browser["rows"], list)
+            or len(browser["rows"]) != len(products)
             or not products and not (readback and tracking in {"delivered", "cancelled"})):
         raise ValueError("observe every original Oda order line")
-    goods = {}
-    for item in products:
-        line = hosted_oda.cart_line(item)
-        identity, name = line["product"]["id"], line["product"]["name"]
-        if identity in goods or not provider_id(line["quantity"]):
-            raise ValueError("Oda order lines require unique product IDs and positive whole quantities")
-        effective = effective_quantity(item)
-        if effective is not None and effective != line["quantity"] and not allow_effective_difference:
+    lines = [hosted_oda.product_line(item, signed=True) for item in products]
+    ledger = hosted_oda.order_ledger(lines)
+    if len(ledger.purchases) > MAX_PURCHASE_ROWS or len(ledger.credits) > MAX_CREDIT_ROWS:
+        raise ValueError("the Oda receipt exceeds the bounded purchase or credit history")
+    for pid, effective in reported_quantities(products, ledger).items():
+        if effective is not None and effective != ledger.goods[pid]["quantity"] and not allow_effective_difference:
             raise ValueError("the original Oda ordered and effective quantities differ")
-        goods[identity] = {"name": name, "quantity": line["quantity"], "amount_ore": money_cents(line["totalGrossAmount"])}
-    observed = {}
-    for row in browser["rows"]:
-        require_fields(row, ("product_id", "name", "quantity"))
-        if (not provider_id(row["product_id"]) or not provider_id(row["quantity"])
-                or row["product_id"] in observed):
-            raise ValueError("the visible Oda order lines are ambiguous")
-        observed[row["product_id"]] = (row["name"], row["quantity"])
-    if observed != {pid: (line["name"], line["quantity"]) for pid, line in goods.items()}:
-        raise ValueError("the complete visible Oda receipt disagrees with the official order")
+    verify_receipt_rows(browser["rows"], lines, ledger)
     binding = {"browser_id": browser["browser_id"], "tab_id": browser["tab_id"],
                "address": physical_address_fingerprint(browser["address_label"], key), "address_id": selected,
                "delivery_date": browser["delivery_date"], "delivery_display": browser["delivery_display"],
                "provider_slot": slot}
-    return goods, binding, browser["total_ore"], tracking
+    return ledger, binding, browser["total_ore"], tracking
 
 
 def review_form(record, form, goods, binding, total):
@@ -198,7 +228,7 @@ def review_form(record, form, goods, binding, total):
     line = goods.get(identity)
     if line is None or line["quantity"] <= remaining:
         raise ValueError("select a lower remaining quantity of an exact Oda product")
-    if not remaining and len(goods) == 1:
+    if not remaining and sum(item["quantity"] > 0 for item in goods.values()) == 1:
         raise ValueError("use the separate Oda cancellation workflow to remove the whole order")
     credit = int((Decimal(line["amount_ore"]) * (line["quantity"] - remaining) / line["quantity"])
                  .quantize(Decimal("1"), rounding=ROUND_HALF_UP))
@@ -259,6 +289,19 @@ def effective_quantity(item):
     return fields[0] if fields else None
 
 
+def reported_quantities(products, ledger):
+    reported = {}
+    credited = {pid for pid, _, _, _ in ledger.credits}
+    for item in products:
+        pid = item["product"]["id"]
+        count = effective_quantity(item)
+        if item["quantity"] > 0:
+            if pid in credited and count is not None and count != ledger.goods[pid]["quantity"]:
+                raise ValueError("the official effective quantity conflicts with the signed Oda credit")
+            reported[pid] = count
+    return reported
+
+
 def unstaged_counts(form, order_id, binding, first, observed, count):
     from hosted_oda_cart import require_fields
 
@@ -277,28 +320,50 @@ def unstaged_counts(form, order_id, binding, first, observed, count):
     return active
 
 
-def effective_readback(target, value, binding, goods, first, observed):
+def reviewed_credit_matches(target, ledger):
+    """Removing exactly the approved credit must recover the original journal."""
+    review = target["review"]
+    issued = (target["product_id"], review["name"], review["previous_quantity"] - target["remaining_quantity"],
+              review["expected_credit_ore"])
+    prior = ledger.credits.copy()
+    if issued not in prior:
+        return False
+    prior.remove(issued)
+    if ledger.history_digest(prior) != target.get("original_credit_history_sha256"):
+        return False
+    # Journals issued before signed credits were supported contain the
+    # original purchase digest, with no separate credit history.
+    return bool(prior) or hosted_oda.arguments_digest(ledger.purchases) == target["original_goods_sha256"]
+
+
+def effective_readback(target, value, binding, ledger, first, observed):
     form = value.get("effective_form")
     wanted = target["expected_effective_quantities"]
-    reported = {item["product"]["name"]: effective_quantity(item) for item in value["order"]["products"]}
-    reported_match = all(count is None or count == wanted.get(name) for name, count in reported.items())
-    current_hash = hosted_oda.arguments_digest(goods)
-    if form is None:
-        return (False, reported_match, current_hash == target["expected_goods_sha256"])
-    active = unstaged_counts(form, target["order_id"], binding, first, observed, len(wanted))
+    goods = ledger.goods
+    reported = reported_quantities(value["order"]["products"], ledger)
+    reported_match = all(count is None or count == wanted.get(goods[pid]["name"]) for pid, count in reported.items())
+    active = unstaged_counts(form, target["order_id"], binding, first, observed, len(wanted)) if form is not None else None
     effective_match = active == wanted and reported_match
+    if ledger.credits or "original_credit_history_sha256" in target:
+        # A wholly credited purchase stays visible in the ledger. The old
+        # expected goods digest omits the removed target.
+        after = {pid: line for pid, line in goods.items() if pid != target["product_id"] or line["quantity"]}
+        goods_match = (reviewed_credit_matches(target, ledger)
+                       and hosted_oda.arguments_digest(after) == target["expected_goods_sha256"])
+        return effective_match, reported_match, goods_match
+    current_hash = hosted_oda.arguments_digest(goods)
     return (effective_match, reported_match,
             current_hash == target["expected_goods_sha256"]
             or effective_match and current_hash == target["original_goods_sha256"])
 
 
-def effective_goods_unchanged(order_id, value, binding, goods, first, observed, *, require_positive):
-    products = value["order"]["products"]
-    quantities = [effective_quantity(item) for item in products]
-    if any(count is not None and count != item["quantity"] for item, count in zip(products, quantities)):
+def effective_goods_unchanged(order_id, value, binding, ledger, first, observed, *, require_positive):
+    goods = ledger.goods
+    quantities = reported_quantities(value["order"]["products"], ledger)
+    if any(count is not None and count != goods[pid]["quantity"] for pid, count in quantities.items()):
         return False
     if "effective_form" not in value:
-        return not require_positive or None not in quantities
+        return not require_positive or None not in quantities.values()
     counts = unstaged_counts(value["effective_form"], order_id, binding, first, observed, len(goods))
     return len(counts) == len(goods) and counts == {line["name"]: line["quantity"] for line in goods.values()}
 
@@ -340,7 +405,7 @@ def archive_read(record, value, kind, make_frame):
     return False
 
 
-def observe_archive(record, value, kind, phase, goods, binding, tracking, total, first, observed, *, move_effective_verified=None):
+def observe_archive(record, value, kind, phase, ledger, binding, tracking, total, first, observed, *, move_effective_verified=None):
     from hosted_oda_cart import now, require_fields
 
     target = record[kind]
@@ -352,13 +417,14 @@ def observe_archive(record, value, kind, phase, goods, binding, tracking, total,
         stamp = hosted_oda.response_time(target["dispatch_expires_at"])
         expected_window = [instant.isoformat() for instant in original_window(target["binding"], stamp, require_future=False)]
     if (tracking not in {"paid_and_modifiable", "paid_and_not_modifiable"} or total != baseline["total_ore"]
-            or hosted_oda.arguments_digest(goods) != baseline["goods_sha256"]
+            or hosted_oda.arguments_digest(ledger.goods) != baseline["goods_sha256"]
+            or ledger.history_digest(ledger.credits) != target.get("original_credit_history_sha256", baseline.get("credit_history_sha256"))
             or [instant.isoformat() for instant in original_window(binding, observed, require_future=False)] != expected_window):
         raise ValueError("the original Oda order, goods, total and delivery must all match the archive review")
     if kind == "move" and "effective_quantities" in baseline:
         quantities_verified = move_effective_verified is True
     else:
-        quantities_verified = effective_goods_unchanged(target["order_id"], value, binding, goods, first, observed, require_positive=True)
+        quantities_verified = effective_goods_unchanged(target["order_id"], value, binding, ledger, first, observed, require_positive=True)
     if not quantities_verified:
         raise ValueError("the original Oda effective quantity of every product must be directly verified")
     evidence = value.get("merchant_status")
@@ -417,7 +483,8 @@ def observe(record, value, key):
         fields += ("effective_form",)
     require_fields(value, fields if status == "reduction_readback" else (*fields, "form"))
     first, observed = bound_times(record, record["frame"], value, key, "observed_at")
-    goods, binding, total, tracking = receipt(record, value, key)
+    ledger, binding, total, tracking = receipt(record, value, key)
+    goods = ledger.goods
     target = record["reduction"]
     if status == "reduction_readback":
         before = target["binding"]
@@ -434,8 +501,8 @@ def observe(record, value, key):
             same_window = [start.isoformat(), end.isoformat()] == target["original_window"]
         except (ValueError, HouseholdError):
             same_window = False
-        effective, reported_match, goods_match = effective_readback(target, value, binding, goods, first, observed)
-        verified = {"target_quantity": effective or bool("effective_form" not in value and line and reported_match
+        effective, reported_match, goods_match = effective_readback(target, value, binding, ledger, first, observed)
+        verified = {"target_quantity": effective or bool("effective_form" not in value and line and reported_match and line["quantity"] > 0
                                                           and line["quantity"] == target["remaining_quantity"]),
                     "all_order_lines_and_amounts": goods_match,
                     "order_total": total == target["review"]["expected_total_ore"], "delivery": same_window}
@@ -443,13 +510,13 @@ def observe(record, value, key):
         target["last_readback"] = {"observed_at": observed.isoformat(), "tracking": tracking,
                                    "verified": verified, "observed_target_quantity": (target["remaining_quantity"] if effective
                                                                                        else line["quantity"] if line else None),
-                                   "quantity_scope": "effective_form" if effective else "ordered_receipt"}
+                                   "quantity_scope": "effective_form" if effective else "signed_receipt" if ledger.credits else "ordered_receipt"}
         if matched and tracking in {"paid_and_modifiable", "paid_and_not_modifiable", "picking", "shipped", "delivered"}:
             record["status"] = "reduction_verified"
         elif tracking in {"cancelled", "delivered"}:
             record["status"] = "reduction_inactive"
         elif archive_phase:
-            observe_archive(record, value, "reduction", archive_phase, goods, binding, tracking, total, first, observed)
+            observe_archive(record, value, "reduction", archive_phase, ledger, binding, tracking, total, first, observed)
             return False
         else:
             record.pop("frame")
@@ -467,10 +534,14 @@ def observe(record, value, key):
     if not first <= initial_observed <= observed:
         raise ValueError("read every effective Oda quantity in this frame before staging the reduction")
     review["modifiable_until"] = deadline.isoformat() if provider_reported else None
-    digest = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "account": record["account"],
-                                         "binding": binding, "goods": goods, "review": review})
+    facts = {"operation_id": record["operation_id"], "account": record["account"], "binding": binding, "goods": goods, "review": review}
+    if ledger.credits:
+        facts["credit_history_sha256"] = ledger.history_digest(ledger.credits)
+    digest = hosted_oda.arguments_digest(facts)
     checked = now()
     if status == "reduction_read":
+        if ledger.credits:
+            target["original_credit_history_sha256"] = facts["credit_history_sha256"]
         target.update(review=review, review_digest=digest, binding=binding, expected_goods_sha256=after,
                       original_goods_sha256=hosted_oda.arguments_digest(goods), expected_effective_quantities=wanted,
                       original_window=[start.isoformat(), end.isoformat()],

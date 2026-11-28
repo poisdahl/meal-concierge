@@ -80,11 +80,14 @@ windows and orders when the official Oda plugin is callable in the Dot.
 It can also [shop a saved planning menu](#oda-saved-menu-shopping) into an
 owner-designated cart, preserve existing items and reserve a reviewed delivery
 window in a new cart. A test Dot completed saved-card checkout, Dot-initiated
-Vipps checkout and an eligible item addition with phone approval. Follow the
-[hosted Oda setup](#oda-cart-reads) and [Vipps workflow](#dot-initiated-vipps).
-[Existing-order reductions and delivery moves](#oda-reductions-and-delivery-moves)
-have fixture coverage. Both require the signed-in Oda browser to expose the exact
-order controls and receipt fields. A live reduction reached the removal preview.
+Vipps checkout and an eligible item addition with phone approval. The Dot
+moved a paid order to another delivery window, verified its unchanged total
+and goods, and then reduced one product from two packages to one. Oda showed
+the reduction and credit in the signed-in receipt and official order response.
+The build used for submission stopped during reduction readback on the signed
+credit row. The test order was cancelled and the cart was verified empty.
+Follow the [hosted Oda setup](#oda-cart-reads), [Vipps workflow](#dot-initiated-vipps)
+and [order change and credit readback steps](#oda-reductions-and-delivery-moves).
 The planning installation can also
 search the [public MENY catalog](#public-meny-catalog).
 
@@ -769,7 +772,9 @@ Use the original hosted Oda household and the same signed-in cloud browser
 account as the official app. These operations share the `hosted-cart
 OPERATION_UUID` journal with cart writes and checkout. Reopen the exact order
 and verify available changes first. Keep the issuing program while an order
-change is unresolved. `status` and a repeated start are historical views.
+change is unresolved. An expired reduction already in readback can use the
+compatible update procedure below. `status` and a repeated start are historical
+views.
 
 Send the selected official `get_delivery_addresses` projection in
 `authorized_addresses` and the exact `order_id` in the start request.
@@ -783,6 +788,15 @@ the app's structured order and tracking. Supply `receipt.url`,
 receipt and official order refer to the same customer, order and window.
 Never publish these records. Before a write, use `modifiable_until` from the
 merchant when shown or `null` if the receipt omits it.
+
+When Oda shows an original purchase and a separate **Fjernet** credit, return
+all visible purchase and credit rows from the same receipt. Each row includes
+its exact visible `name`, signed `quantity` and signed integer `amount_ore`.
+Add `label:"Fjernet"` on each credit row. Use `product_id:null` if no numeric
+product ID appears in the visible receipt. The runner matches a missing ID
+by a unique exact product name across the original official purchases, then
+compares every signed quantity and amount. Obtain the browser rows from the
+receipt itself. The official app supplies the separate `order` observation.
 
 - To reduce one product, start with
   `begin_order_reduction`, exact `product_id` and `remaining_quantity`. The
@@ -802,9 +816,9 @@ merchant when shown or `null` if the receipt omits it.
   `approved_credit_ore` in `approve_order_reduction`. Re-read the original
   order and form. Use a fresh final permit once and recheck its complete
   dialog and quantities at the actual click. After the permit expires use
-  `recheck_order_reduction` for fresh readback. If the historical ordered
-  quantity remains on the receipt, use the merchant's freshly opened, unstaged
-  removal form as affirmative effective-quantity evidence. Supply
+  `recheck_order_reduction` for fresh readback. Use the merchant's freshly
+  opened, unstaged removal form when the signed receipt leaves the effective
+  quantity unclear. Supply
   `effective_form` with `url`, `browser_id`, `tab_id`, `observed_at`,
   `unstaged:true`, `credit_ore:0`, and complete `rows` of `name` and `quantity`.
   A whole-line removal requires an explicit zero in that form. Missing
@@ -982,9 +996,15 @@ are missing, refresh the original ChatGPT plugin connection, attach the same
 entry again and verify a fresh read on the approved account. Compare the
 connection with [Oda’s current specification](https://oda.com/mcp/manifest/).
 Finish any active Oda cart or order change before updating or rolling back.
-The [order change workflows](#oda-reductions-and-delivery-moves) require their
-issuing builds. Use the matching defer procedure for a supported uncertain
-cart or checkout ending.
+Use the matching defer procedure for a supported uncertain cart or checkout
+ending. A reduction blocked on a signed credit row can use the staged update
+procedure from a release that supports signed reduction readback. Wait for the
+original click permit to expire and use `recheck_order_reduction` in the
+issuing build to reach `reduction_readback`. From the compatible checkout,
+prepare and update the same household, then use `recheck_order_reduction` with
+the original operation UUID to obtain a fresh read. The original account,
+review and write guard stay in the journal. New checkout or order changes wait
+for original reconciliation.
 
 Use `install.sh doctor --home ABSOLUTE_HOME` to diagnose installation markers and
 version mismatches. A foreground household does not have a running RPC listener;
