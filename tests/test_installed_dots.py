@@ -100,6 +100,12 @@ class InstalledDotsTests(unittest.TestCase):
         self.assertNotIn(first.name, [row["id"] for row in candidates])
         self.assertEqual(self.native_call("use-current")[0], 1)
         self.assertEqual(install.bounded_json(self.home / installed_dots.PIN), manifest)
+        code, replies = self.native_call("recover-expired-checkout", {"request_id": "00000000-0000-4000-8000-000000000001",
+                                           "request": {"operation": "checkout", "action": "prepare_native"}})
+        self.assertEqual(code, 1, replies)
+        self.assertIn("only reconciles", replies[-1]["error"])
+        self.assertEqual(install.bounded_json(self.home / installed_dots.PIN), manifest)
+        self.assertEqual(json.loads(statefile.read_text()), state)
         # An old program can still be independently verified against the pin.
         guide_path = first / "docs/dots.md"
         before_guide = guide_path.read_bytes()

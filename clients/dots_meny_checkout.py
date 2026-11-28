@@ -15,7 +15,8 @@ ACTIONS = {"prepare_native", "submit_native", "request_vipps", "reconcile_native
 FINISHED = {"checkout_confirmed", "checkout_not_submitted", "checkout_order_cancelled", "checkout_order_delivered_unverified",
             "checkout_archived_unknown"}
 UNKNOWN_READS = {"observe_meny_payment_outcome", "read_meny_checkout_history", "verify_observation_context",
-                 "delivery_context", "get_cart"}
+                 "delivery_context", "get_cart", "observe_expired_meny_vipps"}
+HISTORY_ARGUMENTS = {"page": 1, "limit": 1000}
 READS_BY_ACTION = {
     "request_vipps": {"observe_meny_vipps_form", "send_meny_vipps_request", "observe_meny_payment_outcome"},
     "reconcile_native": {"observe_meny_payment_outcome", "read_meny_checkout_receipt"},
@@ -34,7 +35,10 @@ def validate(request):
         fields.add("review_digest")
     if action == "accept_unknown":
         fields |= {"recovery_digest", "owner_accepted_unknown", "original_executor_stopped", "no_payment_or_submission_pending"}
-    dots.object_fields(request, fields, fields)
+        if "observation_tab_id" in request:
+            fields.add("owner_confirmed_vipps_unapproved")
+    allowed = fields | {"observation_tab_id"} if action in RECOVERY_ACTIONS else fields
+    dots.object_fields(request, allowed, fields)
     if "checkout_id" in request and not edit.canonical_uuid(request["checkout_id"]):
         raise ValueError("use the exact original MENY checkout reference")
     if action == "submit_native" and (not edit.fingerprint(request["review_digest"]) or not edit.amount(request["approved_reservation_ore"])):
@@ -44,10 +48,13 @@ def validate(request):
     if action == "accept_unknown" and (not edit.fingerprint(request["recovery_digest"]) or any(request[key] is not True for key in
             ("owner_accepted_unknown", "original_executor_stopped", "no_payment_or_submission_pending"))):
         raise ValueError("the owner must accept the exact unknown checkout after all payment and submission activity has stopped")
+    if action == "accept_unknown" and "observation_tab_id" in request and request["owner_confirmed_vipps_unapproved"] is not True:
+        raise ValueError("the owner must confirm the original MENY Vipps request was never approved")
 
 
-def history(host):
-    result = host.exchange("read_meny_checkout_history", {"page": 1, "limit": 1000})
+def history(host, read=None):
+    arguments = ("read_meny_checkout_history", HISTORY_ARGUMENTS)
+    result = host.exchange(*arguments) if read is None else read(*arguments)[0]
     fields = {"source_origin", "source_path", "authenticated", "account_sha256", "ready", "order_ids", "empty_verified",
               "page", "newest_first", "unfiltered", "rows_complete", "rendered_row_count"}
     dots.object_fields(result, fields, fields)
@@ -72,7 +79,8 @@ def view(record):
     return {**payment.view(record), "status": record["status"], "checkout_id": record["checkout_id"],
             **{field: record[field] for field in ("quote", "review_digest", "expires_at", "order_id",
                    "confirmation_observed_at", "unknown_review", "original_dispatch_outcome", "payment_outcome",
-                   "order_creation", "replay_authorized", "recovery_accepted_at", "reservation_ore") if field in record}}
+                   "order_creation", "replay_authorized", "recovery_accepted_at", "reservation_ore",
+                   "owner_confirmed_vipps_unapproved") if field in record}}
 
 
 def handle(host, store, request, command_id):
@@ -162,29 +170,36 @@ def recover_unknown(host, store, record, request):
     quote = record["quote"]
     merchant = record["merchant"]
     now = datetime.now(timezone.utc)
+    observation_tab = request.get("observation_tab_id")
     if ("order_id" in record or "confirmation_observed_at" in record or merchant.get("ending") == "not_dispatched"
             or "original_cart_sha256" not in merchant or request["review_digest"] != record["review_digest"]
-            or not payment.retirement_window_expired(record) or now < dots.timestamp(quote["delivery"]["end_at"])):
+            or not payment.retirement_window_expired(record)
+            or observation_tab is None and now < dots.timestamp(quote["delivery"]["end_at"])):
         raise HouseholdError("unknown checkout recovery requires the original complete baseline, expired payment leases and ended delivery")
     accept = request["action"] == "accept_unknown"
     previous = record.get("unknown_review") or {}
     if accept and (request["recovery_digest"] != previous.get("recovery_digest") or now >= dots.timestamp(previous["expires_at"])):
         raise HouseholdError("obtain and accept the exact current unknown checkout recovery review")
-    value, record, observed = payment.observe(host, STATE_KEY, record, record["checkout_id"], (quote["reservation_ore"],))
-    if value["status"] == "merchant_confirmed":
-        attached = attach_confirmation(store, record, value["order_id"], observed)
-        return {**view(attached), "payment_state": "merchant_confirmed", "next_action": "reconcile_native"}
-    if value["status"] != "shop_readback":
-        raise HouseholdError("the original checkout has an open payment; reconcile it before navigating")
-    host.verify_original_account()
-    orders = history(host)
+    if observation_tab is not None:
+        observed = expired_gateway(host, record)
+        orders, address, cart = host.expired_checkout_reads(observation_tab)
+        source = "original_vipps_timeout"
+    else:
+        value, record, observed = payment.observe(host, STATE_KEY, record, record["checkout_id"], (quote["reservation_ore"],))
+        if value["status"] == "merchant_confirmed":
+            attached = attach_confirmation(store, record, value["order_id"], observed)
+            return {**view(attached), "payment_state": "merchant_confirmed", "next_action": "reconcile_native"}
+        if value["status"] != "shop_readback":
+            raise HouseholdError("the original checkout has an open payment; reconcile it before navigating")
+        host.verify_original_account()
+        orders, address, cart = history(host), delivery.context(host), host.call("get_cart", {})
+        host.verify_original_account()
+        source = "shop_readback"
     original_orders = merchant["before_orders"]
     added = len(orders) - len(original_orders)
     if added < 0 or orders[added:] != original_orders:
         raise HouseholdError("the complete original MENY history anchor is missing or reordered; keep the original checkout")
     candidates = orders[:added]
-    address = delivery.context(host)
-    cart = host.call("get_cart", {})
     goods = cart_digest(cart)
     selected = (cart["delivery"] or {}).get("display")
     expected = meny_delivery_window_identity(quote["delivery"]["display"])
@@ -195,16 +210,21 @@ def recover_unknown(host, store, record, request):
             or any(window not in (None, expected) for window in windows)
             or (windows[0] != windows[1] and not (empty_after_new_orders and windows[1] is None))):
         raise HouseholdError("verify the original MENY address, ordinary cart, amounts and expired delivery selection")
-    host.verify_original_account()
+    if observation_tab is not None and (candidates or not original_cart):
+        raise HouseholdError("early MENY checkout recovery needs unchanged complete order history and cart")
     current = {"candidate_count": len(candidates), "candidate_ids_sha256": delivery.digest(candidates),
                "complete_history_unchanged": not candidates, "original_cart_unchanged": original_cart,
-               "cart_scope": "original_cart" if original_cart else "empty_ordinary_cart",
-               "expired_delivery_still_selected": windows[0] is not None}
+               "cart_scope": "original_cart" if original_cart else "empty_ordinary_cart"}
+    current["original_delivery_still_selected" if observation_tab is not None else "expired_delivery_still_selected"] = windows[0] is not None
     facts = {"checkout_id": record["checkout_id"], "review_digest": record["review_digest"],
-             "shop_status": value["status"], "no_payment_pending": value["no_payment_pending"],
+             "shop_status": source,
              "account": record["account"], "tab": host.config["browser_binding"]["tab_id"], "merchant_call_id": merchant["call_id"],
              "history_sha256": delivery.digest(orders), "cart_sha256": goods, "address_sha256": address["address_sha256"],
              **current}
+    if observation_tab is not None:
+        facts["observation_tab"] = observation_tab
+    else:
+        facts["no_payment_pending"] = True
     proof = delivery.digest(facts)
     if accept:
         if (proof != previous["proof_sha256"] or observed <= dots.timestamp(previous["observed_at"])
@@ -213,15 +233,35 @@ def recover_unknown(host, store, record, request):
         updated = {**record, "status": "checkout_archived_unknown", "original_dispatch_outcome": "unknown",
                    "payment_outcome": "unknown", "order_creation": "unknown", "replay_authorized": False,
                    "recovery_accepted_at": observed.isoformat(), "acceptance_command_id": host.command_id}
+        if observation_tab is not None:
+            updated["owner_confirmed_vipps_unapproved"] = True
         payment.replace(store, STATE_KEY, record, updated, release=record["checkout_id"], archive_attempt=record["checkout_id"])
     else:
         review = {"proof_sha256": proof, "observed_at": observed.isoformat(), "order_count": len(orders),
-                  "no_payment_pending": True, **current,
-                  "expires_at": (observed + timedelta(minutes=5)).isoformat()}
+                  **current, "expires_at": (observed + timedelta(minutes=5)).isoformat()}
+        review["terminal_gateway_verified" if observation_tab is not None else "no_payment_pending"] = True
         review["recovery_digest"] = delivery.digest(review)
         updated = {**record, "unknown_review": review}
         payment.replace(store, STATE_KEY, record, updated)
     return view(updated)
+
+
+def expired_gateway(host, record):
+    binding = host.config["browser_binding"]
+    phone, merchant = record.get("phone") or {}, record["merchant"]
+    if (record["tab"] != binding["tab_id"] or merchant.get("ending") != "dispatched"
+            or phone.get("ending") != "dispatched" or "request_observed_at" not in phone
+            or not edit.fingerprint(phone.get("location_sha256"))):
+        raise HouseholdError("early recovery requires the original acknowledged MENY Vipps request and tab")
+    identity = {"merchant_call_id": merchant["call_id"], "phone_call_id": phone["call_id"],
+                "location_sha256": phone["location_sha256"], "tab_id": record["tab"]}
+    facts, observed = host.exchange("observe_expired_meny_vipps", {"checkout_id": record["checkout_id"], **identity},
+                                   observation_time=True)
+    expected = {**identity, "origin": payment.ORIGIN, "path": payment.PATH,
+                "message": "Oh no, your payment timed out.", "request_pending": False}
+    if facts != expected or facts["request_pending"] is not False:
+        raise HouseholdError("verify the explicit timeout on the original MENY Vipps gateway")
+    return observed
 
 
 def attach_confirmation(store, record, order_id, observed):

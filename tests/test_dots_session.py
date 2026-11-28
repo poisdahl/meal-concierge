@@ -2622,6 +2622,88 @@ raise SystemExit(client.main())
         self.assertIsNone(self.state()["pending_checkout"])
         self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 0))
 
+    def test_native_meny_checkout_timeout_requires_original_gateway_and_an_unchanged_account(self):
+        live, ordinary = self.native_checkout_host()
+        review = self.call({"operation": "checkout", "action": "prepare_native"}, host=ordinary)[1]["result"]
+        ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
+        submit = {**ref, "action": "submit_native", "review_digest": review["review_digest"], "approved_reservation_ore": 6900}
+        self.assertEqual(self.call(submit, host=ordinary)[0], 0)
+        phone = {**ref, "action": "request_vipps"}
+        self.assertEqual(self.call(phone, host=ordinary)[0], 0)
+        self.assertEqual(self.call({**ref, "action": "reconcile_native"}, host=ordinary)[0], 0)
+        state = self.state()
+        record = state["native_meny_checkout"]
+        for stage in ("merchant", "phone"):
+            record[stage]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        (self.root / "state/state.json").write_text(json.dumps(state))
+
+        observation_tab = "synthetic-expiry-observation"
+        account = {key: self.binding[key] for key in ("account_sha256", "cart_context_sha256")}
+        freshness = {"correct_gateway": False}
+
+        def recovery(frame):
+            operation = frame["operation"]
+            if operation == "observe_expired_meny_vipps":
+                self.assertEqual(frame["browser_binding"], self.binding)
+                identity = {key: frame["arguments"][key] for key in ("merchant_call_id", "phone_call_id", "location_sha256", "tab_id")}
+                if not freshness["correct_gateway"]:
+                    identity["location_sha256"] = "f" * 64
+                return self.native_payment_reply(frame, {**identity, "origin": "https://api.vipps.no",
+                    "path": "/dwo-api-application/v1/deeplink/vippsgateway", "request_pending": False,
+                    "message": "Oh no, your payment timed out."})
+            self.assertEqual(frame["scope"], "current_account_observation")
+            self.assertEqual(frame["browser_binding"]["tab_id"], observation_tab)
+            if operation == "verify_observation_context":
+                result = {**account, "authenticated": True, "new_cart": True}
+            else:
+                observed = ordinary(frame)["result"]
+                if operation == "get_cart":
+                    observed = {"source_url": "https://meny.no/varer", "new_cart": True, "snapshot": observed}
+                result = {"verified_context": {**account, "account_verified_before_and_after": True}, "observation": observed}
+            return {**self.native_payment_reply(frame, result), "browser_binding": frame["browser_binding"]}
+
+        check = {**ref, "action": "review_unknown", "review_digest": review["review_digest"], "observation_tab_id": observation_tab}
+
+        def recover(request):
+            return self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()), "request": request}, recovery)
+
+        self.assertEqual(recover({**check, "observation_tab_id": self.binding["tab_id"]})[0], 1)
+        self.assertEqual(recover({"operation": "checkout", "action": "prepare_native"})[0], 1)
+        self.assertEqual(recover(check)[0], 1)
+        freshness["correct_gateway"] = True
+        live["history"].insert(0, "123459")
+        self.assertEqual(recover(check)[0], 1)
+        live["history"].pop(0)
+        code, prepared = recover(check)
+        self.assertEqual(code, 0, prepared)
+        observed = prepared["result"]["unknown_review"]
+        self.assertTrue(observed["terminal_gateway_verified"])
+        self.assertTrue(observed["complete_history_unchanged"])
+        self.assertIsNotNone(self.state()["pending_checkout"])
+        accept = {**check, "action": "accept_unknown", "recovery_digest": observed["recovery_digest"],
+                  "owner_accepted_unknown": True, "original_executor_stopped": True, "no_payment_or_submission_pending": True,
+                  "owner_confirmed_vipps_unapproved": True}
+        self.assertEqual(recover({**accept, "owner_confirmed_vipps_unapproved": False})[0], 1)
+        self.quantity = 2
+        self.assertEqual(recover(accept)[0], 1)
+        self.quantity = 1
+        code, accepted = recover(accept)
+        self.assertEqual(code, 0, accepted)
+        self.assertEqual(accepted["result"]["status"], "checkout_archived_unknown")
+        self.assertFalse(accepted["result"]["replay_authorized"])
+        self.assertIsNone(self.state()["pending_checkout"])
+        self.assertEqual(self.call(submit, host=ordinary)[0], 1)
+        self.assertEqual(self.call(phone, host=ordinary)[0], 1)
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 1))
+        self.quantity = 0
+        new_edit, _, edit_host = self.meny_edit_host()
+        self.assertEqual(self.call(new_edit, host=edit_host)[0], 0)
+        before = len(self.frames)
+        code, historical = self.call({**ref, "action": "reconcile_native"}, host=ordinary)
+        self.assertEqual(code, 0, historical)
+        self.assertEqual(historical["result"]["observation_scope"], "historical")
+        self.assertEqual(len(self.frames), before)
+
     def test_native_meny_unknown_review_keeps_real_confirmation_and_refuses_legacy_or_open_phone(self):
         live, host = self.native_checkout_host()
         review = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)[1]["result"]

@@ -12,7 +12,8 @@ from runtime_ownership import file_lock
 
 PIN = "native-meny-program.json"
 BOUND_PIN = "native-meny-connected-program.json"
-ACTIONS = ("init", "call", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab", "use-current")
+ACTIONS = ("init", "call", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab", "use-current",
+           "recover-expired-checkout")
 
 
 def pinned_release(home, code_root, pin_name=PIN):
@@ -169,6 +170,9 @@ def launch(home, meta, current, build, action, root):
         return {"ok": True, "status": "native_program_selected", "root": str(root), "build": build}, 0
     # Forward the existing bidirectional host protocol and let the child own stdout.
     child_action = "init-installed" if action == "init" and pin["format"] == 2 else action
+    if action == "recover-expired-checkout":
+        # Only the specialised recovery command runs from current. The original pin stays intact.
+        release = current
     result = subprocess.run([release / "venv/bin/python", "-I", "-B", release / "clients/dots_session.py",
                              child_action, "--root", root])
     if action == "init" and result.returncode == 0:

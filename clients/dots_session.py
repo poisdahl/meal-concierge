@@ -511,6 +511,13 @@ class NativeHost:
                 or proof["authenticated"] is not True or proof["new_cart"] is not True):
             raise HouseholdError("the original MENY account and ordinary cart context could not be verified")
 
+    def expired_checkout_reads(self, tab_id):
+        read = verify_observation(self.reader, self.config["browser_binding"], tab_id, deadline=self.deadline)
+        orders = dots_meny_checkout.history(self, read=read)
+        address = dots_meny_delivery.context(DeliveryObservation(read))
+        cart, _ = read_observation_cart(read)
+        return orders, address, cart
+
     def select_delivery(self, record, started):
         review, monotonic_now = record["review"], time.monotonic()
         expiry = min(dots.timestamp(record["expires_at"]), dots.timestamp(review["window"]["start_at"]))
@@ -862,7 +869,7 @@ def lock_core_files(stack, state, *, new=False):
 
 
 def application(root, config, reader, command_id, deadline, *, new=False, request=None, active_config=None,
-                ownership_root=None, before_claim=None):
+                ownership_root=None, before_claim=None, observation_tab=None):
     state = root / "state"
     if not new:
         dots.existing_root(state)
@@ -873,7 +880,7 @@ def application(root, config, reader, command_id, deadline, *, new=False, reques
         active = config if active_config is None else active_config
         active_tab = active["browser_binding"]["tab_id"] if active != config else None
         native_ownership(stack, root if ownership_root is None else ownership_root, config, new=new,
-                         active_tab=active_tab, before_claim=before_claim)
+                         active_tab=active_tab, observation_tab=observation_tab, before_claim=before_claim)
         lock_core_files(stack, state, new=new)
         store = StateStore(state, {"household": config["household"], "provider": "meny"})
         if new:
@@ -1128,8 +1135,11 @@ def legacy_reset_digest(state, config, saved):
     return dots.digest(dots.encoded(pending))
 
 
-def observation_exchange(reader, command_id, target, operation, arguments):
-    deadline = time.monotonic() + 120
+def observation_exchange(reader, command_id, target, operation, arguments, *, deadline=None):
+    max_deadline = time.monotonic() + 120
+    deadline = min(deadline, max_deadline) if deadline is not None else max_deadline
+    if deadline <= time.monotonic():
+        raise HouseholdError("native host observation deadline reached")
     frame = native_frame(command_id, operation, arguments, target, deadline)
     frame["scope"] = "current_account_observation"
     frame["preconditions"] = ["same approved cloud browser on this observation tab",
@@ -1138,8 +1148,8 @@ def observation_exchange(reader, command_id, target, operation, arguments):
     return native_reply(reader, frame, deadline)
 
 
-def observation_reply(reader, command_id, target, identity, operation, arguments):
-    reply, observed_at = observation_exchange(reader, command_id, target, operation, arguments)
+def observation_reply(reader, command_id, target, identity, operation, arguments, *, deadline=None):
+    reply, observed_at = observation_exchange(reader, command_id, target, operation, arguments, deadline=deadline)
     fields = {"verified_context", "observation"}
     dots.object_fields(reply, fields, fields)
     verified = reply["verified_context"]
@@ -1149,17 +1159,17 @@ def observation_reply(reader, command_id, target, identity, operation, arguments
     return reply["observation"], observed_at.isoformat()
 
 
-def verify_observation(reader, binding, tab_id):
+def verify_observation(reader, binding, tab_id, *, deadline=None):
     target = {"origin": binding["origin"], "browser_id": binding["browser_id"], "tab_id": tab_id}
     identity = {key: binding[key] for key in ("account_sha256", "cart_context_sha256")}
     command_id = str(uuid.uuid4())
-    proof, _ = observation_exchange(reader, command_id, target, "verify_observation_context", {})
+    proof, _ = observation_exchange(reader, command_id, target, "verify_observation_context", {}, deadline=deadline)
     if proof != {**identity, "authenticated": True, "new_cart": True} or (
             proof["authenticated"] is not True or proof["new_cart"] is not True):
         raise HouseholdError("replacement tab did not verify the original MENY account and ordinary cart")
 
     def read(operation, arguments):
-        return observation_reply(reader, command_id, target, identity, operation, arguments)
+        return observation_reply(reader, command_id, target, identity, operation, arguments, deadline=deadline)
 
     return read
 
@@ -1534,7 +1544,7 @@ def reconcile_cart_change(app, request):
     return app.handle(request)
 
 
-def command(root, value, reader):
+def command(root, value, reader, *, expired_checkout_only=False):
     dots.object_fields(value, {"request_id", "request"}, {"request_id", "request"})
     command_id = value["request_id"]
     if not isinstance(command_id, str) or str(uuid.UUID(command_id)) != command_id:
@@ -1546,6 +1556,12 @@ def command(root, value, reader):
                    and isinstance(request.get("action"), str) and request["action"] in dots_meny_edit.ACTIONS)
     native_checkout = (isinstance(request, dict) and request.get("operation") == "checkout"
                        and isinstance(request.get("action"), str) and request["action"] in dots_meny_checkout.ACTIONS)
+    observation_tab = None
+    if native_checkout and "observation_tab_id" in request:
+        observation_tab = observation_tab_id(request["observation_tab_id"])
+    if expired_checkout_only and (not native_checkout or request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS
+                                  or observation_tab is None):
+        raise ValueError("this launcher only reconciles a timed-out MENY Vipps checkout")
     order_read = isinstance(request, dict) and (request.get("operation"), request.get("action")) == ("orders", "get")
     if not isinstance(request, dict) or (request.get("operation") not in CORE_OPERATIONS | {"native_cart_policy"}
             and not handoff
@@ -1635,6 +1651,16 @@ def command(root, value, reader):
             return result
         # Fail missing originals BEFORE publishing a new command intent.
         _, saved, active = load_bound_state(root, config_data, config)
+        if (expired_checkout_only or observation_tab is not None) and saved.get("version") != STATE_VERSION:
+            raise ValueError("this MENY timeout recovery requires the original compatible household state version")
+        archived_checkout = (native_checkout and request["action"] in {"reconcile_native", "accept_unknown"}
+                             and dots_meny_payment.archived_unknown(saved, dots_meny_checkout.STATE_KEY,
+                                                                   request["checkout_id"]) is not None)
+        if archived_checkout:
+            observation_tab = None
+        if observation_tab is not None and (active.get("browser_binding") is None
+                                           or observation_tab == active["browser_binding"]["tab_id"]):
+            raise ValueError("keep the original MENY payment tab and use a separate observation tab")
         if request["operation"] == "native_cart_policy":
             validate_cart_policy(request, active)
         apply = (request.get("operation"), request.get("action")) == ("products", "apply")
@@ -1645,7 +1671,8 @@ def command(root, value, reader):
         if (dots_meny_payment.guard_present(saved) and not (native_checkout or native_edit)
                 and request.get("operation") not in CORE_OPERATIONS):
             raise ValueError("reconcile the original MENY payment before another store operation")
-        if dots_meny_edit.active(saved) and (write or enabling_writes or native_delivery or handoff or native_checkout):
+        if dots_meny_edit.active(saved) and (write or enabling_writes or native_delivery or handoff
+                                            or (native_checkout and not archived_checkout)):
             raise ValueError("reconcile the original MENY order edit before another write or handoff")
         if (dots_meny_edit.active(saved)
                 and not native_edit and request["operation"] in {"orders", "catalog", "cart", "delivery", "products"}):
@@ -1662,7 +1689,7 @@ def command(root, value, reader):
         try:
             budget = PRODUCTS_APPLY_BUDGET_SECONDS if apply else 240
             stack, app = application(root, config, reader, command_id, time.monotonic() + budget,
-                                     request=request, active_config=active)
+                                     request=request, active_config=active, observation_tab=observation_tab)
             with stack:
                 rebind = saved.get(TAB_REBIND)
                 if (apply and rebind and "request_sha256" not in rebind
@@ -1720,7 +1747,8 @@ def command(root, value, reader):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "init-installed", "call", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab"))
+    parser.add_argument("action", choices=("init", "init-installed", "call", "inspect-cart", "observe", "reset-legacy-cart",
+                                           "rebind-tab", "recover-expired-checkout"))
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "inspect-cart":
@@ -1745,7 +1773,7 @@ def execute(args, reader):
             elif args.action == "rebind-tab":
                 result = {"ok": True, "result": rebind_tab(args.root, value, reader)}
             else:
-                result = command(args.root, value, reader)
+                result = command(args.root, value, reader, expired_checkout_only=args.action == "recover-expired-checkout")
         emit({"kind": "core_result", **result})
         return 0 if result["ok"] else 1
     except (HouseholdError, OSError, ValueError, TypeError, KeyError, RuntimeError, UnicodeError) as exc:

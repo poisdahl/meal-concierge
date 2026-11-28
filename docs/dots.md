@@ -1632,6 +1632,30 @@ and `review_digest`, the current `recovery_digest`, and all three flags set to
 before archiving the original attempt with outcome unknown. Keep the original
 attempt pending if only a matching history entry is available.
 
+When the original Vipps tab is still available and explicitly says the request
+timed out, you can also review the attempt before its delivery date. Keep that
+tab open and choose a separate tab in the same signed-in cloud browser for the
+MENY reads. Include its `observation_tab_id` in both recovery requests. Use
+`native-meny recover-expired-checkout` from the updated foreground launcher for
+an installed household, or `dots_session.py recover-expired-checkout --root
+ORIGINAL_ROOT` from a verified clean checkout for a standalone household. The
+installed recovery command keeps the original program pin and accepts only
+`checkout.review_unknown` and `checkout.accept_unknown`.
+
+On `observe_expired_meny_vipps`, verify the visible **Oh no, your payment timed
+out.** message in the exact original gateway tab. Return the observed `origin`,
+`path`, `location_sha256`, `tab_id`, `merchant_call_id`, `phone_call_id`,
+`message` and `request_pending:false`. Verify the locally hashed URL matches
+the original request. The separate observation tab supplies a fresh original
+account check, the complete unfiltered first order-history page, the ordinary
+cart and its home-delivery context. The history and full cart baseline must
+both match. If they changed or an order is linked, reconcile that original
+order first. The owner confirms they did not approve the request and that
+the executor, payment and submission activity have stopped. Add
+`owner_confirmed_vipps_unapproved:true` to the acceptance for this path.
+Accept the exact recovery digest only after repeating the evidence. Start a
+fresh, separately authorized checkout with new IDs after the archive is recorded.
+
 For orders, `orders.change_handoff` takes the exact `order_id` and issues
 `review_order_change` on the signed-in tab. Open the original receipt from the
 rendered order list. Supply only `source_origin`, `source_path`,
