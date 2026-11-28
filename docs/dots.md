@@ -762,12 +762,27 @@ Use the shared [recipe delivery workflow](../skill/references/recipe-delivery.md
 to prepare the saved menu and export the frozen PDF to a private directory.
 Use a fresh `recipe_delivery.begin` result with `dispatch:true` for the exact
 job, part and conversation before attaching it once. Open the actual file card.
-Record frozen-file acceptance only when the sender evidence binds the original
-bytes. ChatGPT Library can rewrite PDFs. If staging already shows changed bytes,
-stop the exact-file send. If a rewritten file was posted, report the visible
-result and record `unknown` for the frozen part under its original token. Keep
-the original attempt for reconciliation. For a standalone cover requested in
-chat, export the specific recipe revision’s image and verify the actual card.
+For a PDF, retrieve the file from the actual received attachment or verified
+private file link into a separate local file. Use `recipe_delivery.ack` with
+the original token and structured `evidence` together with
+`call REQUEST_UUID --received-delivery-file ABSOLUTE_DOWNLOADED_FILE`.
+Include `destination` from `recipe_delivery.begin`, the foreground
+`export_request_id` for this frozen part, and `receipt`, a bounded reference
+to the delivered file card or chat message. Set `transport` to
+`native_attachment` or `private_link`. For a link also include
+`owner_only: true` after checking access. The host verifies the actual
+attachment or message, its destination and access. The runner verifies the
+download's size and SHA-256 and rejects the original export or a hard link
+to it before recording an accepted PDF receipt.
+
+ChatGPT Library can rewrite PDFs. Check the staged attachment if the host
+allows it. When the bytes changed before posting, leave the exact job unsent.
+If available and approved, use an existing private file transport whose
+download preserves the original bytes and post its owner-only link to the
+same conversation. Verify access and the download through the posted link.
+If a rewrite was already posted, record its exact-file outcome as `unknown`
+under the original token. For a standalone cover requested in chat, export
+the specific recipe revision’s image and verify the actual card.
 
 For scheduled planning, ask the Dot to use its native scheduler. Give it the
 household binding, exact task, time zone and intended chat. Keep this schedule
@@ -1393,7 +1408,7 @@ Vipps on their phone. Existing owner handoff actions are also available.
    `items_complete`, `item_count`, and all visible packages with
    `identity` and `quantity`.
 
-For an existing item update, follow the item edit review below. Use
+For an existing order update, follow the edit review below. Use
 `orders.change_submit` with the same approval fields as
 `orders.change_approve` to choose the Dot-operated route. The fresh
 `submit_meny_edit` frame grants one **Send oppdatering** click after the
@@ -1428,7 +1443,7 @@ in the shop. Leave any edit or cancellation untouched until the owner takes
 over. Reopen the exact order receipt to verify the result. Replayed command
 receipts are historical and grant no current merchant action.
 
-### Review and verify an item addition to a MENY order
+### Review and verify a MENY order edit
 
 > On your cloud computer, prepare an addition to my exact existing MENY
 > order. Show the complete revised reservation and ask me to approve it.
@@ -1436,38 +1451,51 @@ receipts are historical and grant no current merchant action.
 > I submit it, verify that same order and its item quantities in MENY.
 
 Use the original native cloud household and its bound signed-in browser.
-This flow covers an exact product and positive package quantity on an
-eligible home-delivery order with verifiable package prices. Use the [ordinary
-handoff above](#meny-delivery-and-owner-handoffs) for other changes. Keep the
+Review one change at a time on an eligible home-delivery order with verifiable
+package prices. The same review supports a package addition, a reduction or
+one dated delivery move. Use the [ordinary handoff above](#meny-delivery-and-owner-handoffs)
+for cancellation. Keep the
 reviewed source and original household available until the edit has been
 resolved.
 
 1. Call `orders.change_begin` before entering the merchant’s edit mode.
-   Supply the original `order_id` and `addition` with its exact `product_id`
-   path, complete visible product-and-package `identity` and integer
-   `quantity`. The ordinary cart must be empty. The `read_edit_receipt` frame
+   Supply the original `order_id` and exactly one of `addition`, `reduction`,
+   or `delivery_change`. An item change needs the exact `product_id` path,
+   full visible product-and-package `identity` and integer `quantity`.
+   For a reduction, `quantity` is the number of packages to retain, including
+   zero when another item remains. A delivery move needs the exact dated
+   future `slot_ref`. The ordinary cart must be empty. The `read_edit_receipt` frame
    with `phase: "original"` reads the exact signed-in order. If **Se bestilling**
    opens its receipt with URL parameters, open the canonical HTTPS order path
    without the query or fragment and recheck the displayed order number.
    Record the original edit code, package quantities, address, delivery and
    reservation before staging any change.
-2. When the owner asks you to prepare the exact draft, stage only that
-   addition using MENY’s signed-in shop controls. The CLI cart-write setting
+2. When the owner asks you to prepare the exact draft, use MENY’s signed-in
+   shop controls. For a reduction, call `orders.change_bind_reduction` with
+   `edit_id` before removing or reducing any package. Answer
+   `read_meny_reduction_target` from the original edit with `url`,
+   `authenticated`, `account_sha256`, `order_id`, `edit_code_sha256`,
+   `ordinary_cart: false`, `product_id`, `identity`, and original `quantity`.
+   For a delivery move, get approval for the exact new slot before holding
+   it and report its visible `hold_expires_at` in the checkout review. The
+   CLI cart-write setting
    applies to its own cart operations. Match **Du endrer
    bestilling** to the original order code, verify
-   **Avbryt endring** and leave the address and window selected. Open the
+   **Avbryt endring**. Keep the original address and the reviewed window. Open the
    non-binding checkout review and leave **Send oppdatering** untouched.
    `orders.change_review` takes the `edit_id` and reads the staged review.
    Show the owner the exact goods, every fee and the full reservation. The
-   added product must match its exact checkout path. Compare original lines
+   changed product must match its exact checkout path or be absent for a
+   complete removal. Compare original lines
    by their unique visible product-and-package labels and quantities. The
    signed-in receipt may omit original product paths.
-3. After exact approval, call `orders.change_approve` with `edit_id`,
+3. After exact approval, call `orders.change_submit` for the Dot-operated
+   route or `orders.change_approve` for the private owner handoff. Pass `edit_id`,
    `review_id`, `review_digest` and `approved_reservation_ore`. First answer
    `read_edit_receipt` with `phase: "approval"` from a separate signed-in
    tab of the same cloud browser. Keep the staged checkout on the bound tab.
    Then re-read the bound checkout. Changed prices or fees require a new
-   approval, even if the total is the same. Request the native private owner
+   approval, even if the total is the same. For the owner route, request the native private owner
    handoff only while `owner_handoff_ready` is true and before
    `owner_handoff_admit_by`. The owner checks the exact page and presses
    **Send oppdatering** in MENY. Hand over any actual further Vipps approval.

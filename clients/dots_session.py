@@ -544,7 +544,7 @@ class NativeHost:
             state[dots_meny_delivery.STATE_KEY] = pending
         return pending
 
-    def dispatch_payment(self, key, record, attempt_id, status, stage, operation, arguments, expires):
+    def dispatch_payment(self, key, record, attempt_id, status, stage, operation, arguments, expires, *, payment_expires=None):
         """Persist each one-time control before any native host emission."""
         self.pending_binding(operation)
         binding = self.config["browser_binding"]
@@ -562,9 +562,13 @@ class NativeHost:
         if operation == "submit_meny_checkout":
             evidence["before_orders"] = arguments["before_orders"]
         pending = {**record, "status": status, stage: evidence}
+        if payment_expires is not None:
+            pending["expires_at"] = payment_expires.isoformat()
         guard = dots_meny_payment.guard_for(attempt_id)
         with self.store.locked() as state:
-            occupied = any(state.get(name) for name in dots_meny_delivery.ORDINARY - {"pending_checkout"})
+            order_fence = dots_meny_edit.order_fence(record) if key == dots_meny_edit.STATE_KEY else None
+            occupied = (state.get("order_change") != order_fence
+                        or any(state.get(name) for name in dots_meny_delivery.ORDINARY - {"pending_checkout", "order_change"}))
             delivery_pending = (state.get(dots_meny_delivery.STATE_KEY) or {}).get("status") in dots_meny_delivery.PENDING
             if (state.get(key) != record or stage in record or occupied or delivery_pending
                     or state.get("pending_checkout") != (guard if stage == "phone" else None)
@@ -1239,7 +1243,9 @@ def rebind_tab(root, value, reader):
                 raise HouseholdError("verify the exact original MENY order, retired tab and closed payment for read-only recovery")
         elif native_checkout or checkout_recovery is not None or "original_payment_closed" in value:
             raise HouseholdError("resolve the original MENY operation before replacing its browser tab")
-        if any(saved.get(key) for key in dots_meny_delivery.ORDINARY - {"pending_checkout"}):
+        order_fence = dots_meny_edit.order_fence(edit)
+        if (saved.get("order_change") != order_fence
+                or any(saved.get(key) for key in dots_meny_delivery.ORDINARY - {"pending_checkout", "order_change"})):
             raise HouseholdError("resolve the original MENY operation before replacing its browser tab")
         if dots_meny_edit.active(saved):
             if (edit_recovery != edit["edit_id"] or (edit["status"] == "edit_owner_pending"
@@ -1283,7 +1289,8 @@ def rebind_tab(root, value, reader):
         with store.locked() as state:
             if (state.get("native_config_sha256") != saved["native_config_sha256"]
                     or state.get("pending_checkout") != native_checkout
-                    or any(state.get(key) for key in dots_meny_delivery.ORDINARY - {"pending_checkout"})
+                    or state.get("order_change") != order_fence
+                    or any(state.get(key) for key in dots_meny_delivery.ORDINARY - {"pending_checkout", "order_change"})
                     or (state.get(dots_meny_delivery.STATE_KEY) or {}).get("status") in dots_meny_delivery.PENDING):
                 raise HouseholdError("the original MENY browser configuration changed")
             if history:

@@ -123,12 +123,13 @@ to a new file in a private directory. Pass the
 `recipe_delivery.read` `job_id` and `part_id` using `call REQUEST_UUID
 --delivery-output ABSOLUTE_NEW_FILE`. Match the job, part, digest and requested
 conversation. Start the original part with `recipe_delivery.begin` immediately
-before one native attachment send, with a fresh `dispatch:true`. Inspect the
-actual file card and acknowledge `accepted` only with evidence of the accepted
-frozen bytes, such as the retrieved original file’s verified digest. If staging
-reveals a byte rewrite, stop that exact-file send. If a rewritten card already
-posted, report what opened and acknowledge `unknown` for the original token;
-reconcile that same attempt before any retry. See the
+before one attachment or owner-only private file link, with a fresh
+`dispatch:true`. Inspect the actual file card or link and download the delivered
+file separately. Use `--received-delivery-file` with the original export
+request ID, exact destination and host receipt to acknowledge an accepted PDF.
+If staging reveals a byte rewrite, use a verified private link if available.
+If a rewritten card already posted, report what opened and acknowledge
+`unknown` for the original token. Reconcile that attempt before retrying. See the
 [native delivery contract](recipe-delivery.md#native-chat-or-an-unmanaged-supported-sender).
 
 For a standalone recipe image, use
@@ -142,9 +143,12 @@ the schedule. Reuse the same installed paths on its later turn. Check the
 destination for the actual result. For the separate native MENY interface, follow its
 account binding and original receipt recovery in the Dots guide for this
 commit. Review an exact calendar window and obtain reservation approval before
-`delivery.select`. Use the verified MENY tab for `checkout.prepare` with Vipps.
-For an addition to an existing MENY order, use `orders.change_begin`,
-`change_review`, `change_approve` and `change_reconcile` as documented in the
-[MENY item edit protocol](../../docs/dots.md#review-and-verify-an-item-addition-to-a-meny-order).
-The owner reviews and submits the exact update in the private shop handoff.
-Use `orders.change_handoff` for eligibility and other order changes.
+`delivery.select`. Use the verified MENY tab for `checkout.prepare_native`,
+`submit_native`, `request_vipps` and `reconcile_native` as described in the
+[MENY Vipps protocol](../../docs/dots.md#dot-operated-meny-vipps-checkout-and-order-updates).
+For one eligible order edit, use `orders.change_begin`, `change_review`,
+`change_submit` and `change_reconcile`. Bind the original product before a
+reduction and obtain approval for the exact slot before moving delivery. Use
+`orders.change_handoff` for eligibility and `change_approve` for the private
+owner handoff when the native submit path is unavailable. The owner approves
+the exact Vipps amount on their phone.

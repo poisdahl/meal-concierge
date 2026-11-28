@@ -33,13 +33,16 @@ def leases_expired(record):
         "expires_at" not in phone_stage or now >= dots.timestamp(phone_stage["expires_at"]))
 
 
-def replace(store, key, before, after, *, release=None):
+def replace(store, key, before, after, *, release=None, order_fences=None):
     with store.locked() as state:
-        if state.get(key) != before or (release and state.get("pending_checkout") != guard_for(release)):
+        if (state.get(key) != before or (release and state.get("pending_checkout") != guard_for(release))
+                or (order_fences is not None and state.get("order_change") != order_fences[0])):
             raise HouseholdError("the original MENY payment or order changed")
         state[key] = after
         if release:
             state["pending_checkout"] = None
+        if order_fences is not None:
+            state["order_change"] = order_fences[1]
 
 
 def verify_subtotal(items, breakdown):

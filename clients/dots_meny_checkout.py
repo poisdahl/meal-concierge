@@ -108,7 +108,7 @@ def submit(host, store, record, request):
     result = host.dispatch_payment(STATE_KEY, record, record["checkout_id"], "checkout_pending", "merchant",
                                    "submit_meny_checkout", {"url": CHECKOUT_URL, "control": "Til betaling",
                                     "checkout_id": record["checkout_id"], "review_digest": record["review_digest"],
-                                    "quote": quote, "before_orders": original_orders}, deadline)
+                                    "quote": quote, "before_orders": original_orders}, deadline, payment_expires=deadline)
     if result["merchant"]["ending"] == "not_dispatched":
         return close_stopped_checkout(store, result)
     return view(result)

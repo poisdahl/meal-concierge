@@ -100,7 +100,7 @@ def replay_value(value):
     return value
 
 
-def output_matches(result):
+def output_matches(result, *, original_identity=None):
     from recipe_assets import ASSET_ID
 
     expected = result.get("sha256")
@@ -111,6 +111,8 @@ def output_matches(result):
     fd = os.open(result["output_path"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as file:
         info = os.fstat(file.fileno())
+        if [info.st_dev, info.st_ino] == original_identity:
+            raise ValueError("use the recipient download, separate from the original PDF export")
         return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
                 and info.st_size == result.get("bytes") and 0 < info.st_size <= 32 * 1024 * 1024
                 and hashlib.file_digest(file, "sha256").hexdigest() == expected)
@@ -161,12 +163,62 @@ def validate_request(request):
         validate(request)
 
 
-def call(directory, identifier, request, outputs, make_application, build):
+def delivery_acknowledgement(directory, app, arguments, received_file):
+    job = app.handle({"operation": "recipe_delivery", "action": "get",
+                      "job_id": arguments.get("job_id"), "part_id": arguments.get("part_id")})
+    parts = job.get("parts", ())
+    if len(parts) != 1:
+        raise ValueError("use the exact original delivery part")
+    part = parts[0]
+    if part["channel"] != "chat" or part["kind"] != "pdf":
+        if received_file is not None:
+            raise ValueError("a downloaded file is only needed for a chat PDF receipt")
+        return arguments
+    if received_file is None:
+        if part["status"] == "accepted" and part.get("receipt") == arguments.get("evidence"):
+            return arguments
+        raise ValueError("verify the PDF downloaded from the intended conversation with --received-delivery-file")
+    evidence = arguments.get("evidence")
+    fields = {"destination", "transport", "receipt", "export_request_id"}
+    if not isinstance(evidence, dict) or evidence.get("transport") not in ("native_attachment", "private_link"):
+        raise ValueError("the original chat attachment or private file-link receipt is required")
+    if evidence["transport"] == "private_link":
+        fields.add("owner_only")
+    if (set(evidence) != fields or evidence.get("owner_only", True) is not True
+            or evidence["destination"] != job["destinations"]["chat"]):
+        raise ValueError("verify the actual delivery to the exact original conversation and private link access")
+    receipt = evidence["receipt"]
+    if not isinstance(receipt, str) or not 1 <= len(receipt) <= 400 or not receipt.isprintable() or not receipt.strip():
+        raise ValueError("use a bounded host receipt for the actual attachment or message")
+    export = read_receipt(directory, request_id(evidence["export_request_id"])) or {}
+    frozen = (export.get("response") or {}).get("result") or {}
+    if ((export.get("operation"), export.get("action")) != ("recipe_delivery", "read")
+            or export.get("target") != {key: arguments.get(key) for key in ("job_id", "part_id")}
+            or (frozen.get("bytes"), frozen.get("sha256")) != (part["bytes"], part["sha256"])
+            or "output_identity" not in export):
+        raise ValueError("use the retained foreground export receipt for the exact frozen PDF")
+    if Path(frozen["output_path"]).resolve() == received_file.resolve():
+        raise ValueError("use the recipient download, separate from the original PDF export")
+    if received_file.resolve().is_relative_to((app.store.directory / "recipe-deliveries").resolve()):
+        raise ValueError("use the recipient download from outside the household's frozen delivery files")
+    proof = {"output_path": received_file, "bytes": part["bytes"], "sha256": part["sha256"]}
+    if not output_matches(proof, original_identity=export["output_identity"]):
+        raise ValueError("the received PDF bytes differ from the original frozen part")
+    return {**arguments, "evidence": f"host-attested {evidence['transport']} {receipt} | downloaded PDF sha256:{part['sha256']}"}
+
+
+def call(directory, identifier, request, outputs, make_application, build, *, received_file=None):
     from service import HouseholdError, validate_request_value
 
     validate_request(request)
     validate_request_value(request)
+    delivery_accepted = (request["operation"] == "recipe_delivery" and request.get("action") in {"ack", "reconcile"}
+                         and request.get("outcome") == "accepted")
+    if received_file is not None and (not delivery_accepted or any(outputs.values())):
+        raise ValueError("--received-delivery-file requires an accepted chat PDF receipt and no output arguments")
     binding = {"request": request, "outputs": {name: str(path.absolute()) for name, path in outputs.items() if path}}
+    if received_file is not None:
+        binding["received_delivery_file"] = str(received_file.absolute())
     encoded = json.dumps(binding, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     digest = hashlib.sha256(encoded.encode()).hexdigest()
     record = read_receipt(directory, identifier)
@@ -193,6 +245,8 @@ def call(directory, identifier, request, outputs, make_application, build):
                 return read({"operation": operation, **arguments})
             if operation == "menu" or (operation == "recipes" and arguments.get("action") == "discover"):
                 arguments.setdefault("interactive", True)
+            if delivery_accepted:
+                arguments = delivery_acknowledgement(directory, app, arguments, received_file)
             result = app.handle({"operation": operation, **arguments})
             if (operation == "recipe_delivery" and arguments.get("action") == "read"
                     and "data_base64" in result and outputs.get("delivery_output") is None):
@@ -202,6 +256,9 @@ def call(directory, identifier, request, outputs, make_application, build):
             raise ServiceError(str(exc), outcome="unknown" if getattr(exc, "outcome_unknown", False) else None) from exc
 
     response, code = cli.perform(request, send, **outputs)
+    if code == 0 and outputs.get("delivery_output") is not None:
+        info = outputs["delivery_output"].stat(follow_symlinks=False)
+        record["output_identity"] = [info.st_dev, info.st_ino]
     if len(json.dumps(response, allow_nan=False, ensure_ascii=False).encode()) > cli.MAX_INPUT:
         raise ValueError("foreground response exceeded its byte limit; inspect the original receipt")
     record.update(response=response, exit_code=code)
@@ -355,7 +412,7 @@ def execute(options):
             if plugin is not None:
                 import hosted_oda
 
-                if options.image_output or options.delivery_output:
+                if options.image_output or options.delivery_output or getattr(options, "received_delivery_file", None):
                     raise ValueError("hosted Oda foreground reads have no file outputs")
                 if request["operation"] == "orders" and request["action"] == "change_handoff":
                     from hosted_oda_cart import require_no_pending_write
@@ -374,7 +431,8 @@ def execute(options):
                 return service.build_application(service_options, settings)
 
             outputs = {"image_output": options.image_output, "delivery_output": options.delivery_output}
-            return call(directory, options.request_id, request, outputs, make_application, build)
+            return call(directory, options.request_id, request, outputs, make_application, build,
+                        received_file=getattr(options, "received_delivery_file", None))
 
 
 def main():
@@ -386,6 +444,8 @@ def main():
     command = subparsers.add_parser("call")
     command.add_argument("request_id", type=request_id)
     cli.output_options(command)
+    command.add_argument("--received-delivery-file", type=Path,
+                         help="verify a PDF retrieved from the requesting conversation before accepting its receipt")
     subparsers.add_parser("receipt").add_argument("request_id", type=request_id)
     subparsers.add_parser("complete-hosted").add_argument("request_id", type=request_id)
     cart = subparsers.add_parser("hosted-cart", help="prepare and apply an approved hosted Oda cart, delivery or checkout operation")

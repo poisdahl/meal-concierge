@@ -2546,7 +2546,7 @@ raise SystemExit(client.main())
         code, wrong = self.call({**check, "order_id": "123459"}, host=host)
         self.assertEqual(code, 1, wrong)
 
-    def meny_edit_host(self):
+    def meny_edit_host(self, change_kind="addition"):
         order_id = "123456"
         day = (datetime.now(ZoneInfo("Europe/Oslo")) + timedelta(days=3)).date()
         weekdays = ("mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag")
@@ -2573,6 +2573,23 @@ raise SystemExit(client.main())
                  "order_id": None, "reservation_ore": None}
         live = {"original": original, "draft": draft, "handoff": ready, "ready": ready,
                 "cutoff": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(), "lose_receipt": False}
+        change = addition
+        if change_kind == "reduction":
+            original.update(items=[*original["items"], {key: addition[key] for key in ("identity", "quantity")}],
+                            item_count=2, reservation_ore=14490, product_subtotal_ore=3690)
+            change = {**addition, "quantity": 0}
+            live["reduction_target"] = {**{key: original[key] for key in ("authenticated", "account_sha256", "edit_code_sha256")},
+                                        **addition, "order_id": order_id, "url": "https://meny.no/varer", "ordinary_cart": False}
+        if change_kind != "addition":
+            draft.update(item_count=1, items=draft["items"][:1])
+            draft["payment"]["total"] = 128.00
+            draft["payment"]["price_rows"][1][0][1] = 2000
+            draft["payment"]["price_rows"][1][-1][1] = 12800
+        if change_kind == "delivery_change":
+            target = day + timedelta(days=1)
+            change = {"slot_ref": f"meny:{target.isoformat()}T08:00/12:00"}
+            draft.update(**change, hold_expires_at=(datetime.now(timezone.utc) + timedelta(minutes=4)).isoformat())
+            draft["payment"]["delivery"] = f"{weekdays[target.weekday()]} {target.day}. {months[target.month - 1]} kl. 08:00-12:00"
 
         def host(frame):
             self.assertEqual(frame["effect"], "read")
@@ -2600,15 +2617,18 @@ raise SystemExit(client.main())
                                     no_payment_pending=live.get("no_payment_pending", True))
             elif operation == "review_edit_checkout":
                 self.assertEqual(frame["arguments"]["order_id"], order_id)
-                self.assertEqual(frame["arguments"]["addition"], addition)
+                self.assertEqual(frame["arguments"][change_kind], change)
                 response = live["draft"]
+            elif operation == "read_meny_reduction_target":
+                self.assertEqual(frame["arguments"]["product_id"], change["product_id"])
+                response = live["reduction_target"]
             else:
                 self.assertEqual(operation, "observe_edit_handoff")
                 response = live["handoff"]
             return {"reply_to": frame["call_id"], "browser_binding": self.binding,
                     "observed_at": datetime.now(timezone.utc).isoformat(), "result": response}
 
-        begin = {"operation": "orders", "action": "change_begin", "order_id": order_id, "addition": addition}
+        begin = {"operation": "orders", "action": "change_begin", "order_id": order_id, change_kind: change}
         return begin, live, host
 
     def begin_meny_edit(self, *, original_subtotal=2000):
@@ -2625,6 +2645,64 @@ raise SystemExit(client.main())
         return self.call({**request, "action": "change_approve", "review_id": review["review_id"],
                           "review_digest": review["review_digest"], "approved_reservation_ore": review["quote"]["reservation_ore"]},
                          command_id=command_id, host=host)
+
+    def test_meny_edit_reduction_binds_exact_path_before_removal_and_verifies_remaining_packages(self):
+        begin, live, host = self.meny_edit_host("reduction")
+        code, started = self.call(begin, host=host)
+        self.assertEqual(code, 0, started)
+        request = {"operation": "orders", "edit_id": started["result"]["edit_id"]}
+        review = {**request, "action": "change_review"}
+        seen = len(self.frames)
+        self.assertEqual(self.call(review, host=host)[0], 1)
+        self.assertEqual(len(self.frames), seen)
+        bind = {**request, "action": "change_bind_reduction"}
+        live["reduction_target"]["product_id"] = PRODUCT
+        self.assertEqual(self.call(bind, host=host)[0], 1)
+        live["reduction_target"]["product_id"] = EDIT_PRODUCT
+        self.assertEqual(self.call(bind, host=host)[0], 0)
+        live["draft"]["items"][0]["product_id"] = EDIT_PRODUCT
+        self.assertEqual(self.call(review, host=host)[0], 1)
+        live["draft"]["items"][0]["product_id"] = PRODUCT
+        code, quoted = self.call(review, host=host)
+        self.assertEqual(code, 0, quoted)
+        code, approved = self.approve_meny_edit(request, quoted["result"], host)
+        self.assertEqual(code, 0, approved)
+        read = {**request, "action": "change_reconcile"}
+        code, unchanged = self.call(read, host=host)
+        self.assertEqual(code, 0, unchanged)
+        self.assertFalse(unchanged["result"]["observed"])
+        original = live["original"]
+        original.update(items=original["items"][:1], item_count=1, reservation_ore=12800, product_subtotal_ore=2000)
+        code, observed = self.call(read, host=host)
+        self.assertEqual(code, 0, observed)
+        self.assertTrue(observed["result"]["observed"])
+
+    def test_meny_edit_delivery_move_needs_live_target_hold_and_actual_new_window(self):
+        begin, live, host = self.meny_edit_host("delivery_change")
+        code, started = self.call(begin, host=host)
+        self.assertEqual(code, 0, started)
+        request = {"operation": "orders", "edit_id": started["result"]["edit_id"]}
+        review = {**request, "action": "change_review"}
+        hold = live["draft"].pop("hold_expires_at")
+        self.assertEqual(self.call(review, host=host)[0], 1)
+        live["draft"]["hold_expires_at"] = hold
+        code, quoted = self.call(review, host=host)
+        self.assertEqual(code, 0, quoted)
+        self.assertEqual(quoted["result"]["quote"]["target_slot_ref"], begin["delivery_change"]["slot_ref"])
+        live["draft"]["hold_expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        self.assertEqual(self.approve_meny_edit(request, quoted["result"], host)[0], 1)
+        live["draft"]["hold_expires_at"] = hold
+        code, approved = self.approve_meny_edit(request, quoted["result"], host)
+        self.assertEqual(code, 0, approved)
+        read = {**request, "action": "change_reconcile"}
+        code, unchanged = self.call(read, host=host)
+        self.assertEqual(code, 0, unchanged)
+        self.assertFalse(unchanged["result"]["delivery_match"])
+        live["original"].update(slot_ref=begin["delivery_change"]["slot_ref"],
+                                delivery_display=live["draft"]["payment"]["delivery"])
+        code, observed = self.call(read, host=host)
+        self.assertEqual(code, 0, observed)
+        self.assertEqual(observed["result"]["status"], "edit_observed")
 
     def test_native_meny_edit_uses_increment_and_preserves_the_original_until_receipt(self):
         request, review, live, owner_host = self.begin_meny_edit()

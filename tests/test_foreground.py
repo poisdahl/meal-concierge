@@ -162,6 +162,62 @@ class ForegroundTests(unittest.TestCase):
         historical, code = foreground.receipt_view(record, identifier)
         self.assertEqual((historical["status"], code), ("output_unavailable", 1))
 
+    def test_chat_pdf_acceptance_verifies_the_download_before_changing_the_receipt(self):
+        original = b"%PDF-original"
+        digest = hashlib.sha256(original).hexdigest()
+        part = {"channel": "chat", "kind": "pdf", "status": "attempting", "bytes": len(original), "sha256": digest}
+        destination = {"platform": "dot-chat", "conversation": "fixture-chat"}
+        app = Mock()
+        app.store.directory = self.state
+        app.handle.side_effect = lambda request: ({"parts": [part], "destinations": {"chat": destination}}
+                                                  if request["action"] == "get" else {"accepted": True})
+        exported = self.state / "exported.pdf"
+        exported.write_bytes(original)
+        file_info = exported.stat()
+        export_id = str(uuid.uuid4())
+        foreground.install.write_json(self.calls / f"{export_id}.json", {
+            "format": 1, "request_id": export_id, "operation": "recipe_delivery", "action": "read",
+            "target": {"job_id": "fixture-job", "part_id": "fixture-part"},
+            "output_identity": [file_info.st_dev, file_info.st_ino],
+            "response": {"result": {"output_path": str(exported), "bytes": len(original), "sha256": digest}},
+        })
+        evidence = {"destination": destination, "transport": "private_link", "owner_only": True,
+                    "receipt": "fixture-message", "export_request_id": export_id}
+        request = {"operation": "recipe_delivery", "action": "reconcile", "job_id": "fixture-job", "part_id": "fixture-part",
+                   "token": "original", "outcome": "accepted", "evidence": evidence}
+        response, code = self.call(request, application=lambda: app)
+        self.assertEqual(code, 1, response)
+        self.assertIn("--received-delivery-file", response["error"])
+        download = self.state / "from-chat.pdf"
+        download.write_bytes(b"%PDF-modified")
+        response, code = foreground.call(self.calls, str(uuid.uuid4()), request, {}, lambda: app, self.build,
+                                         received_file=download)
+        self.assertEqual(code, 1, response)
+        self.assertIn("differ", response["error"])
+        download.unlink()
+        download.hardlink_to(exported)
+        response, code = foreground.call(self.calls, str(uuid.uuid4()), request, {}, lambda: app, self.build,
+                                         received_file=download)
+        self.assertEqual(code, 1, response)
+        self.assertIn("separate", response["error"])
+        download.unlink()
+        download.write_bytes(original)
+        wrong_chat = {**evidence, "destination": {**destination, "conversation": "other"}}
+        response, code = foreground.call(self.calls, str(uuid.uuid4()), {**request, "evidence": wrong_chat}, {},
+                                         lambda: app, self.build, received_file=download)
+        self.assertEqual(code, 1, response)
+        self.assertIn("exact original conversation", response["error"])
+        self.assertTrue(all(call.args[0]["action"] == "get" for call in app.handle.call_args_list))
+        identifier = str(uuid.uuid4())
+        response, code = foreground.call(self.calls, identifier, request, {}, lambda: app, self.build, received_file=download)
+        self.assertEqual(code, 0, response)
+        self.assertEqual(app.handle.call_args.args[0]["evidence"],
+                         f"host-attested private_link fixture-message | downloaded PDF sha256:{digest}")
+        download.unlink()
+        history, code = foreground.call(self.calls, identifier, request, {}, lambda: app, self.build, received_file=download)
+        self.assertEqual(code, 0, history)
+        self.assertTrue(history["replayed"])
+
     def test_existing_cover_receipt_can_use_the_managed_asset_digest(self):
         jpeg = self.state / "cover.jpg"
         body = b"immutable managed image fixture"
