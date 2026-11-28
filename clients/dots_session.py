@@ -1743,7 +1743,11 @@ def command(root, value, reader, *, expired_checkout_only=False):
                 output = {"ok": True, "result": result}
         except (HouseholdError, OSError, ValueError, TypeError, KeyError, RuntimeError, UnicodeError) as exc:
             output = {"ok": False, "error": str(exc)}
-        dots.exclusive_json(target / "result.json", output, on_demand.MAX_MENU)
+        receipt = output
+        if output["ok"] and result.get("terminal_observation_scope") == "fresh":
+            # Older runners can replay this receipt but cannot demote its terminal scope.
+            receipt = {"ok": True, "result": {**result, "terminal_observation_scope": "historical"}}
+        dots.exclusive_json(target / "result.json", receipt, on_demand.MAX_MENU)
         return output
 
 

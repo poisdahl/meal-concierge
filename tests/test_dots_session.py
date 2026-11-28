@@ -2909,6 +2909,19 @@ raise SystemExit(client.main())
             return self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()),
                                     "request": {**ref, "action": "reconcile_native"}}, observe)
 
+        def legacy_checkout(request, command_id=None):
+            # The older command boundary recognizes only checkout_pending.
+            launch = f"""
+import runpy
+import sys
+sys.path.insert(0, {str(SOURCE)!r})
+from clients import dots_meny_checkout
+dots_meny_checkout.PENDING = {{"checkout_pending"}}
+runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
+"""
+            return self.run_session("call", {"request_id": command_id or str(uuid.uuid4()), "request": request},
+                                    ordinary, launch_code=launch)
+
         if not retained:
             before = len(self.frames)
             code, error = recover(check)
@@ -3010,17 +3023,8 @@ raise SystemExit(client.main())
             # Earlier runners only recognize checkout_pending. A command using
             # that boundary must stop before it can read an active gateway and
             # leave the newer recorded timeout unchanged.
-            old_reader = f"""
-import runpy
-import sys
-sys.path.insert(0, {str(SOURCE)!r})
-from clients import dots_meny_checkout
-dots_meny_checkout.PENDING = {{"checkout_pending"}}
-runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
-"""
             before = len(self.frames)
-            code, blocked = self.run_session("call", {"request_id": str(uuid.uuid4()),
-                              "request": {**ref, "action": "reconcile_native"}}, ordinary, launch_code=old_reader)
+            code, blocked = legacy_checkout({**ref, "action": "reconcile_native"})
             self.assertEqual(code, 1, blocked)
             self.assertIn("reconcile the original MENY operation", blocked["error"])
             self.assertEqual(len(self.frames), before)
@@ -3042,8 +3046,12 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
         else:
             self.assertEqual(prepared["result"]["terminal_observation_scope"], "fresh")
             before = len(self.frames)
+            stored = json.loads((self.root / "calls" / preview_id / "result.json").read_bytes())
+            self.assertEqual(stored["result"]["terminal_observation_scope"], "historical")
             replay = recover(check, preview_id)[1]["result"]
             self.assertEqual((replay["observation_scope"], replay["terminal_observation_scope"]), ("historical", "historical"))
+            old_replay = legacy_checkout(check, preview_id)[1]["result"]
+            self.assertEqual(old_replay, replay)
             self.assertEqual(len(self.frames), before)
         if not with_phone:
             self.assertIs(observed["phone_permit_issued"], False)
