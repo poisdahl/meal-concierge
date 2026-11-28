@@ -53,7 +53,7 @@ def archived_unknown(state, key, attempt):
 def archive_receipt(record):
     fields = ("status", "account", "tab", "checkout_id", "edit_id", "review_id", "review_digest", "expires_at",
               "hold_expires_at", "merchant_expires_at", "merchant",
-              "phone", "gateway_location_sha256", "unknown_review", "archive_review", "original_dispatch_outcome",
+              "phone", "gateway_location_sha256", "gateway_transition_observed_at", "unknown_review", "archive_review", "original_dispatch_outcome",
               "payment_outcome", "order_creation", "replay_authorized", "recovery_accepted_at", "acceptance_command_id",
               "owner_confirmed_vipps_unapproved")
     receipt = {name: record[name] for name in fields if name in record}
@@ -103,15 +103,20 @@ def verify_subtotal(items, breakdown):
         raise HouseholdError("the MENY package prices do not match the reviewed goods subtotal")
 
 
-def phone(host, key, record, attempt_id, expected_ore, expires):
+def phone(host, key, record, attempt_id, expected_ore, expires, *, resume_verified_checkout=False):
     """Bind a unique private phone form and allow at most one request."""
-    if "phone" in record or "confirmation_observed_at" in record or "order_id" in record:
+    if any(field in record for field in ("phone", "confirmation_observed_at", "order_id", "unknown_review")):
         raise HouseholdError("reconcile the original MENY Vipps request without sending it again")
     merchant = record.get("merchant") or {}
     if (merchant.get("ending") == "not_dispatched" or "emitted_at" not in merchant
             or record["tab"] != host.config["browser_binding"]["tab_id"] or expected_ore <= 0):
         raise HouseholdError("the original MENY merchant click or exact Vipps charge is unavailable")
     deadline = phone_deadline(record, expires)
+    if (resume_verified_checkout and "hold_expires_at" in record
+            and re.fullmatch(r"[a-f0-9]{64}", record.get("gateway_location_sha256", ""))):
+        # This is the already observed form of the same checkout. The shop's
+        # original hold remains the absolute limit, and a fresh form still gates the click.
+        deadline = min(expires, dots.timestamp(record["hold_expires_at"]))
     if datetime.now(timezone.utc) >= deadline:
         raise HouseholdError("the exact MENY Vipps continuation expired; reconcile the original attempt")
     facts, observed = host.exchange("observe_meny_vipps_form", {"attempt_id": attempt_id,
@@ -170,13 +175,15 @@ def observe(host, key, record, attempt_id, amounts, *, existing_order=None):
     common = {"status", "origin", "path"}
     if value.get("status") in {"vipps_form", "vipps_waiting"}:
         fields = common | {"location_sha256", "amount_ore", "recipient_verified", "merchant_call_id"}
-        dots.object_fields(value, fields, fields)
+        form = value["status"] == "vipps_form"
+        dots.object_fields(value, fields | {"direct_transition"} if form else fields, fields)
         phone_record = record.get("phone") or {}
         location = value["location_sha256"]
         if (host.config["browser_binding"]["tab_id"] != record["tab"] or value["origin"] != ORIGIN or value["path"] != PATH
                 or type(value["amount_ore"]) is not int or value["amount_ore"] not in amounts
                 or value["merchant_call_id"] != record["merchant"]["call_id"]
                 or not isinstance(location, str) or re.fullmatch(r"[a-f0-9]{64}", location) is None
+                or "direct_transition" in value and type(value["direct_transition"]) is not bool
                 or record.get("gateway_location_sha256", location) != location
                 or phone_record.get("location_sha256", location) != location):
             raise HouseholdError("the original MENY Vipps payment page could not be identified")
@@ -187,10 +194,16 @@ def observe(host, key, record, attempt_id, amounts, *, existing_order=None):
                 updated = {**record, "phone": {**phone_record, "request_observed_at": observed.isoformat()}}
                 replace(host.store, key, record, updated)
                 record = updated
-        elif "gateway_location_sha256" not in record:
-            updated = {**record, "gateway_location_sha256": location}
-            replace(host.store, key, record, updated)
-            record = updated
+        else:
+            updates = {}
+            if "gateway_location_sha256" not in record:
+                updates["gateway_location_sha256"] = location
+            if value.get("direct_transition") is True and "gateway_transition_observed_at" not in record:
+                updates["gateway_transition_observed_at"] = observed.isoformat()
+            if updates:
+                updated = {**record, **updates}
+                replace(host.store, key, record, updated)
+                record = updated
         return value, record, observed
 
     fields = common | {"account_sha256", "authenticated", "order_id", "confirmation_visible", "no_payment_pending"}

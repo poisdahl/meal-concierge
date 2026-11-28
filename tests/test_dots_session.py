@@ -2362,6 +2362,8 @@ raise SystemExit(client.main())
                               "path": "/dwo-api-application/v1/deeplink/vippsgateway", "location_sha256": "e" * 64,
                               "amount_ore": 6900, "recipient_verified": True,
                               "merchant_call_id": frame["arguments"]["merchant_call_id"]}
+                    if live["phase"] == "vipps_form" and "direct_transition" in live:
+                        result["direct_transition"] = live["direct_transition"]
             elif op == "read_meny_checkout_receipt":
                 order_id = live["receipt_order"] or live["order_id"]
                 result = {"url": f"https://meny.no/profil/nettbutikk/bestilling/{order_id}", "order_id": order_id,
@@ -2623,18 +2625,28 @@ raise SystemExit(client.main())
         self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 0))
 
     def test_native_meny_checkout_timeout_requires_original_gateway_and_an_unchanged_account(self):
+        self.check_meny_timeout_recovery(with_phone=True)
+
+    def test_native_meny_checkout_timeout_before_any_phone_frame(self):
+        self.check_meny_timeout_recovery(with_phone=False)
+
+    def check_meny_timeout_recovery(self, *, with_phone):
         live, ordinary = self.native_checkout_host()
         review = self.call({"operation": "checkout", "action": "prepare_native"}, host=ordinary)[1]["result"]
         ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
         submit = {**ref, "action": "submit_native", "review_digest": review["review_digest"], "approved_reservation_ore": 6900}
-        self.assertEqual(self.call(submit, host=ordinary)[0], 0)
+        live["lose_merchant"] = not with_phone
+        self.assertEqual(self.call(submit, host=ordinary)[0], 0 if with_phone else 1)
         phone = {**ref, "action": "request_vipps"}
-        self.assertEqual(self.call(phone, host=ordinary)[0], 0)
+        if with_phone:
+            self.assertEqual(self.call(phone, host=ordinary)[0], 0)
         self.assertEqual(self.call({**ref, "action": "reconcile_native"}, host=ordinary)[0], 0)
         state = self.state()
         record = state["native_meny_checkout"]
-        for stage in ("merchant", "phone"):
-            record[stage]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        retired = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+        record["merchant"].update(emitted_at=retired, expires_at=retired)
+        if with_phone:
+            record["phone"]["expires_at"] = retired
         (self.root / "state/state.json").write_text(json.dumps(state))
 
         observation_tab = "synthetic-expiry-observation"
@@ -2671,6 +2683,14 @@ raise SystemExit(client.main())
         self.assertEqual(recover({"operation": "checkout", "action": "prepare_native"})[0], 1)
         self.assertEqual(recover(check)[0], 1)
         freshness["correct_gateway"] = True
+        if not with_phone:
+            code, weak = recover(check)
+            self.assertEqual(code, 1, weak)
+            self.assertIn("original direct MENY transition", weak["error"])
+            live["direct_transition"] = True
+            code, linked = self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()),
+                                        "request": {**ref, "action": "reconcile_native"}}, ordinary)
+            self.assertEqual(code, 0, linked)
         freshness["timeout_message"] = "Oh no, your payment timed out. Your payment may have been collected."
         self.assertEqual(recover(check)[0], 1)
         freshness["timeout_message"] = "Oh no, your payment timed out"
@@ -2682,6 +2702,9 @@ raise SystemExit(client.main())
         observed = prepared["result"]["unknown_review"]
         self.assertTrue(observed["terminal_gateway_verified"])
         self.assertTrue(observed["complete_history_unchanged"])
+        if not with_phone:
+            self.assertIs(observed["phone_permit_issued"], False)
+            self.assertEqual(self.call(phone, host=ordinary)[0], 1)  # A reviewed terminal form cannot resume.
         self.assertIsNotNone(self.state()["pending_checkout"])
         accept = {**check, "action": "accept_unknown", "recovery_digest": observed["recovery_digest"],
                   "owner_accepted_unknown": True, "original_executor_stopped": True, "no_payment_or_submission_pending": True,
@@ -2698,7 +2721,7 @@ raise SystemExit(client.main())
         self.assertIsNone(self.state()["pending_checkout"])
         self.assertEqual(self.call(submit, host=ordinary)[0], 1)
         self.assertEqual(self.call(phone, host=ordinary)[0], 1)
-        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 1))
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, int(with_phone)))
         self.quantity = 0
         new_edit, _, edit_host = self.meny_edit_host()
         self.assertEqual(self.call(new_edit, host=edit_host)[0], 0)
@@ -2707,6 +2730,36 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, historical)
         self.assertEqual(historical["result"]["observation_scope"], "historical")
         self.assertEqual(len(self.frames), before)
+
+    def test_native_meny_checkout_resumes_original_verified_gateway_after_lost_acknowledgement(self):
+        live, host = self.native_checkout_host()
+        review = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)[1]["result"]
+        ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
+        submit = {**ref, "action": "submit_native", "review_digest": review["review_digest"], "approved_reservation_ore": 6900}
+        live["lose_merchant"] = True
+        self.assertEqual(self.call(submit, host=host)[0], 1)
+        state_path = self.root / "state/state.json"
+        state = self.state()
+        retired = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+        state["native_meny_checkout"]["merchant"].update(emitted_at=retired, expires_at=retired)
+        state_path.write_text(json.dumps(state))
+        phone = {**ref, "action": "request_vipps"}
+        self.assertEqual(self.call(phone, host=host)[0], 1)  # Unknown gateway cannot extend the original admission.
+        self.assertEqual(self.call({**ref, "action": "reconcile_native"}, host=host)[0], 0)
+        live["wrong_gateway"] = True
+        self.assertEqual(self.call(phone, host=host)[0], 1)
+        live["wrong_gateway"] = False
+        state = self.state()
+        hold = state["native_meny_checkout"]["hold_expires_at"]
+        state["native_meny_checkout"]["hold_expires_at"] = retired
+        state_path.write_text(json.dumps(state))
+        self.assertEqual(self.call(phone, host=host)[0], 1)
+        state["native_meny_checkout"]["hold_expires_at"] = hold
+        state_path.write_text(json.dumps(state))
+        self.assertEqual(self.call(phone, host=host)[0], 0)
+        self.assertEqual(self.call(phone, host=host)[0], 1)
+        self.assertEqual(self.call(submit, host=host)[0], 1)
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 1))
 
     def test_native_meny_unknown_review_keeps_real_confirmation_and_refuses_legacy_or_open_phone(self):
         live, host = self.native_checkout_host()

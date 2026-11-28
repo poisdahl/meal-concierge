@@ -1559,8 +1559,8 @@ def command(root, value, reader, *, expired_checkout_only=False):
     observation_tab = None
     if native_checkout and "observation_tab_id" in request:
         observation_tab = observation_tab_id(request["observation_tab_id"])
-    if expired_checkout_only and (not native_checkout or request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS
-                                  or observation_tab is None):
+    if expired_checkout_only and (not native_checkout or (request["action"] != "reconcile_native"
+            and (request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS or observation_tab is None))):
         raise ValueError("this launcher only reconciles a timed-out MENY Vipps checkout")
     order_read = isinstance(request, dict) and (request.get("operation"), request.get("action")) == ("orders", "get")
     if not isinstance(request, dict) or (request.get("operation") not in CORE_OPERATIONS | {"native_cart_policy"}

@@ -1531,6 +1531,9 @@ Vipps on their phone. Existing owner handoff actions are also available.
    Verify the single enabled **Til betaling** control. Each line gives the checkout's
    visible full package `identity`, exact `product_id`, `quantity`, and
    `unit_price_ore`. Supply every price row from the page and the full reserve.
+   The result reports the actual merchant hold separately from the approval
+   deadline. If the hold is close to expiry, renew the owner-approved window
+   before submitting and prepare the full checkout review again.
    The read-only review frame allows up to two minutes, bounded by the command
    deadline. Timestamp the complete, freshly observed merchant review. The
    submit permit expires within 45 seconds of that final observation and can
@@ -1571,6 +1574,9 @@ Vipps on their phone. Existing owner handoff actions are also available.
    `status`, `origin`, `path`, `merchant_call_id`, `location_sha256`,
    `amount_ore`, and `recipient_verified`. Use `vipps_waiting` only when
    the original gateway shows an affirmative sent/request-pending indicator.
+   For `vipps_form`, include `direct_transition:true` only if the original
+   browser actually observed the redirect from this exact merchant call to
+   that gateway in the same tab. Keep that evidence for an unsent timeout.
    Ask the owner to approve only that matching request in Vipps.
 6. On an actual merchant return, report `status`, `origin`, `path`,
    `account_sha256`, `authenticated`, `order_id`, `confirmation_visible`
@@ -1615,7 +1621,14 @@ Reconcile the same operation without issuing another click.
 The quote approval must still be live at the first merchant click. The separate
 Vipps continuation is bounded by that click, the merchant's observed hold and,
 for edits, the original order's cutoff. Recheck the exact original gateway
-and amount before issuing any phone request.
+and amount before issuing any phone request. For a purchase whose merchant
+acknowledgement was lost, use `checkout.reconcile_native` to record the
+original, still-open Vipps form in the same tab. If the original merchant
+hold remains active and the runner has issued no phone permit, use
+`checkout.request_vipps` on that same checkout. It verifies the retained
+gateway and the fresh enabled control, and the permit expires at the earlier
+of the original hold and 45 seconds from the new observation. The original
+merchant submit stays fenced.
 
 If no merchant return ever identifies a new order, use
 `checkout.review_unknown` with the exact `checkout_id` and original
@@ -1641,14 +1654,19 @@ MENY reads. Include its `observation_tab_id` in both recovery requests. Use
 an installed household, or `dots_session.py recover-expired-checkout --root
 ORIGINAL_ROOT` from a verified clean checkout for a standalone household. The
 installed recovery command keeps the original program pin and accepts only
-`checkout.review_unknown` and `checkout.accept_unknown`.
+`checkout.reconcile_native`, `checkout.review_unknown` and
+`checkout.accept_unknown`. Use its read-only reconciliation to record the
+direct transition while the original form is visible with an older pin.
 
 On `observe_expired_meny_vipps`, verify the visible **Oh no, your payment timed
 out** message in the exact original gateway tab. A final period is optional.
 Return the observed `origin`,
 `path`, `location_sha256`, `tab_id`, `merchant_call_id`, `phone_call_id`,
 `message` and `request_pending:false`. Verify the locally hashed URL matches
-the original request. The separate observation tab supplies a fresh original
+the original request. Use `phone_call_id:null` only if the runner never issued
+a phone permit and reconciliation had already recorded the direct transition
+to that exact gateway.
+The separate observation tab supplies a fresh original
 account check, the complete unfiltered first order-history page, the ordinary
 cart and its home-delivery context. The history and full cart baseline must
 both match. If they changed or an order is linked, reconcile that original

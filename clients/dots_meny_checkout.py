@@ -77,7 +77,7 @@ def cart_digest(cart):
 
 def view(record):
     return {**payment.view(record), "status": record["status"], "checkout_id": record["checkout_id"],
-            **{field: record[field] for field in ("quote", "review_digest", "expires_at", "order_id",
+            **{field: record[field] for field in ("quote", "review_digest", "expires_at", "hold_expires_at", "order_id",
                    "confirmation_observed_at", "unknown_review", "original_dispatch_outcome", "payment_outcome",
                    "order_creation", "replay_authorized", "recovery_accepted_at", "reservation_ore",
                    "owner_confirmed_vipps_unapproved") if field in record}}
@@ -127,7 +127,7 @@ def handle(host, store, request, command_id):
         raise HouseholdError("the original MENY checkout has no pending payment")
     if action == "request_vipps":
         updated = payment.phone(host, STATE_KEY, record, record["checkout_id"], record["quote"]["reservation_ore"],
-                                dots.timestamp(record["expires_at"]))
+                                dots.timestamp(record["expires_at"]), resume_verified_checkout=True)
         return view(updated)
     if action in RECOVERY_ACTIONS:
         return recover_unknown(host, store, record, request)
@@ -183,7 +183,7 @@ def recover_unknown(host, store, record, request):
     if observation_tab is not None:
         observed = expired_gateway(host, record)
         orders, address, cart = host.expired_checkout_reads(observation_tab)
-        source = "original_vipps_timeout"
+        source = "original_vipps_timeout" if "phone" in record else "original_vipps_timeout_before_phone"
     else:
         value, record, observed = payment.observe(host, STATE_KEY, record, record["checkout_id"], (quote["reservation_ore"],))
         if value["status"] == "merchant_confirmed":
@@ -240,6 +240,8 @@ def recover_unknown(host, store, record, request):
         review = {"proof_sha256": proof, "observed_at": observed.isoformat(), "order_count": len(orders),
                   **current, "expires_at": (observed + timedelta(minutes=5)).isoformat()}
         review["terminal_gateway_verified" if observation_tab is not None else "no_payment_pending"] = True
+        if source == "original_vipps_timeout_before_phone":
+            review["phone_permit_issued"] = False
         review["recovery_digest"] = delivery.digest(review)
         updated = {**record, "unknown_review": review}
         payment.replace(store, STATE_KEY, record, updated)
@@ -248,13 +250,22 @@ def recover_unknown(host, store, record, request):
 
 def expired_gateway(host, record):
     binding = host.config["browser_binding"]
-    phone, merchant = record.get("phone") or {}, record["merchant"]
-    if (record["tab"] != binding["tab_id"] or merchant.get("ending") != "dispatched"
-            or phone.get("ending") != "dispatched" or "request_observed_at" not in phone
-            or not edit.fingerprint(phone.get("location_sha256"))):
-        raise HouseholdError("early recovery requires the original acknowledged MENY Vipps request and tab")
-    identity = {"merchant_call_id": merchant["call_id"], "phone_call_id": phone["call_id"],
-                "location_sha256": phone["location_sha256"], "tab_id": record["tab"]}
+    merchant = record["merchant"]
+    phone = record.get("phone")
+    if "phone" in record:
+        if (merchant.get("ending") != "dispatched" or not phone or phone.get("ending") != "dispatched"
+                or "request_observed_at" not in phone):
+            raise HouseholdError("verify the original acknowledged MENY Vipps request")
+        location, phone_call_id = phone.get("location_sha256"), phone["call_id"]
+    else:
+        location, phone_call_id = record.get("gateway_location_sha256"), None
+        transition = record.get("gateway_transition_observed_at")
+        if transition is None or dots.timestamp(transition) < dots.timestamp(merchant["emitted_at"]):
+            raise HouseholdError("verify the original direct MENY transition before archiving an unsent Vipps request")
+    if (record["tab"] != binding["tab_id"] or not edit.fingerprint(location)):
+        raise HouseholdError("early recovery requires the original observed MENY Vipps gateway and tab")
+    identity = {"merchant_call_id": merchant["call_id"], "phone_call_id": phone_call_id,
+                "location_sha256": location, "tab_id": record["tab"]}
     facts, observed = host.exchange("observe_expired_meny_vipps", {"checkout_id": record["checkout_id"], **identity},
                                    observation_time=True)
     message = facts.get("message")
