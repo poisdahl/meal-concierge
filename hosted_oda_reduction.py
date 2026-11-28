@@ -1,5 +1,6 @@
-"""One reviewed reduction to a positive remaining Oda order quantity in a Dot."""
+"""One reviewed reduction of an existing Oda order quantity in a Dot."""
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 import hmac
 import re
 import uuid
@@ -20,6 +21,10 @@ FINISHED = {"reduction_verified", "reduction_inactive", "reduction_aborted"}
 ACTIONS = {START, "observe_order_reduction", "approve_order_reduction", "recheck_order_reduction"}
 
 
+def remaining_quantity(value):
+    return type(value) is int and 0 <= value <= 2**53 - 1
+
+
 def begin(value, account):
     from hosted_oda_cart import provider_id, require_fields
 
@@ -27,8 +32,8 @@ def begin(value, account):
     if not isinstance(value["order_id"], str):
         raise ValueError("select the exact Oda order number")
     OdaBrowser._order_url(value["order_id"])
-    if value["action"] != START or not all(provider_id(value[field]) for field in ("product_id", "remaining_quantity")):
-        raise ValueError("select one Oda product and a positive desired remaining quantity")
+    if value["action"] != START or not provider_id(value["product_id"]) or not remaining_quantity(value["remaining_quantity"]):
+        raise ValueError("select one Oda product and its exact desired remaining quantity")
     target = {field: value[field] for field in ("order_id", "product_id", "remaining_quantity")}
     return {"account": account, "status": "reduction_read", "reduction": target}
 
@@ -45,7 +50,7 @@ def validate(record):
     target = record.get("reduction")
     if (not isinstance(target, dict) or record["status"] not in BEFORE_WRITE | PENDING | FINISHED
             or any(field in record for field in ("delivery", "menu", "product_id"))
-            or not all(provider_id(target.get(field)) for field in ("product_id", "remaining_quantity"))
+            or not provider_id(target.get("product_id")) or not remaining_quantity(target.get("remaining_quantity"))
             or not isinstance(target.get("order_id"), str)):
         raise ValueError("the original Oda reduction journal is invalid")
     OdaBrowser._order_url(target["order_id"])
@@ -65,7 +70,7 @@ def frame(record):
             "native_browser": {"action": "read_order_reduction_receipt" if readback else "read_order_reduction_form",
                                "receipt_url": OdaBrowser._order_url(order_id), "product_id": target["product_id"],
                                "remaining_quantity": target["remaining_quantity"],
-                               **({} if readback else {"form_url": form_url(order_id)})}}
+                               "form_url": form_url(order_id)}}
 
 
 def form_url(order_id):
@@ -83,7 +88,8 @@ def receipt(record, value, key):
     order_id = target["order_id"]
     readback = record["status"] == "reduction_readback"
     extra = ("original_tab_retired",) if readback else ("remove_items_url", "modifiable_until")
-    goods, binding, total, tracking = signed_order(value, key, order_id, extra, readback=readback)
+    goods, binding, total, tracking = signed_order(value, key, order_id, extra, readback=readback,
+                                                   allow_effective_difference=readback)
     if not readback and value["receipt"]["remove_items_url"] != form_url(order_id):
         raise ValueError("the original order has no eligible Oda item removal")
     return goods, binding, total, tracking
@@ -126,7 +132,7 @@ def original_window(binding, observed, *, require_future=True):
     return start, end
 
 
-def signed_order(value, key, order_id, extra_fields, *, readback):
+def signed_order(value, key, order_id, extra_fields, *, readback, allow_effective_difference=False):
     from hosted_oda_cart import address_selection, provider_id, require_fields
 
     browser = value["receipt"]
@@ -163,9 +169,9 @@ def signed_order(value, key, order_id, extra_fields, *, readback):
         identity, name = line["product"]["id"], line["product"]["name"]
         if identity in goods or not provider_id(line["quantity"]):
             raise ValueError("Oda order lines require unique product IDs and positive whole quantities")
-        for field in ("uncredited_quantity", "uncreditedQuantity"):
-            if field in item and (type(item[field]) is not int or item[field] != line["quantity"]):
-                raise ValueError("the Oda ordered and effective quantities differ; reconcile the original order")
+        effective = effective_quantity(item)
+        if effective is not None and effective != line["quantity"] and not allow_effective_difference:
+            raise ValueError("the original Oda ordered and effective quantities differ")
         goods[identity] = {"name": name, "quantity": line["quantity"], "amount_ore": money_cents(line["totalGrossAmount"])}
     observed = {}
     for row in browser["rows"]:
@@ -189,9 +195,12 @@ def review_form(record, form, goods, binding, total):
     target = record["reduction"]
     identity, remaining = target["product_id"], target["remaining_quantity"]
     line = goods.get(identity)
-    if line is None or line["quantity"] <= remaining or line["amount_ore"] % line["quantity"]:
-        raise ValueError("select a lower positive Oda quantity with an exact unit price")
-    credit = (line["quantity"] - remaining) * (line["amount_ore"] // line["quantity"])
+    if line is None or line["quantity"] <= remaining:
+        raise ValueError("select a lower remaining quantity of an exact Oda product")
+    if not remaining and len(goods) == 1:
+        raise ValueError("use the separate Oda cancellation workflow to remove the whole order")
+    credit = int((Decimal(line["amount_ore"]) * (line["quantity"] - remaining) / line["quantity"])
+                 .quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     spec = _spec("oda")
     require_fields(form, ("url", "browser_id", "tab_id", "initial_observed_at", "rows", "credit_ore", "dialog_text", "dialog_count",
                           "control", "warnings"))
@@ -226,13 +235,54 @@ def review_form(record, form, goods, binding, total):
         raise ValueError("the effective Oda quantities on the freshly opened removal form differ from the original order")
     if selected != wanted:
         raise ValueError("the Oda removal form must change only the reviewed product")
-    revised = {**goods, identity: {**line, "quantity": remaining, "amount_ore": line["amount_ore"] - credit}}
+    revised = dict(goods)
+    if remaining:
+        revised[identity] = {**line, "quantity": remaining, "amount_ore": line["amount_ore"] - credit}
+    else:
+        del revised[identity]
     return ({"order_id": target["order_id"], "product_id": identity, "name": line["name"],
              "previous_quantity": line["quantity"], "remaining_quantity": remaining, "currency": "NOK",
              "expected_credit_ore": credit, "original_total_ore": total, "expected_total_ore": total - credit,
              "delivery_date": binding["delivery_date"], "delivery_display": binding["delivery_display"],
              "dialog_text": dialog_text},
-            hosted_oda.arguments_digest(revised))
+            hosted_oda.arguments_digest(revised), wanted)
+
+
+def effective_quantity(item):
+    fields = [item[key] for key in ("uncredited_quantity", "uncreditedQuantity") if key in item]
+    if any(not remaining_quantity(count) or count > item["quantity"] for count in fields) or len(set(fields)) > 1:
+        raise ValueError("the effective Oda order quantity is ambiguous")
+    return fields[0] if fields else None
+
+
+def effective_readback(target, value, binding, goods, first, observed):
+    from hosted_oda_cart import require_fields
+
+    form = value.get("effective_form")
+    wanted = target["expected_effective_quantities"]
+    reported = {item["product"]["name"]: effective_quantity(item) for item in value["order"]["products"]}
+    reported_match = all(count is None or count == wanted.get(name) for name, count in reported.items())
+    current_hash = hosted_oda.arguments_digest(goods)
+    if form is None:
+        # A missing line does not establish zero remaining. An explicit order
+        # quantity also cannot override contradictory effective evidence.
+        return (False, reported_match, current_hash == target["expected_goods_sha256"])
+    require_fields(form, ("url", "browser_id", "tab_id", "observed_at", "unstaged", "credit_ore", "rows"))
+    if (form["url"] != form_url(target["order_id"]) or any(form[field] != binding[field] for field in ("browser_id", "tab_id"))
+            or not first <= hosted_oda.response_time(form["observed_at"]) <= observed or form["unstaged"] is not True
+            or type(form["credit_ore"]) is not int or form["credit_ore"] != 0
+            or not isinstance(form["rows"], list) or len(form["rows"]) != len(wanted)):
+        raise ValueError("read the original Oda order's fresh, unstaged effective-quantity form")
+    active = {}
+    for row in form["rows"]:
+        require_fields(row, ("name", "quantity"))
+        if not isinstance(row["name"], str) or row["name"] in active or not remaining_quantity(row["quantity"]):
+            raise ValueError("the remaining quantities in the Oda removal form are ambiguous")
+        active[row["name"]] = row["quantity"]
+    effective_match = active == wanted and reported_match
+    return (effective_match, reported_match,
+            current_hash == target["expected_goods_sha256"]
+            or effective_match and current_hash == target["original_goods_sha256"])
 
 
 def observe(record, value, key):
@@ -243,6 +293,8 @@ def observe(record, value, key):
         raise ValueError("use the current Oda reduction read frame")
     fields = ("action", "frame_id", "plugin_id", "addresses", "address_observed_at", "observed_at",
               "tracking", "order", "receipt")
+    if status == "reduction_readback" and "effective_form" in value:
+        fields += ("effective_form",)
     require_fields(value, fields if status == "reduction_readback" else (*fields, "form"))
     first, observed = bound_times(record, record["frame"], value, key, "observed_at")
     goods, binding, total, tracking = receipt(record, value, key)
@@ -262,12 +314,16 @@ def observe(record, value, key):
             same_window = [start.isoformat(), end.isoformat()] == target["original_window"]
         except (ValueError, HouseholdError):
             same_window = False
-        verified = {"target_quantity": bool(line and line["quantity"] == target["remaining_quantity"]),
-                    "all_order_lines_and_amounts": hosted_oda.arguments_digest(goods) == target["expected_goods_sha256"],
+        effective, reported_match, goods_match = effective_readback(target, value, binding, goods, first, observed)
+        verified = {"target_quantity": effective or bool("effective_form" not in value and line and reported_match
+                                                          and line["quantity"] == target["remaining_quantity"]),
+                    "all_order_lines_and_amounts": goods_match,
                     "order_total": total == target["review"]["expected_total_ore"], "delivery": same_window}
         matched = all(verified.values())
         target["last_readback"] = {"observed_at": observed.isoformat(), "tracking": tracking,
-                                   "verified": verified, "observed_target_quantity": line["quantity"] if line else None}
+                                   "verified": verified, "observed_target_quantity": (target["remaining_quantity"] if effective
+                                                                                       else line["quantity"] if line else None),
+                                   "quantity_scope": "effective_form" if effective else "ordered_receipt"}
         if matched and tracking in {"paid_and_modifiable", "paid_and_not_modifiable", "picking", "shipped", "delivered"}:
             record["status"] = "reduction_verified"
         elif tracking in {"cancelled", "delivered"}:
@@ -283,7 +339,7 @@ def observe(record, value, key):
     start, end = original_window(binding, observed)
     if deadline > start:
         raise ValueError("the Oda order modification deadline exceeds the start of its original delivery window")
-    review, after = review_form(record, value["form"], goods, binding, total)
+    review, after, wanted = review_form(record, value["form"], goods, binding, total)
     initial_observed = hosted_oda.response_time(value["form"]["initial_observed_at"])
     if not first <= initial_observed <= observed:
         raise ValueError("read every effective Oda quantity in this frame before staging the reduction")
@@ -293,6 +349,7 @@ def observe(record, value, key):
     checked = now()
     if status == "reduction_read":
         target.update(review=review, review_digest=digest, binding=binding, expected_goods_sha256=after,
+                      original_goods_sha256=hosted_oda.arguments_digest(goods), expected_effective_quantities=wanted,
                       original_window=[start.isoformat(), end.isoformat()],
                       review_expires_at=min(observed + timedelta(minutes=5), deadline).isoformat())
         record["status"] = "reduction_review"

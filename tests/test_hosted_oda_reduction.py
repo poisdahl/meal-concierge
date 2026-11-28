@@ -124,7 +124,7 @@ class HostedOrderReductionTests(unittest.TestCase):
                 with self.assertRaises((ValueError, HouseholdError)):
                     self.call(value)
                 self.assertEqual(self.record["status"], "reduction_read")
-        for remaining in (0, -1, True):
+        for remaining in (-1, True):
             with self.subTest(remaining=remaining), self.assertRaises(ValueError):
                 reduction.begin({**self.intent, "remaining_quantity": remaining}, self.account)
 
@@ -196,9 +196,53 @@ class HostedOrderReductionTests(unittest.TestCase):
         self.recheck()
         conflicting = self.observation(readback=True, applied=True)
         conflicting["order"]["products"][0]["uncredited_quantity"] = 0
-        with self.assertRaisesRegex(ValueError, "ordered and effective quantities differ"):
-            self.call(conflicting)
+        self.assertFalse(self.call(conflicting))
+        self.assertFalse(reduction.view(self.record)["last_readback"]["verified"]["target_quantity"])
         self.assertEqual(self.record["status"], "reduction_readback")
+
+    def test_effective_form_verifies_an_immutable_ordered_quantity(self):
+        self.dispatch()
+        self.recheck()
+        receipt = self.observation(readback=True)
+        receipt["receipt"]["total_ore"] = 2350
+        receipt["order"]["grossAmount"] = 23.50
+        receipt["order"]["products"][0]["uncredited_quantity"] = 1
+        receipt["effective_form"] = self.effective_form(receipt, 1)
+        self.assertFalse(self.call(receipt))
+        self.assertEqual(self.record["status"], "reduction_verified")
+        self.assertEqual(reduction.view(self.record)["last_readback"]["quantity_scope"], "effective_form")
+
+    def effective_form(self, response, remaining):
+        return {"url": reduction.form_url(self.intent["order_id"]), "browser_id": "fixture-browser", "tab_id": "fixture-tab",
+                "observed_at": response["observed_at"], "unstaged": True, "credit_ore": 0,
+                "rows": [{"name": "Fixture oats", "quantity": remaining}, {"name": "Fixture pears", "quantity": 1}]}
+
+    def test_zero_removal_requires_affirmative_zero_and_preserves_the_other_product(self):
+        self.intent["remaining_quantity"] = 0
+        self.record.update(reduction.begin(self.intent, self.account))
+        self.record["frame"] = reduction.frame(self.record)
+        for phase in ("reduction_read", "reduction_preflight"):
+            value = self.observation()
+            value["form"]["rows"][0]["selected_quantity"] = 0
+            value["form"]["credit_ore"] = 2100
+            self.assertEqual(self.record["status"], phase)
+            self.assertEqual(self.call(value), phase == "reduction_preflight")
+            if phase == "reduction_read":
+                self.assertFalse(self.call({"action": "approve_order_reduction", "review_digest": self.record["reduction"]["review_digest"],
+                                            "approved_credit_ore": 2100}))
+        self.recheck()
+        receipt = self.observation(readback=True)
+        receipt["receipt"]["total_ore"] = 1300
+        receipt["receipt"]["rows"].pop(0)
+        receipt["order"]["grossAmount"] = 13.0
+        receipt["order"]["products"].pop(0)
+        self.assertFalse(self.call(receipt))
+        self.assertEqual(self.record["status"], "reduction_readback")
+        self.assertFalse(self.call({"action": "recheck_order_reduction"}))
+        receipt["frame_id"] = self.record["frame"]["frame_id"]
+        receipt["effective_form"] = self.effective_form(receipt, 0)
+        self.assertFalse(self.call(receipt))
+        self.assertEqual(self.record["status"], "reduction_verified")
 
     def test_lost_reply_never_grants_next_click_and_delivered_mismatch_retires_unknown(self):
         self.dispatch()

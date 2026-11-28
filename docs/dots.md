@@ -781,9 +781,10 @@ receipt and official order refer to the same customer, order and window.
 Never publish these records. Before a write, use `modifiable_until` from the
 merchant when shown or `null` if the receipt omits it.
 
-- To reduce one product while leaving a positive quantity, start with
+- To reduce one product, start with
   `begin_order_reduction`, exact `product_id` and `remaining_quantity`. The
-  order must expose its exact `remove_items_url`. Open it before any staging
+  quantity can be zero when another item remains. The order must expose its
+  exact `remove_items_url`. Open it before any staging
   and read each visible original effective quantity. Stage the requested
   quantity in the review and leave the actual **Fjern varer** confirmation
   untouched. Send `form` with `url`, `browser_id`, `tab_id`,
@@ -795,11 +796,14 @@ merchant when shown or `null` if the receipt omits it.
   `approved_credit_ore` in `approve_order_reduction`. Re-read the original
   order and form. Use a fresh final permit once and recheck its complete
   dialog and quantities at the actual click. After the permit expires use
-  `recheck_order_reduction` for fresh readback. An unchanged ordered quantity,
-  an absent target, or contradictory effective counts leave the operation
-  unresolved. Positive remaining quantities have fixture coverage. Use the
-  order handoff for whole-line removal pending a verifiable effective-zero
-  merchant receipt. Neither path establishes a bank refund.
+  `recheck_order_reduction` for fresh readback. If the historical ordered
+  quantity remains on the receipt, use the merchant's freshly opened, unstaged
+  removal form as affirmative effective-quantity evidence. Supply
+  `effective_form` with `url`, `browser_id`, `tab_id`, `observed_at`,
+  `unstaged:true`, `credit_ore:0`, and complete `rows` of `name` and `quantity`.
+  A whole-line removal requires an explicit zero in that form. Missing
+  proof or conflicting counts leave the operation unresolved. Report any
+  bank refund as unknown until independently verified.
 - To move delivery, start with `begin_order_move`, an exact dated `slot_ref`
   from Oda and the owner-authorized `maximum_extra_ore`. Include
   `delivery_change_available` in the receipt and the original `slot_arguments`
@@ -1934,6 +1938,9 @@ checkout, account access, sending, socket listener or background job.
 
 Observed command/turn retention is not a general Dots storage guarantee.
 Missing original data fails clearly rather than initializing replacement
-state. Native file delivery and dependable unattended scheduling require
-separate platform verification. The on-demand output is an export, not a
-confirmed message or Library attachment.
+state. Private file delivery and native schedules depend on the actual Dot’s
+capabilities. Verify the received PDF download and the result of a later
+scheduler turn in their destination. An on-demand export establishes the
+local file alone. MENY order history and receipts cover merchant status.
+Driver tracking depends on the short-lived link MENY provides for an active
+delivery. [MENY’s online shopping guide](https://meny.no/faq/slik-handler-du-i-nettbutikken)
