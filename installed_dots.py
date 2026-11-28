@@ -117,7 +117,7 @@ def switch_program(root, pin_path, pin):
                           for record, status in ((delivery_record, "delivery_review"), (purchase, "checkout_review")))
         if (any(state.get(key) for key in delivery.ORDINARY)
                 or state.get("managed_product_apply_fence") or edit.active(state) or live_review
-                or delivery_record.get("status") in delivery.PENDING or purchase.get("status") == "checkout_pending"):
+                or delivery_record.get("status") in delivery.PENDING or purchase.get("status") in checkout.PENDING):
             raise ValueError("resolve the original native MENY operation before switching its installed program")
         install.write_json(pin_path, pin)
 

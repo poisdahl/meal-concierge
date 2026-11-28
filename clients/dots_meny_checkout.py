@@ -10,6 +10,8 @@ from meny import CHECKOUT_URL, meny_delivery_window_identity
 
 
 STATE_KEY = "native_meny_checkout"
+TIMEOUT_PENDING = "checkout_timeout_pending"
+PENDING = {"checkout_pending", TIMEOUT_PENDING}
 RECOVERY_ACTIONS = {"review_unknown", "accept_unknown"}
 ACTIONS = {"prepare_native", "submit_native", "request_vipps", "reconcile_native", "inspect_pending"} | RECOVERY_ACTIONS
 FINISHED = {"checkout_confirmed", "checkout_not_submitted", "checkout_order_cancelled", "checkout_order_delivered_unverified",
@@ -83,7 +85,8 @@ def cart_digest(cart):
 
 
 def view(record):
-    return {**payment.view(record), "status": record["status"], "checkout_id": record["checkout_id"],
+    status = "checkout_pending" if record["status"] in PENDING else record["status"]
+    return {**payment.view(record), "status": status, "checkout_id": record["checkout_id"],
             **{field: record[field] for field in ("quote", "review_digest", "expires_at", "hold_expires_at", "order_id",
                    "confirmation_observed_at", "unknown_review", "original_dispatch_outcome", "payment_outcome",
                    "order_creation", "replay_authorized", "recovery_accepted_at", "reservation_ore",
@@ -99,18 +102,18 @@ def handle(host, store, request, command_id):
         archived = payment.archived_unknown(state, STATE_KEY, request["checkout_id"])
         if archived:
             review = archived["unknown_review"]
+            early = review.get("terminal_gateway_verified") is True
             if (archived["account"] != context or (action == "accept_unknown" and (
                     request["review_digest"] != archived["review_digest"]
                     or request["recovery_digest"] != review["recovery_digest"]
-                    or (request.get("recorded_timeout") and ("gateway_timeout" not in archived
-                        or review.get("terminal_gateway_verified") is not True
-                        or request["observation_tab_id"] != review.get("observation_tab_id")))
+                    or ("observation_tab_id" in request) != early
+                    or (request.get("recorded_timeout") and "gateway_timeout" not in archived)
                     or ("recorded_timeout" not in request
                         and ("retained_transition_trace" in request) != ("retained_transition_trace" in archived))
                     or ("observation_tab_id" in review and request.get("observation_tab_id") != review["observation_tab_id"])))):
                 raise HouseholdError("use the exact originally accepted unknown MENY checkout receipt")
             return {**view(archived), "observation_scope": "historical"}
-    guard = payment.guard_for(record["checkout_id"]) if record and record["status"] == "checkout_pending" else None
+    guard = payment.guard_for(record["checkout_id"]) if record and record["status"] in PENDING else None
     if (any(state.get(key) for key in delivery.ORDINARY - {"pending_checkout"})
             or state.get("pending_checkout") != guard or edit.active(state)
             or (state.get(delivery.STATE_KEY) or {}).get("status") in delivery.PENDING):
@@ -135,7 +138,7 @@ def handle(host, store, request, command_id):
         raise HouseholdError("use the exact original MENY checkout and account")
     if action == "submit_native":
         return submit(host, store, record, request)
-    if record["status"] != "checkout_pending":
+    if record["status"] not in PENDING:
         if action == "reconcile_native" and record["status"] in FINISHED:
             return {**view(record), "observation_scope": "historical"}
         raise HouseholdError("the original MENY checkout has no pending payment")
@@ -162,7 +165,7 @@ def inspect_pending(host, record, request):
     added = len(orders) - len(original_orders)
     anchor_intact = added >= 0 and orders[added:] == original_orders
     phone = record.get("phone") or {}
-    return {"status": record["status"], "checkout_id": record["checkout_id"], "observation_scope": "fresh",
+    return {"status": "checkout_pending", "checkout_id": record["checkout_id"], "observation_scope": "fresh",
             "observed_at": observed.isoformat(), "dispatch": False,
             "history_anchor_intact": anchor_intact, "complete_history_unchanged": orders == original_orders,
             "candidate_count": added if anchor_intact else None,
@@ -405,13 +408,18 @@ def verified_timeout_record(host, record):
         expected["retained_transition_trace"] = trace
     earliest = max(checkout_expiry(record), dots.timestamp(record["merchant"]["expires_at"]))
     if "phone" in record:
-        earliest = max(earliest, dots.timestamp(record["phone"]["expires_at"]))
+        phone = record["phone"]
+        earliest = max(earliest, dots.timestamp(phone["expires_at"]), dots.timestamp(phone["request_observed_at"]))
+    elif trace is None:
+        earliest = max(earliest, dots.timestamp(record["gateway_transition_observed_at"]))
     if timeout != expected or not earliest <= observed <= datetime.now(timezone.utc):
         raise HouseholdError("the recorded timeout does not match the original MENY gateway")
     return timeout
 
 
 def recorded_timeout(host, record):
+    if record["status"] != TIMEOUT_PENDING and "gateway_timeout" in record:
+        raise HouseholdError("re-observe this original MENY gateway with the current recovery runner")
     timeout = verified_timeout_record(host, record)
     if payment.timeout_conflicted(record):
         raise HouseholdError("later original MENY gateway evidence contradicts the recorded timeout")
@@ -442,11 +450,15 @@ def capture_timeout(host, store, record, trace_read):
     if previous:
         if proof != {**previous, "observed_at": proof["observed_at"]}:
             raise HouseholdError("the timeout observations identify different MENY gateways")
-        if not payment.timeout_conflicted(record):
+        if not payment.timeout_conflicted(record) and record["status"] == TIMEOUT_PENDING:
             return record, previous
-        if observed <= dots.timestamp(record["gateway_timeout_conflict_observed_at"]):
+        if payment.timeout_conflicted(record) and observed <= dots.timestamp(record["gateway_timeout_conflict_observed_at"]):
             raise HouseholdError("obtain an original MENY gateway timeout observed after the conflicting evidence")
-    updated = {**record, "gateway_timeout": proof}
+    # The existing purchase guard remains active. Older runners cannot read
+    # this gateway without recognizing and invalidating conflicting evidence.
+    updated = {**record, "status": TIMEOUT_PENDING, "gateway_timeout": proof}
+    updated.pop("unknown_review", None)
+    verified_timeout_record(host, updated)
     payment.replace(store, STATE_KEY, record, updated)
     return updated, proof
 

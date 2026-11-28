@@ -2992,10 +2992,11 @@ raise SystemExit(client.main())
             self.assertEqual(code, 0, archived)
             self.assertEqual(archived["result"]["status"], "checkout_archived_unknown")
             before = len(self.frames)
-            code, error = recover({**shop_accept, "recorded_timeout": True, "observation_tab_id": observation_tab,
-                                   "owner_confirmed_vipps_unapproved": True})
-            self.assertEqual(code, 1, error)
-            self.assertIn("originally accepted unknown MENY checkout receipt", error["error"])
+            early = {**shop_accept, "observation_tab_id": observation_tab, "owner_confirmed_vipps_unapproved": True}
+            for stale in (early, {**early, "recorded_timeout": True}):
+                code, error = recover(stale)
+                self.assertEqual(code, 1, error)
+                self.assertIn("originally accepted unknown MENY checkout receipt", error["error"])
             self.assertEqual(len(self.frames), before)
             self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 0))
             return
@@ -3006,6 +3007,24 @@ raise SystemExit(client.main())
             self.assertIsNotNone(self.state()["pending_checkout"])
             self.assertEqual(timeout["merchant_call_id"], pending["merchant"]["call_id"])
             self.assertEqual(timeout["location_sha256"], pending["gateway_location_sha256"])
+            # Earlier runners only recognize checkout_pending. A command using
+            # that boundary must stop before it can read an active gateway and
+            # leave the newer recorded timeout unchanged.
+            old_reader = f"""
+import runpy
+import sys
+sys.path.insert(0, {str(SOURCE)!r})
+from clients import dots_meny_checkout
+dots_meny_checkout.PENDING = {{"checkout_pending"}}
+runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
+"""
+            before = len(self.frames)
+            code, blocked = self.run_session("call", {"request_id": str(uuid.uuid4()),
+                              "request": {**ref, "action": "reconcile_native"}}, ordinary, launch_code=old_reader)
+            self.assertEqual(code, 1, blocked)
+            self.assertIn("reconcile the original MENY operation", blocked["error"])
+            self.assertEqual(len(self.frames), before)
+            self.assertEqual(self.state()["native_meny_checkout"], pending)
             freshness["gateway_tab_retired"] = True
             check["recorded_timeout"] = True
             self.assertEqual(recover(check)[0], 1)  # An actual timeout never overrides the new order candidate.
@@ -3056,6 +3075,19 @@ raise SystemExit(client.main())
             self.assertEqual(recover(accept)[0], 1)
             freshness["trace_change"] = {}
         if with_phone or recorded:
+            saved = journal.read_bytes()
+            corrupt = json.loads(saved)
+            pending = corrupt["native_meny_checkout"]
+            too_late = datetime.fromisoformat(pending["gateway_timeout"]["observed_at"]) + timedelta(microseconds=1)
+            if with_phone:
+                pending["phone"]["request_observed_at"] = too_late.isoformat()
+            else:
+                pending["gateway_transition_observed_at"] = too_late.isoformat()
+            journal.write_text(json.dumps(corrupt))
+            before = len(self.frames)
+            self.assertEqual(recover({**check, "recorded_timeout": True})[0], 1)
+            self.assertEqual(len(self.frames), before)
+            journal.write_bytes(saved)
             for changed in ({"location_sha256": "9" * 64}, {"merchant_call_id": str(uuid.uuid4())}, {"recipient_verified": 1}):
                 self.assertEqual(reconcile_outcome(changed)[0], 1)
             self.assertIn("unknown_review", self.state()["native_meny_checkout"])

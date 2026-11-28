@@ -1716,8 +1716,9 @@ installed recovery command keeps the original program pin and accepts only
 `checkout.reconcile_native`, `checkout.inspect_pending`,
 `checkout.review_unknown` and `checkout.accept_unknown`. Use its read-only
 reconciliation to record the direct transition while the original form is
-visible with an older pin. Use the updated launcher for all payment
-observations during timeout recovery. Early recovery waits for the entire
+visible with an older pin. Once the runner records a timeout, the older
+program stops at the purchase guard. Use the updated recovery launcher for
+all further payment observations. Early recovery waits for the entire
 original hold, including any continuation allowed by the older program.
 
 To inspect a pending checkout after its payment leases and hold expire, send

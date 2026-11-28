@@ -1289,7 +1289,7 @@ def rebind_tab(root, value, reader):
         checkout_recovery = value.get("checkout_recovery")
         native_checkout = saved.get("pending_checkout")
         if dots_meny_payment.guard_present(saved):
-            purchase = checkout.get("status") == "checkout_pending"
+            purchase = checkout.get("status") in dots_meny_checkout.PENDING
             pending_record = checkout if purchase else edit
             attempt = pending_record.get("checkout_id" if purchase else "edit_id")
             if (not attempt or native_checkout != dots_meny_payment.guard_for(attempt)
