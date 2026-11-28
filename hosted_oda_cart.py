@@ -12,6 +12,8 @@ import uuid
 import hosted_oda
 import hosted_oda_delivery
 import hosted_oda_menu
+import hosted_oda_move
+import hosted_oda_reduction
 from install import bounded_json, write_json
 from on_demand import _sync_directory
 from runtime_ownership import file_lock
@@ -22,14 +24,18 @@ ANCHOR_NAME = REGISTRY_NAME + "-identity.json"
 DOT_WORKSPACE = Path("/workspace/shared")
 BINDING_NAME = "hosted-oda-cart-binding.json"
 GENERATION_NAME = "hosted-oda-cart-generation.json"
-FINISHED = {"restored", "aborted", "reconciled_empty", "reconciled_baseline", "applied", "unchanged"} | hosted_oda_delivery.FINISHED
-BEFORE_WRITE = {"reading_baseline", "baseline_verified", "checking_add", "menu_search", "menu_choices", "menu_review"} | hosted_oda_delivery.BEFORE_WRITE
+ORDER_CHANGES = {"reduction": hosted_oda_reduction, "move": hosted_oda_move}
+FINISHED = ({"restored", "aborted", "reconciled_empty", "reconciled_baseline", "applied", "unchanged"}
+            | hosted_oda_delivery.FINISHED | hosted_oda_reduction.FINISHED | hosted_oda_move.FINISHED)
+BEFORE_WRITE = ({"reading_baseline", "baseline_verified", "checking_add", "menu_search", "menu_choices", "menu_review"}
+                | hosted_oda_delivery.BEFORE_WRITE | hosted_oda_reduction.BEFORE_WRITE | hosted_oda_move.BEFORE_WRITE)
 READBACK = {"verify_add", "verify_remove"}
 WRITE_PHASES = {"awaiting_add_response": 1, "awaiting_remove_response": -1}
 UNVERIFIED = {"add_response_unverified", "remove_response_unverified"}
 NEEDS_RECOVERY = UNVERIFIED | WRITE_PHASES.keys()
 READ_TOOLS = ("get_delivery_addresses", "get_cart")
-STATUSES = BEFORE_WRITE | READBACK | NEEDS_RECOVERY | FINISHED | {"added", "checking_remove"} | hosted_oda_delivery.PENDING
+STATUSES = (BEFORE_WRITE | READBACK | NEEDS_RECOVERY | FINISHED | {"added", "checking_remove"}
+            | hosted_oda_delivery.PENDING | hosted_oda_reduction.PENDING | hosted_oda_move.PENDING)
 JOURNAL_LIMIT = 512 * 1024
 JOURNAL_ENDING_RESERVE = 64 * 1024
 BASELINE_JOURNAL_VERSION = 1
@@ -64,6 +70,10 @@ def workspace_registry(state):
     return DOT_WORKSPACE / REGISTRY_NAME
 
 
+def order_change(record):
+    return next((protocol for field, protocol in ORDER_CHANGES.items() if field in record), None)
+
+
 def verify_record(record):
     if record is None:
         return
@@ -77,7 +87,10 @@ def verify_record(record):
             or not isinstance(record.get("build"), dict)
             or "source_commit" not in record["build"] or not isinstance(record.get("account"), str)):
         raise ValueError("the original hosted Oda cart journal is invalid")
-    if "delivery" in record:
+    protocol = order_change(record)
+    if protocol:
+        protocol.validate(record)
+    elif "delivery" in record:
         delivery = record["delivery"]
         if (not isinstance(delivery, dict) or not provider_id(delivery.get("address_id"))
                 or not provider_id(delivery.get("slot_id")) or not isinstance(delivery.get("slot_ref"), str)
@@ -213,7 +226,7 @@ def require_idle(state, *, target_program=None, check_target_later=False, activa
                 mode = current["menu"]["mode"]
                 if mode not in {"keep", "restore"} and not supports_menu_journal(target_program, mode):
                     raise ValueError("the target program cannot preserve the original Oda cart baseline or undo receipt")
-        elif "menu" in current or "delivery" in current:
+        elif "menu" in current or "delivery" in current or order_change(current):
             archive_record(directory, current)
             write_json(ledger, {**saved, "current": None})
 
@@ -591,7 +604,10 @@ def status_view(record):
               "add_acknowledged": "add_response" in record and not linked_undo,
               "remove_acknowledged": "remove_response" in record,
               "evidence": hosted_oda.EVIDENCE, "backend_freshness": "unverified", "dispatch": False}
-    if "delivery" in record:
+    protocol = order_change(record)
+    if protocol:
+        result.update(protocol.view(record))
+    elif "delivery" in record:
         delivery = record["delivery"]
         for field in ("slot_ref", "review", "review_digest", "reservation", "reconciled_at", "handoff",
                       "original_cart_still_matches", "review_expires_at", "observed_current_delivery",
@@ -818,7 +834,8 @@ def run(state, directory, operation_id, value, plugin, build):
     new_cart = action in ("begin", "begin_menu")
     new_addition = action == "begin_vipps_addition"
     new_delivery = new_addition or action in ("begin_delivery", "begin_checkout", *checkout.NATIVE_START)
-    authorizing = new_cart or new_delivery
+    new_order_change = next((protocol for protocol in ORDER_CHANGES.values() if action == protocol.START), None)
+    authorizing = new_cart or new_delivery or new_order_change is not None
     beginning = authorizing or action == "restore_menu"
     if action == "begin":
         require_fields(value, ("action", "product_id", "isolated_new_cart", "authorized_addresses"))
@@ -867,6 +884,10 @@ def run(state, directory, operation_id, value, plugin, build):
         require_fields(value, ("action", "review_digest"))
     elif action in checkout.NATIVE_APPROVE:
         require_fields(value, ("action", "review_digest", "approved_total_ore"))
+    elif new_order_change:
+        new_order_change.begin(value, None)
+    elif any(action in protocol.ACTIONS for protocol in ORDER_CHANGES.values()):
+        pass
     elif action == "accept_delivery_current":
         require_fields(value, ("action", "review_digest", "owner_accepted_unknown", "original_executor_stopped"))
     elif action not in ("observe", "acknowledge", "observe_recovery", "observe_menu_search", "observe_delivery", "acknowledge_delivery",
@@ -906,6 +927,8 @@ def run(state, directory, operation_id, value, plugin, build):
                 raise ValueError("the operation ID belongs to a different saved menu or account")
             if action == "restore_menu" and record.get("restores_operation_id") != original_id:
                 raise ValueError("the operation ID belongs to a different original menu restoration")
+            if new_order_change and not new_order_change.matches(record, value, account):
+                raise ValueError("the operation ID belongs to a different Oda order change or account")
             if new_addition:
                 delivery = record.get("delivery", {})
                 target = delivery.get("addition", {})
@@ -937,15 +960,20 @@ def run(state, directory, operation_id, value, plugin, build):
                 initial = checkout.begin_addition(value, original, account, owner, plugin)
             elif new_delivery:
                 initial = hosted_oda_delivery.begin(value, account)
+            elif new_order_change:
+                initial = new_order_change.begin(value, account)
             elif new_cart:
                 initial = initial_record(action, value, account, locks)
             else:
                 initial = initial_restoration(directory, original_id, owner, plugin, saved["write_generation"])
             record = {"operation_id": operation_id, "owner": owner, "plugin_id": plugin, "build": build, **initial}
-            record["frame"] = hosted_oda_delivery.frame(record) if new_delivery else frame(record)
+            frame_protocol = hosted_oda_delivery if new_delivery else new_order_change
+            record["frame"] = frame_protocol.frame(record) if frame_protocol else frame(record)
         elif (record is None or record is not current
                 or (record["build"] != build and not approved_retry_build and not continue_from_other_build(record, action))):
             raise ValueError("use the original active hosted Oda operation and installed build")
+        elif protocol := order_change(record):
+            delivery_dispatch = protocol.advance(record, value, saved["key"])
         elif "delivery" in record:
             if record["status"] in checkout.PENDING:
                 checkout.migrate_retirement(record["delivery"]["checkout"], saved.get("checkout_recovery_version"))
@@ -990,7 +1018,7 @@ def run(state, directory, operation_id, value, plugin, build):
             # Persist the latest issued write in the workspace and owning home.
             write_json(anchor, authority)
             write_json(state / GENERATION_NAME, authority)
-        elif ("menu" in record or "delivery" in record) and record["status"] in FINISHED:
+        elif ("menu" in record or "delivery" in record or order_change(record)) and record["status"] in FINISHED:
             archive_record(directory, record)
             write_json(ledger, {**authority, "current": None})
         result = status_view(record)
@@ -998,7 +1026,7 @@ def run(state, directory, operation_id, value, plugin, build):
             result["handoff"]["owner_completion_current"] = True
             result["owner_handoff_ready"] = True
             result["owner_handoff_admit_by"] = record["delivery"]["checkout"]["dispatch_expires_at"]
-        if action == "recheck" and "delivery" not in record:
+        if action == "recheck" and "delivery" not in record and not order_change(record):
             result["hosted_request"] = record["recovery_read"]
         elif action not in {"defer", "defer_checkout", "observe_recovery", "observe_vipps_phone_request"} and "frame" in record:
             result.update(hosted_request=record["frame"], dispatch=dispatch)
