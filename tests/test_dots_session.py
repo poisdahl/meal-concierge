@@ -2946,6 +2946,13 @@ raise SystemExit(client.main())
                      "form_observed_at": (clicked + timedelta(seconds=21.255)).isoformat(), "artifact_sha256": ["a" * 64, "b" * 64]}
         if with_phone:
             record["phone"]["expires_at"] = retired
+        if stopped_phone:
+            past = datetime.fromisoformat(retired)
+            record["merchant"].update(emitted_at=(past - timedelta(seconds=60)).isoformat(),
+                                      observed_at=(past - timedelta(seconds=30)).isoformat(),
+                                      expires_at=(past - timedelta(seconds=20)).isoformat())
+            record["phone"].update(emitted_at=(past - timedelta(seconds=15)).isoformat(),
+                                   observed_at=(past - timedelta(seconds=5)).isoformat())
         journal.write_text(json.dumps(state))
 
         observation_tab = "synthetic-observation-tab"
@@ -3013,6 +3020,17 @@ raise SystemExit(client.main())
             journal.write_text(json.dumps(state))
         if with_phone:
             original = journal.read_bytes()
+            if stopped_phone:
+                invalid = json.loads(original)
+                stopped = invalid["native_meny_checkout"]["phone"]
+                stopped["observed_at"] = stopped["expires_at"]
+                journal.write_text(json.dumps(invalid))
+                before = len(self.frames)
+                code, late_stop = recover(check)
+                self.assertEqual(code, 1, late_stop)
+                self.assertIn("observed MENY Vipps request against the original permit", late_stop["error"])
+                self.assertEqual(len(self.frames), before)
+                journal.write_bytes(original)
             record["quote"]["delivery"]["end_at"] = retired
             journal.write_text(json.dumps(state))
             shop_review = {key: value for key, value in check.items() if key != "observation_tab_id"}

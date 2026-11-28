@@ -404,9 +404,10 @@ def phone_request_observed_at(record):
     waiting = phone.get("unattributed_waiting_observed_at")
     if (phone.get("ending") == "not_dispatched" and record["merchant"].get("ending") == "dispatched"
             and "request_observed_at" not in phone and waiting is not None
-            and phone.get("location_sha256") == phone.get("unattributed_waiting_location_sha256")
-            and dots.timestamp(phone["observed_at"]) <= dots.timestamp(waiting)):
-        return waiting
+            and phone.get("location_sha256") == phone.get("unattributed_waiting_location_sha256")):
+        stopped = dots.timestamp(phone["observed_at"])
+        if dots.timestamp(phone["emitted_at"]) <= stopped < dots.timestamp(phone["expires_at"]) and stopped <= dots.timestamp(waiting):
+            return waiting
     return None
 
 
