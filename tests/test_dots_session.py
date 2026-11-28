@@ -2872,6 +2872,9 @@ raise SystemExit(client.main())
     def test_native_meny_checkout_timeout_requires_original_gateway_and_an_unchanged_account(self):
         self.check_meny_timeout_recovery(with_phone=True)
 
+    def test_native_meny_checkout_timeout_after_stopped_phone_permit(self):
+        self.check_meny_timeout_recovery(with_phone=True, stopped_phone=True)
+
     def test_native_meny_checkout_timeout_before_any_phone_frame(self):
         self.check_meny_timeout_recovery(with_phone=False)
 
@@ -2884,7 +2887,7 @@ raise SystemExit(client.main())
     def test_native_meny_shop_grounded_archive_cannot_be_replayed_as_a_timeout(self):
         self.check_meny_timeout_recovery(with_phone=False, shop_archive=True)
 
-    def check_meny_timeout_recovery(self, *, with_phone, retained=False, recorded=False, shop_archive=False):
+    def check_meny_timeout_recovery(self, *, with_phone, retained=False, recorded=False, shop_archive=False, stopped_phone=False):
         from clients import dots_meny_delivery, dots_session
         from meny import CHECKOUT_URL
 
@@ -2895,14 +2898,22 @@ raise SystemExit(client.main())
         live["lose_merchant"] = not with_phone
         self.assertEqual(self.call(submit, host=ordinary)[0], 0 if with_phone else 1)
         phone = {**ref, "action": "request_vipps"}
-        if with_phone:
+        if stopped_phone:
+            def stop_request(frame):
+                if frame["operation"] == "send_meny_vipps_request":
+                    return self.native_payment_reply(frame, dots_session.PRE_CLICK_STOP)
+                return ordinary(frame)
+
+            self.assertEqual(self.call(phone, host=stop_request)[0], 0)
+            live["phase"] = "vipps_waiting"
+        elif with_phone:
             live["lose_phone"] = True
             self.assertEqual(self.call(phone, host=ordinary)[0], 1)
-        self.assertEqual(self.call({**ref, "action": "reconcile_native"}, host=ordinary)[0], 0)
+        self.assertEqual(self.call({**ref, "action": "reconcile_native"}, host=ordinary)[0], int(stopped_phone))
         state = self.state()
         record = state["native_meny_checkout"]
         journal = self.root / "state/state.json"
-        if with_phone:
+        if with_phone and not stopped_phone:
             known_wait = record["phone"]["request_observed_at"]
             record["status"] = "checkout_pending"  # Previously released runner's attributed waiting journal.
             journal.write_text(json.dumps(state))
@@ -3028,6 +3039,17 @@ raise SystemExit(client.main())
             self.assertIn("waiting observation did not record its gateway identity", unknown_gateway["error"])
             self.assertEqual([frame["operation"] for frame in self.frames[before:]], ["read_retained_meny_vipps_transition"])
             self.assertNotIn("gateway_timeout", self.state()["native_meny_checkout"])
+            saved.write_bytes(original)
+            already_acknowledged = json.loads(original)
+            merchant = already_acknowledged["native_meny_checkout"]["merchant"]
+            merchant.update(ending="dispatched", observed_at=(clicked + timedelta(milliseconds=1)).isoformat())
+            saved.write_text(json.dumps(already_acknowledged))
+            freshness["trace_change"] = {"clicked_at": (clicked + timedelta(milliseconds=2)).isoformat()}
+            code, out_of_order = recover(check)
+            self.assertEqual(code, 1, out_of_order)
+            self.assertIn("does not match its original acknowledgement", out_of_order["error"])
+            freshness["trace_change"] = {}
+            self.assertEqual(recover(check)[0], 0)
             saved.write_bytes(original)
             for field in ("hold_expires_at", "call_id"):
                 incomplete = json.loads(original)
@@ -3164,8 +3186,8 @@ raise SystemExit(client.main())
             old_replay = legacy_checkout(check, preview_id)[1]["result"]
             self.assertEqual(old_replay, replay)
             self.assertEqual(len(self.frames), before)
+        self.assertIs(observed["phone_permit_issued"], with_phone)
         if not with_phone:
-            self.assertIs(observed["phone_permit_issued"], False)
             self.assertEqual(self.call(phone, host=ordinary)[0], 1)  # A reviewed terminal form cannot resume.
         self.assertIsNotNone(self.state()["pending_checkout"])
         accept = {**check, "action": "accept_unknown", "recovery_digest": observed["recovery_digest"],
@@ -3198,7 +3220,9 @@ raise SystemExit(client.main())
             corrupt = json.loads(saved)
             pending = corrupt["native_meny_checkout"]
             too_late = datetime.fromisoformat(pending["gateway_timeout"]["observed_at"]) + timedelta(microseconds=1)
-            if with_phone:
+            if stopped_phone:
+                pending["phone"]["unattributed_waiting_observed_at"] = too_late.isoformat()
+            elif with_phone:
                 pending["phone"]["request_observed_at"] = too_late.isoformat()
             else:
                 pending["gateway_transition_observed_at"] = too_late.isoformat()
@@ -3219,8 +3243,9 @@ raise SystemExit(client.main())
                 self.assertEqual(code, 0, reviewed)
                 accept["recovery_digest"] = reviewed["result"]["unknown_review"]["recovery_digest"]
             code, active = reconcile_outcome()
-            self.assertEqual(code, 0, active)
-            self.assertEqual(active["result"]["payment_state"], "vipps_waiting" if with_phone else "vipps_form")
+            self.assertEqual(code, int(stopped_phone), active)
+            if not stopped_phone:
+                self.assertEqual(active["result"]["payment_state"], "vipps_waiting" if with_phone else "vipps_form")
         if retained or with_phone or recorded:
             pending = self.state()["native_meny_checkout"]
             self.assertNotIn("unknown_review", pending)
@@ -3268,6 +3293,19 @@ raise SystemExit(client.main())
         self.quantity = 2
         self.assertEqual(recover(accept)[0], 1)
         self.quantity = 1
+        if recorded:
+            live["history"].insert(0, "123459")
+            self.quantity = 0
+            self.assertEqual(recover(accept)[0], 1)
+            code, after_delivery = recover(check)
+            self.assertEqual(code, 0, after_delivery)
+            observed = after_delivery["result"]["unknown_review"]
+            self.assertEqual((observed["delivery_window_ended"], observed["candidate_count"], observed["cart_scope"]),
+                             (True, 1, "empty_ordinary_cart"))
+            accept["recovery_digest"] = observed["recovery_digest"]
+            live["history"][0] = "123460"
+            self.assertEqual(recover(accept)[0], 1)
+            live["history"][0] = "123459"
         freshness["timeout_message"] = "Oh no, your payment timed out."
         if not retained and not with_phone and not recorded:
             freshness["gateway_tab_retired"] = True
@@ -3276,6 +3314,7 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, accepted)
         self.assertEqual(accepted["result"]["status"], "checkout_archived_unknown")
         self.assertFalse(accepted["result"]["replay_authorized"])
+        self.assertNotIn("order_id", accepted["result"])
         self.assertIsNone(self.state()["pending_checkout"])
         if recorded:
             saved = self.state()["native_meny_unknown_receipts"]["native_meny_checkout"][ref["checkout_id"]]
@@ -3289,7 +3328,7 @@ raise SystemExit(client.main())
             self.assertNotIn("phone", saved)
         self.assertEqual(self.call(submit, host=ordinary)[0], 1)
         self.assertEqual(self.call(phone, host=ordinary)[0], 1)
-        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, int(with_phone)))
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, int(with_phone and not stopped_phone)))
         self.quantity = 0
         new_edit, _, edit_host = self.meny_edit_host()
         self.assertEqual(self.call(new_edit, host=edit_host)[0], 0)

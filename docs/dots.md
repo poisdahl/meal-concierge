@@ -1708,7 +1708,8 @@ attempt pending if only a matching history entry is available.
 After a launcher's update, use `native-meny recover-expired-checkout` for this
 review and acceptance. Leave out `observation_tab_id` to use the after-delivery
 route. If the original tab is gone and the original payment was independently
-verified closed, use `native-meny recover-checkout-tab` with `checkout_recovery`
+verified closed, wait for the original delivery window and hold to end. Use
+`native-meny recover-checkout-tab` with `checkout_recovery`
 set to the original `checkout_id`, the `previous_tab_id`, a new `tab_id` in the
 same cloud browser, and `original_tab_retired:true` and
 `original_payment_closed:true`. The replacement verifies the original account
@@ -1748,11 +1749,13 @@ Return the observed `origin`,
 the original request. Use `phone_call_id:null` when the runner issued no
 phone permit. That path needs the recorded direct transition to the same
 gateway or the retained browser trace described below.
-The separate observation tab supplies a fresh original
-account check, the complete unfiltered first order-history page, the ordinary
-cart and its home-delivery context. The history and full cart baseline must
-both match. If they changed or an order is linked, reconcile that original
-order first. The owner confirms they did not approve the request and that
+The separate observation tab supplies a fresh original account check, the
+complete unfiltered first order-history page, the ordinary cart and its
+home-delivery context. Before the delivery window ends, the history and full
+cart baseline must both match. After it ends, a verified exact timeout can
+also use the original history anchor with unlinked newer entries and an
+unchanged or positively empty cart. Reconcile a linked order directly. The
+owner confirms they did not approve the request and that
 the executor, payment and submission activity have stopped. Add
 `owner_confirmed_vipps_unapproved:true` to the acceptance for this path.
 Accept the exact recovery digest only after repeating the evidence. Start a
@@ -1771,9 +1774,9 @@ recorded in the original journal. A later active payment invalidates the old
 review. A verified timeout on that exact gateway can support a new review
 after a waiting screen, including one without a recorded phone permit. The
 proof must follow the waiting observation. When a waiting request was verified
-or terminal evidence was contradicted, use that exact gateway or a linked
-merchant order to resolve the checkout. An ordinary shop read after delivery
-cannot resolve those cases on its own.
+or unattributed, or terminal evidence was contradicted, use that exact gateway
+or a linked merchant order to resolve the checkout. An ordinary shop read
+after delivery cannot resolve those cases on its own.
 
 If the cloud computer shows an older installation and the original pending
 checkout is absent, recover the original household and its exact checkout
@@ -1781,7 +1784,7 @@ journal before making another purchase. The absence of that record in the
 older copy leaves the original checkout outcome unknown.
 
 An older journal can retain the gateway fingerprint while missing the direct
-transition marker after a lost merchant acknowledgement. Once the original
+transition marker. Once the original
 recorded merchant hold has expired and the journal retains its explicit
 `hold_expires_at`, add `retained_transition_trace:true` to both `review_unknown`
 and `accept_unknown` with the same separate `observation_tab_id`. This route
@@ -1805,8 +1808,9 @@ Return the following evidence from those records.
   `click_count:1`, followed by the exact unsent form with `request_sent:false`
   and `request_pending:false`. Return its actual UTC timestamps as
   `clicked_at` and `form_observed_at`. The click must fall inside the original
-  merchant permit and hold. The first form observation may follow that permit
-  and must precede three minutes after the permit was issued.
+  merchant permit and hold. If the merchant click was acknowledged, the click
+  must also precede or match that acknowledgement. The first form may appear
+  after the permit expires and within three minutes of permit issuance.
 - Supply `artifact_sha256` as a sorted list of two to eight distinct lowercase
   SHA-256 digests of the original retained records. Keep those records and the
   full gateway URL private. Compute `evidence_sha256` over the response fields
@@ -1816,8 +1820,9 @@ Return the following evidence from those records.
 
 The review records the historical trace separately from native redirect
 observations. Acceptance requires the same event facts and artifact digests,
-another positive timeout read and unchanged account, cart, history and
-address. The archive records the unknown outcome and grants no payment action.
+another positive timeout read and matching account evidence under the
+delivery-window rules above. The archive records the unknown outcome and
+grants no payment action.
 
 For orders, `orders.change_handoff` takes the exact `order_id` and issues
 `review_order_change` on the signed-in tab. Open the original receipt from the

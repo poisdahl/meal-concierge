@@ -268,6 +268,7 @@ def recover_unknown(host, store, record, request):
         raise HouseholdError("the complete original MENY history anchor is missing or reordered; keep the original checkout")
     candidates = orders[:added]
     goods = cart_digest(cart)
+    terminal_after_delivery = timeout is not None and observed >= dots.timestamp(quote["delivery"]["end_at"])
     selected = (cart["delivery"] or {}).get("display")
     expected = meny_delivery_window_identity(quote["delivery"]["display"])
     windows = [meny_delivery_window_identity(text) if text is not None else None for text in (address["delivery"], selected)]
@@ -277,12 +278,14 @@ def recover_unknown(host, store, record, request):
             or any(window not in (None, expected) for window in windows)
             or (windows[0] != windows[1] and not (empty_after_new_orders and windows[1] is None))):
         raise HouseholdError("verify the original MENY address, ordinary cart, amounts and expired delivery selection")
-    if observation_tab is not None and (candidates or not original_cart):
+    if timeout is not None and not terminal_after_delivery and (candidates or not original_cart):
         raise HouseholdError("early MENY checkout recovery needs unchanged complete order history and cart")
     current = {"candidate_count": len(candidates), "candidate_ids_sha256": delivery.digest(candidates),
                "complete_history_unchanged": not candidates, "original_cart_unchanged": original_cart,
                "cart_scope": "original_cart" if original_cart else "empty_ordinary_cart"}
     current["original_delivery_still_selected" if observation_tab is not None else "expired_delivery_still_selected"] = windows[0] is not None
+    if terminal_after_delivery:
+        current["delivery_window_ended"] = True
     facts = {"checkout_id": record["checkout_id"], "review_digest": record["review_digest"],
              "shop_status": source,
              "account": record["account"], "tab": host.config["browser_binding"]["tab_id"], "merchant_call_id": merchant["call_id"],
@@ -309,10 +312,9 @@ def recover_unknown(host, store, record, request):
         review = {"proof_sha256": proof, "observed_at": observed.isoformat(), "order_count": len(orders),
                   **current, "expires_at": (observed + timedelta(minutes=5)).isoformat()}
         review["terminal_gateway_verified" if timeout is not None else "no_payment_pending"] = True
-        if source == "original_vipps_timeout_before_phone":
-            review["phone_permit_issued"] = False
         if timeout is not None:
-            review.update(terminal_gateway_observed_at=timeout["observed_at"], observation_tab_id=observation_tab)
+            review.update(terminal_gateway_observed_at=timeout["observed_at"], observation_tab_id=observation_tab,
+                          phone_permit_issued=timeout["phone_call_id"] is not None)
             if "retained_transition_trace" in timeout:
                 review["retained_transition_trace"] = timeout["retained_transition_trace"]
         review["recovery_digest"] = delivery.digest(review)
@@ -345,11 +347,11 @@ def retained_transition_identity(host, record):
     location = record.get("gateway_location_sha256")
     hold = dots.timestamp(record["expires_at"])
     if (not no_phone_permit(record) or "gateway_transition_observed_at" in record
-            or "ending" in merchant or "hold_expires_at" not in record
+            or merchant.get("ending") not in (None, "dispatched") or "hold_expires_at" not in record
             or binding["tab_id"] != record["tab"] or not edit.fingerprint(location)
             or not all(edit.canonical_uuid(merchant.get(key)) for key in ("command_id", "call_id"))
             or datetime.now(timezone.utc) < hold):
-        raise HouseholdError("retained trace recovery requires the original expired hold, unacknowledged merchant permit and unsent gateway")
+        raise HouseholdError("retained trace recovery requires the original expired hold, merchant permit and gateway without a phone permit")
     return {"checkout_id": record["checkout_id"], "merchant_command_id": merchant["command_id"],
             "merchant_call_id": merchant["call_id"], "browser_id": binding["browser_id"], "tab_id": record["tab"],
             "location_sha256": location, "amount_ore": record["quote"]["reservation_ore"]}
@@ -382,6 +384,10 @@ def verify_retained_transition(record, identity, proof, observed):
             or clicked >= dots.timestamp(record["hold_expires_at"])
             or not clicked < form_seen <= observed or form_seen >= emitted + timedelta(minutes=3)):
         raise HouseholdError("the retained MENY click or first Vipps form falls outside the original attempt")
+    if merchant.get("ending") == "dispatched":
+        acknowledged = dots.timestamp(merchant["observed_at"])
+        if not clicked <= acknowledged < dots.timestamp(merchant["expires_at"]) or acknowledged > observed:
+            raise HouseholdError("the retained MENY click does not match its original acknowledgement")
 
 
 def read_retained_transition(host, record):
@@ -391,15 +397,28 @@ def read_retained_transition(host, record):
     return proof, observed
 
 
+def phone_request_observed_at(record):
+    phone = record.get("phone") or {}
+    if phone.get("ending") in (None, "dispatched"):
+        return phone.get("request_observed_at")
+    waiting = phone.get("unattributed_waiting_observed_at")
+    if (phone.get("ending") == "not_dispatched" and record["merchant"].get("ending") == "dispatched"
+            and "request_observed_at" not in phone and waiting is not None
+            and phone.get("location_sha256") == phone.get("unattributed_waiting_location_sha256")
+            and dots.timestamp(phone["observed_at"]) <= dots.timestamp(waiting)):
+        return waiting
+    return None
+
+
 def timeout_identity(host, record, retained_trace):
     binding = host.config["browser_binding"]
     merchant = record["merchant"]
     phone = record.get("phone")
     if not no_phone_permit(record):
-        if (merchant.get("ending") not in (None, "dispatched") or not phone or phone.get("ending") not in (None, "dispatched")
+        observed_request = phone_request_observed_at(record)
+        if (merchant.get("ending") not in (None, "dispatched") or not phone or observed_request is None
                 or not edit.canonical_uuid(phone.get("call_id")) or phone.get("amount_ore") != record["quote"]["reservation_ore"]
-                or "request_observed_at" not in phone
-                or dots.timestamp(phone["request_observed_at"]) < dots.timestamp(phone["emitted_at"])):
+                or dots.timestamp(observed_request) < dots.timestamp(phone["emitted_at"])):
             raise HouseholdError("verify the observed MENY Vipps request against the original permit")
         location, phone_call_id = phone.get("location_sha256"), phone["call_id"]
     else:
@@ -437,7 +456,7 @@ def verified_timeout_record(host, record):
     earliest = max(checkout_expiry(record), dots.timestamp(record["merchant"]["expires_at"]))
     if identity["phone_call_id"] is not None:
         phone = record["phone"]
-        earliest = max(earliest, dots.timestamp(phone["expires_at"]), dots.timestamp(phone["request_observed_at"]))
+        earliest = max(earliest, dots.timestamp(phone["expires_at"]), dots.timestamp(phone_request_observed_at(record)))
     elif trace is None:
         earliest = max(earliest, dots.timestamp(record["gateway_transition_observed_at"]))
     if timeout != expected or not earliest <= observed <= datetime.now(timezone.utc):

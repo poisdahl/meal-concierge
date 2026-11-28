@@ -1272,6 +1272,8 @@ def rebind_tab(root, value, reader, *, checkout_only=False):
         data = on_demand._read_file(root / "config.json", MAX_LINE)
         config = configuration(on_demand._json(data))
         directory, saved, active = load_bound_state(root, data, config)
+        if checkout_only and saved.get("version") != STATE_VERSION:
+            raise HouseholdError("checkout tab recovery requires the original compatible household state version")
         binding = active.get("browser_binding")
         history = [*saved.get(TAB_HISTORY, []), *([saved[TAB_REBIND]] if TAB_REBIND in saved else [])]
         original = next((item for item in history if item["tab_id"] == tab_id and item["previous_tab"] == previous_tab), None)
