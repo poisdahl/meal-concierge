@@ -411,8 +411,12 @@ def timeout_identity(host, record, retained_trace):
         first_form = retained_trace["form_observed_at"] if retained_trace is not None else transition
         if waiting is not None and dots.timestamp(waiting) < dots.timestamp(first_form):
             raise HouseholdError("verify the original MENY Vipps form before its unattributed waiting observation")
-        if (phone or {}).get("unattributed_waiting_location_sha256", location) != location:
+        waiting_location = (phone or {}).get("unattributed_waiting_location_sha256")
+        if waiting_location is not None and waiting_location != location:
             raise HouseholdError("the terminal MENY gateway differs from the observed waiting request")
+        if (waiting is not None and waiting_location is None
+                and (transition is None or dots.timestamp(transition) > dots.timestamp(waiting))):
+            raise HouseholdError("the original MENY waiting observation did not record its gateway identity")
     if (record["tab"] != binding["tab_id"] or not edit.fingerprint(location)):
         raise HouseholdError("early recovery requires the original observed MENY Vipps gateway and tab")
     return {"merchant_call_id": merchant["call_id"], "phone_call_id": phone_call_id,

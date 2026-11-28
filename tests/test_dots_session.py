@@ -3019,6 +3019,16 @@ raise SystemExit(client.main())
         if retained:
             saved = self.root / "state/state.json"
             original = saved.read_bytes()
+            legacy_wait = json.loads(original)
+            legacy_wait["native_meny_checkout"]["phone"] = {"unattributed_waiting_observed_at": datetime.now(timezone.utc).isoformat()}
+            saved.write_text(json.dumps(legacy_wait))
+            before = len(self.frames)
+            code, unknown_gateway = recover(check)
+            self.assertEqual(code, 1, unknown_gateway)
+            self.assertIn("waiting observation did not record its gateway identity", unknown_gateway["error"])
+            self.assertEqual([frame["operation"] for frame in self.frames[before:]], ["read_retained_meny_vipps_transition"])
+            self.assertNotIn("gateway_timeout", self.state()["native_meny_checkout"])
+            saved.write_bytes(original)
             for field in ("hold_expires_at", "call_id"):
                 incomplete = json.loads(original)
                 pending = incomplete["native_meny_checkout"]

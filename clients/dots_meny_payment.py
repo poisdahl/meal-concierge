@@ -113,10 +113,11 @@ def reject_unattributed_waiting(store, key, record, observed, location, *, direc
     if "checkout_id" in record:
         # Older runners must stop at the existing purchase guard.
         pending["status"] = CHECKOUT_RECOVERY_PENDING
-        pending["phone"].setdefault("unattributed_waiting_location_sha256", location)
-        if direct_transition:
-            pending.setdefault("gateway_location_sha256", location)
-            pending.setdefault("gateway_transition_observed_at", observed.isoformat())
+        if "unattributed_waiting_observed_at" not in phone_stage:
+            pending["phone"]["unattributed_waiting_location_sha256"] = location
+            if direct_transition:
+                pending.setdefault("gateway_location_sha256", location)
+                pending.setdefault("gateway_transition_observed_at", observed.isoformat())
     if pending != record:
         replace(store, key, record, pending)
     raise HouseholdError("an unattributed Vipps request keeps the original MENY payment pending")
