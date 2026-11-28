@@ -61,7 +61,7 @@ class HostedOdaMoveTests(unittest.TestCase):
             "address_edit_path": receipt["address_edit_path"], "observed_at": stamp,
             "receipt_link": {"href": receipt["url"], "visible_count": 1, "in_article": True},
             "menu_button": {"label": "Vis mulige handlinger", "visible_count": 1, "in_same_article": True,
-                            "enabled": True, "has_popup": "menu", "expanded_before": False},
+                            "enabled": True, "has_popup": "menu", "expanded_before": False, "expanded_after": True},
             "visible_menu_count": 1,
             "entry": {"label": "Endre leveringstid", "visible_count": 1, "role": "menuitem", "enabled": True,
                       "in_visible_menu": True, "href": href},
@@ -129,6 +129,29 @@ class HostedOdaMoveTests(unittest.TestCase):
         self.assertEqual(self.record["status"], "move_verified")
         self.assertTrue(self.record["move"]["result"]["delivery_change_verified"])
         self.assertEqual(self.record["move"]["result"]["payment_adjustment"], "unknown")
+
+    def test_fresh_outer_reply_cannot_extend_an_old_home_card_or_checkout(self):
+        self.assertFalse(self.step(self.observation()))
+        self.assertFalse(self.step({"action": "approve_order_move_slot", "offer_digest": self.record["move"]["offer_digest"],
+                                    "approved_calendar_fee_ore": 0}))
+        old_card = self.observation()
+        self.tick(80)
+        old_card["observed_at"] = self.clock.return_value.isoformat()
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.step(old_card)
+        self.assertEqual(self.record["status"], "move_slot_preflight")
+        self.assertTrue(self.step(self.observation()))
+        self.tick()
+        self.assertFalse(self.step({"action": "recheck_order_move"}))
+        self.assertFalse(self.step(self.observation("checkout")))
+        self.assertFalse(self.step({"action": "approve_order_move", "review_digest": self.record["move"]["review_digest"],
+                                    "approved_payable_ore": 0, "approved_total_ore": 3400}))
+        old_checkout = self.observation("checkout")
+        self.tick(80)
+        old_checkout["observed_at"] = self.clock.return_value.isoformat()
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.step(old_checkout)
+        self.assertEqual(self.record["status"], "move_preflight")
 
     def test_wrong_order_context_and_fee_drift_never_grant_staging(self):
         bad = self.observation()

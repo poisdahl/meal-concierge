@@ -145,13 +145,14 @@ def home_entry(target, value, binding, first, observed, *, checkout):
         raise ValueError("read the exact Oda receipt and home card in the same signed-in browser and preserve the staged checkout tab")
     link, button, entry = (card[field] for field in ("receipt_link", "menu_button", "entry"))
     require_fields(link, ("href", "visible_count", "in_article"))
-    require_fields(button, ("label", "visible_count", "in_same_article", "enabled", "has_popup", "expanded_before"))
+    require_fields(button, ("label", "visible_count", "in_same_article", "enabled", "has_popup", "expanded_before", "expanded_after"))
     require_fields(entry, ("label", "visible_count", "in_visible_menu", "role", "enabled", "href"))
     if (any(type(n) is not int or n != 1 for n in (link["visible_count"], button["visible_count"],
                                                    card["visible_menu_count"], entry["visible_count"]))
             or link["href"] != OdaBrowser._order_url(target["order_id"]) or link["in_article"] is not True
             or button["label"] != MENU_LABEL or button["in_same_article"] is not True or button["enabled"] is not True
-            or button["has_popup"] != "menu" or button["expanded_before"] is not False or entry["in_visible_menu"] is not True
+            or button["has_popup"] != "menu" or button["expanded_before"] is not False or button["expanded_after"] is not True
+            or entry["in_visible_menu"] is not True
             or entry["label"] != MOVE_LABEL or entry["role"] != "menuitem" or entry["enabled"] is not True):
         raise ValueError("verify the unique enabled delivery menu entry on the original Oda home order card")
     href = entry["href"]
@@ -206,12 +207,12 @@ def checkout_review(target, checkout, goods, total, key, home_seen, observed):
             "currency": "NOK", "amounts": amounts, "masked_card": payment["masked_card"], "control": control["label"]}
 
 
-def stage_slot(record, target, digest, offer, baseline, first, observed, entry_url):
+def stage_slot(record, target, digest, offer, baseline, first, home_seen, entry_url):
     from hosted_oda_cart import now
 
     if digest != target["offer_digest"] or baseline != target["baseline"]:
         raise ValueError("the approved Oda slot offer or original order changed")
-    expires = min(hosted_oda.response_time(target["offer_expires_at"]), observed + timedelta(seconds=45),
+    expires = min(hosted_oda.response_time(target["offer_expires_at"]), home_seen + timedelta(seconds=45),
                   first + timedelta(minutes=2), now() + timedelta(seconds=45))
     permit = envelope(record, expires, "stage_order_move_slot")
     binding = target["binding"]
@@ -275,7 +276,7 @@ def observe(record, value, key):
         digest = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "baseline": baseline,
                                               "offer": offer, "entry_sha256": entry_digest})
         if status == "move_slot_preflight":
-            return stage_slot(record, target, digest, offer, baseline, first, observed, entry_url)
+            return stage_slot(record, target, digest, offer, baseline, first, home_seen, entry_url)
         target.update(binding=binding, baseline=baseline, offer=offer, offer_digest=digest,
                       original_window=[original_start.isoformat(), original_end.isoformat()],
                       offer_expires_at=min(cutoff, hosted_oda.response_time(slot["cutoff_at"]), now() + timedelta(minutes=5)).isoformat())
@@ -296,11 +297,12 @@ def observe(record, value, key):
         return False
     if digest != target["review_digest"]:
         raise ValueError("the approved Oda delivery move quote changed")
+    checkout_seen = hosted_oda.response_time(value["checkout"]["observed_at"])
     effective_verified = effective_goods_unchanged(target["order_id"], value, binding, goods, first,
-                                                   hosted_oda.response_time(value["checkout"]["observed_at"]), require_positive=True)
+                                                   checkout_seen, require_positive=True)
     if "effective_form" in value and not effective_verified:
         raise ValueError("the effective Oda order goods differ from the final delivery move review")
-    expires = min(first + timedelta(minutes=2), observed + timedelta(seconds=45), limit,
+    expires = min(first + timedelta(minutes=2), min(home_seen, checkout_seen) + timedelta(seconds=45), limit,
                   hosted_oda.response_time(target["review_expires_at"]))
     permit = envelope(record, expires, "submit_order_move")
     permit["native_browser"].update(url=addition_url(target["order_id"]), browser_id=binding["browser_id"],

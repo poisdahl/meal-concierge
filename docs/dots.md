@@ -814,7 +814,8 @@ merchant when shown or `null` if the receipt omits it.
   Use its actual `url`, `browser_id`, `tab_id`, `address_edit_path`, and
   `observed_at`. The `receipt_link` contains `href`, `visible_count` and
   `in_article`. The `menu_button` contains `label`, `visible_count`,
-  `in_same_article`, `enabled`, `has_popup` and `expanded_before`. Include
+  `in_same_article`, `enabled`, `has_popup`, `expanded_before` and
+  `expanded_after`. Include
   `visible_menu_count` and `entry` with `label`, `visible_count`,
   `in_visible_menu`, `role`, `enabled` and the merchant's actual `href`.
   Read the exact receipt first, then in the same tab observe its matching
@@ -825,8 +826,9 @@ merchant when shown or `null` if the receipt omits it.
   day and time, and calendar fee. `approve_order_move_slot` takes `offer_digest`
   and `approved_calendar_fee_ore`. It requires another exact live offer read
   before the one `stage_order_move_slot` permit. Use that permit only for the
-  exact existing-order calendar cell after confirming eligibility and displayed
-  fee. This can hold the window. After the stage permit expires use
+  exact existing-order calendar cell after verifying the **Bytt leveringstid**
+  dialog heading, eligibility and displayed fee. This can hold the window.
+  After the stage permit expires use
   `recheck_order_move` to read the staged checkout. Keep it in the original
   tab. Read the receipt and the matching home card again in a separate tab
   of the same signed-in browser before rechecking the original checkout.
