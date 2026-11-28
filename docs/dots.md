@@ -1705,6 +1705,16 @@ and `review_digest`, the current `recovery_digest`, and all three flags set to
 before archiving the original attempt with outcome unknown. Keep the original
 attempt pending if only a matching history entry is available.
 
+After a launcher's update, use `native-meny recover-expired-checkout` for this
+review and acceptance. Leave out `observation_tab_id` to use the after-delivery
+route. If the original tab is gone and the original payment was independently
+verified closed, use `native-meny recover-checkout-tab` with `checkout_recovery`
+set to the original `checkout_id`, the `previous_tab_id`, a new `tab_id` in the
+same cloud browser, and `original_tab_retired:true` and
+`original_payment_closed:true`. The replacement verifies the original account
+and ordinary cart and keeps cart writes disabled. For a standalone native
+household, the same actions are available through the current `dots_session.py`.
+
 When the original Vipps tab is still available and explicitly says the request
 timed out, you can also review the attempt before its delivery date. Keep that
 tab open and choose a separate tab in the same signed-in cloud browser for the
@@ -1716,10 +1726,11 @@ installed recovery command keeps the original program pin and accepts only
 `checkout.reconcile_native`, `checkout.inspect_pending`,
 `checkout.review_unknown` and `checkout.accept_unknown`. Use its read-only
 reconciliation to record the direct transition while the original form is
-visible with an older pin. Once the runner records a timeout, the older
-program stops at the purchase guard. Use the updated recovery launcher for
-all further payment observations. Early recovery waits for the entire
-original hold, including any continuation allowed by the older program.
+visible with an older pin. Once the runner records a timeout or verifies a
+waiting Vipps request, the older program stops at the purchase guard. Use
+the updated recovery launcher for further payment observations. Early
+recovery waits for the entire original hold, including any continuation
+allowed by the older program.
 
 To inspect a pending checkout after its payment leases and hold expire, send
 `checkout.inspect_pending` with the original `checkout_id`, `review_digest`
@@ -1734,9 +1745,9 @@ out** message in the exact original gateway tab. A final period is optional.
 Return the observed `origin`,
 `path`, `location_sha256`, `tab_id`, `merchant_call_id`, `phone_call_id`,
 `message` and `request_pending:false`. Verify the locally hashed URL matches
-the original request. An unsent attempt uses `phone_call_id:null`. It needs
-the recorded direct transition to that exact gateway or the retained browser
-trace described below.
+the original request. Use `phone_call_id:null` when the runner issued no
+phone permit. That path needs the recorded direct transition to the same
+gateway or the retained browser trace described below.
 The separate observation tab supplies a fresh original
 account check, the complete unfiltered first order-history page, the ordinary
 cart and its home-delivery context. The history and full cart baseline must
@@ -1756,9 +1767,13 @@ time, and obtains fresh account reads for each pass. It can also accept a
 review begun while the original tab was open, with the same observation tab
 and unchanged evidence. The `terminal_observation_scope` of `historical`
 identifies the saved timeout. This path requires a verified timeout already
-recorded in the original journal. If the exact gateway later shows an active
-payment, the runner keeps the checkout pending and invalidates the old review.
-Obtain a fresh original timeout or reconcile the linked merchant order.
+recorded in the original journal. A later active payment invalidates the old
+review. A verified timeout on that exact gateway can support a new review
+after a waiting screen, including one without a recorded phone permit. The
+proof must follow the waiting observation. When a waiting request was verified
+or terminal evidence was contradicted, use that exact gateway or a linked
+merchant order to resolve the checkout. An ordinary shop read after delivery
+cannot resolve those cases on its own.
 
 If the cloud computer shows an older installation and the original pending
 checkout is absent, recover the original household and its exact checkout

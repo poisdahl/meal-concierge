@@ -140,6 +140,17 @@ class DotsSessionTests(unittest.TestCase):
     def call(self, request, command_id=None, host=None):
         return self.run_session("call", {"request_id": command_id or str(uuid.uuid4()), "request": request}, host)
 
+    def old_checkout_runner(self, action, value, host=None):
+        launch = f"""
+import runpy
+import sys
+sys.path.insert(0, {str(SOURCE)!r})
+from clients import dots_meny_checkout
+dots_meny_checkout.PENDING = {{"checkout_pending"}}
+runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
+"""
+        return self.run_session(action, value, host, launch_code=launch)
+
     def inspect_cart(self):
         before = self.files()
         result = subprocess.run([sys.executable, "-I", "-B", str(SOURCE / "clients/dots_session.py"),
@@ -2447,10 +2458,31 @@ raise SystemExit(client.main())
         live["phase"] = "vipps_waiting"
         self.assertEqual(self.call(reconcile, host=ordinary)[0], 1)  # No original gateway hash or phone permit yet.
         self.assertNotIn("phone", self.state()["native_meny_checkout"])
+        state_path = self.root / "state/state.json"
+        before_form = state_path.read_bytes()
+
+        def sent_form(frame):
+            self.assertEqual(frame["operation"], "observe_meny_vipps_form")
+            reply = ordinary(frame)
+            reply["result"].update(request_sent=True, control=None)
+            return reply
+
+        self.assertEqual(self.call(phone, host=sent_form)[0], 1)
+        observed = self.state()["native_meny_checkout"]
+        self.assertEqual(observed["phone"]["unattributed_waiting_location_sha256"], live["form_sha256"])
+        self.assertEqual(observed["gateway_location_sha256"], live["form_sha256"])
         live.update(phase="vipps_form", direct_transition=True)
+
+        def other_form(frame):
+            reply = ordinary(frame)
+            reply["result"]["location_sha256"] = "f" * 64
+            return reply
+
+        self.assertEqual(self.call(reconcile, host=other_form)[0], 1)
+        self.assertEqual(self.state()["native_meny_checkout"], observed)
+        state_path.write_bytes(before_form)
         self.assertEqual(self.call(reconcile, host=ordinary)[0], 0)
         live["phase"] = "vipps_waiting"
-        state_path = self.root / "state/state.json"
         original = state_path.read_bytes()
         changes = {}
 
@@ -2471,6 +2503,7 @@ raise SystemExit(client.main())
             self.assertEqual(self.call(phone, host=host)[0], 1)
             self.assertEqual(state_path.read_bytes(), original)
 
+        past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
         for request in (reconcile, phone):
             for recipient in (False, True):
                 with self.subTest(request=request["action"], recipient_verified=recipient):
@@ -2479,19 +2512,49 @@ raise SystemExit(client.main())
                     self.assertEqual(self.call(request, host=host)[0], 1)
                     state = self.state()
                     record = state["native_meny_checkout"]
-                    self.assertEqual(set(record["phone"]), {"unattributed_waiting_observed_at"})
+                    self.assertEqual(set(record["phone"]), {"unattributed_waiting_observed_at", "unattributed_waiting_location_sha256"})
                     self.assertEqual(self.call(reconcile, host=ordinary)[0], 1)
                     self.assertEqual(self.state()["native_meny_checkout"]["phone"], record["phone"])
-                    past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
                     record["merchant"].update(emitted_at=past, expires_at=past)
                     record["expires_at"] = record["hold_expires_at"] = past
                     state_path.write_text(json.dumps(state))
                     before = len(self.frames)
                     self.assertEqual(self.call(phone, host=ordinary)[0], 1)
-                    self.assertEqual(self.call(archive, host=ordinary)[0], 1)
+                    self.assertEqual(self.call({**archive, "recorded_timeout": True}, host=ordinary)[0], 1)
                     self.assertEqual(len(self.frames), before)
                     self.assertEqual(self.state()["pending_checkout"]["native_meny_payment"], ref["checkout_id"])
 
+        state = self.state()
+        state["native_meny_checkout"]["quote"]["delivery"]["end_at"] = past
+        state_path.write_text(json.dumps(state))
+        live["phase"] = "shop_readback"
+        shop_review = {key: value for key, value in archive.items() if key != "observation_tab_id"}
+        before = len(self.frames)
+        value = {"request_id": str(uuid.uuid4()), "request": shop_review}
+        self.assertEqual(self.old_checkout_runner("call", value, ordinary)[0], 1)
+        rebind = {"tab_id": "synthetic-other-tab", "previous_tab_id": self.binding["tab_id"], "original_tab_retired": True,
+                  "checkout_recovery": ref["checkout_id"], "original_payment_closed": True}
+        self.assertEqual(self.old_checkout_runner("rebind-tab", rebind, self.replacement_observation_host)[0], 1)
+        self.assertEqual(len(self.frames), before)
+        code, blocked = self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()), "request": shop_review}, ordinary)
+        self.assertEqual(code, 1, blocked)
+        self.assertIn("original checkout has an open payment", blocked["error"])
+        self.assertIsNotNone(self.state()["pending_checkout"])
+
+        def first_timeout(frame):
+            if frame["operation"] == "verify_observation_context":
+                return None  # The verified timeout must survive a lost account-read reply.
+            self.assertEqual(frame["operation"], "observe_expired_meny_vipps")
+            args = frame["arguments"]
+            identity = {key: args[key] for key in ("merchant_call_id", "phone_call_id", "location_sha256", "tab_id")}
+            return self.native_payment_reply(frame, {**identity, "origin": "https://api.vipps.no",
+                "path": "/dwo-api-application/v1/deeplink/vippsgateway", "request_pending": False,
+                "message": "Oh no, your payment timed out"})
+
+        self.assertEqual(self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()), "request": archive}, first_timeout)[0], 1)
+        pending = self.state()["native_meny_checkout"]
+        self.assertGreater(pending["gateway_timeout"]["observed_at"], pending["phone"]["unattributed_waiting_observed_at"])
+        self.assertIsNotNone(self.state()["pending_checkout"])
         live["phase"] = "merchant_confirmed"
         code, confirmed = self.call(reconcile, host=ordinary)
         self.assertEqual(code, 0, confirmed)
@@ -2618,7 +2681,8 @@ raise SystemExit(client.main())
         self.assertEqual(self.call({"operation": "checkout", "action": "request_vipps",
                                     "checkout_id": ref["checkout_id"]}, host=host)[0], 1)
         state = self.state()
-        state["native_meny_checkout"]["quote"]["delivery"]["end_at"] = old
+        record = state["native_meny_checkout"]
+        record["quote"]["delivery"]["end_at"] = record["expires_at"] = record["hold_expires_at"] = old
         (self.root / "state/state.json").write_text(json.dumps(state))
         live.update(phase="shop_readback", closed=False)
         self.assertEqual(self.call(inspect, host=host)[0], 1)
@@ -2766,8 +2830,9 @@ raise SystemExit(client.main())
         self.assertEqual(self.call({**ref, "action": "submit_native", "approved_reservation_ore": 6900}, host=host)[0], 1)
         state = self.state()
         old = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
-        state["native_meny_checkout"]["merchant"].update(emitted_at=old, expires_at=old)
-        state["native_meny_checkout"]["quote"]["delivery"]["end_at"] = old
+        record = state["native_meny_checkout"]
+        record["merchant"].update(emitted_at=old, expires_at=old)
+        record["quote"]["delivery"]["end_at"] = record["expires_at"] = record["hold_expires_at"] = old
         (self.root / "state/state.json").write_text(json.dumps(state))
         tab = "synthetic-observation-tab"
         rebind = {"tab_id": tab, "previous_tab_id": self.binding["tab_id"], "original_tab_retired": True,
@@ -2820,7 +2885,7 @@ raise SystemExit(client.main())
         self.check_meny_timeout_recovery(with_phone=False, shop_archive=True)
 
     def check_meny_timeout_recovery(self, *, with_phone, retained=False, recorded=False, shop_archive=False):
-        from clients import dots_meny_delivery
+        from clients import dots_meny_delivery, dots_session
         from meny import CHECKOUT_URL
 
         live, ordinary = self.native_checkout_host()
@@ -2831,10 +2896,25 @@ raise SystemExit(client.main())
         self.assertEqual(self.call(submit, host=ordinary)[0], 0 if with_phone else 1)
         phone = {**ref, "action": "request_vipps"}
         if with_phone:
-            self.assertEqual(self.call(phone, host=ordinary)[0], 0)
+            live["lose_phone"] = True
+            self.assertEqual(self.call(phone, host=ordinary)[0], 1)
         self.assertEqual(self.call({**ref, "action": "reconcile_native"}, host=ordinary)[0], 0)
         state = self.state()
         record = state["native_meny_checkout"]
+        journal = self.root / "state/state.json"
+        if with_phone:
+            known_wait = record["phone"]["request_observed_at"]
+            record["status"] = "checkout_pending"  # Previously released runner's attributed waiting journal.
+            journal.write_text(json.dumps(state))
+            self.assertEqual(self.call({**ref, "action": "reconcile_native"}, host=ordinary)[0], 0)
+            state = self.state()
+            record = state["native_meny_checkout"]
+            self.assertEqual(record["status"], "checkout_recovery_pending")
+            self.assertEqual(record["phone"]["request_observed_at"], known_wait)
+            before = len(self.frames)
+            legacy_read = {"request_id": str(uuid.uuid4()), "request": {**ref, "action": "reconcile_native"}}
+            self.assertEqual(self.old_checkout_runner("call", legacy_read, ordinary)[0], 1)
+            self.assertEqual(len(self.frames), before)
         retired = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
         record["merchant"].update(emitted_at=retired, expires_at=retired)
         if retained:
@@ -2855,7 +2935,6 @@ raise SystemExit(client.main())
                      "form_observed_at": (clicked + timedelta(seconds=21.255)).isoformat(), "artifact_sha256": ["a" * 64, "b" * 64]}
         if with_phone:
             record["phone"]["expires_at"] = retired
-        journal = self.root / "state/state.json"
         journal.write_text(json.dumps(state))
 
         observation_tab = "synthetic-expiry-observation"
@@ -2910,17 +2989,7 @@ raise SystemExit(client.main())
                                     "request": {**ref, "action": "reconcile_native"}}, observe)
 
         def legacy_checkout(request, command_id=None):
-            # The older command boundary recognizes only checkout_pending.
-            launch = f"""
-import runpy
-import sys
-sys.path.insert(0, {str(SOURCE)!r})
-from clients import dots_meny_checkout
-dots_meny_checkout.PENDING = {{"checkout_pending"}}
-runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
-"""
-            return self.run_session("call", {"request_id": command_id or str(uuid.uuid4()), "request": request},
-                                    ordinary, launch_code=launch)
+            return self.old_checkout_runner("call", {"request_id": command_id or str(uuid.uuid4()), "request": request}, ordinary)
 
         if not retained:
             before = len(self.frames)
@@ -2931,6 +3000,17 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
             self.assertNotIn("gateway_timeout", self.state()["native_meny_checkout"])
             record["expires_at"] = record["hold_expires_at"] = retired
             journal.write_text(json.dumps(state))
+        if with_phone:
+            original = journal.read_bytes()
+            record["quote"]["delivery"]["end_at"] = retired
+            journal.write_text(json.dumps(state))
+            shop_review = {key: value for key, value in check.items() if key != "observation_tab_id"}
+            live["phase"] = "shop_readback"
+            code, blocked = self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()), "request": shop_review}, ordinary)
+            self.assertEqual(code, 1, blocked)
+            self.assertIn("original checkout has an open payment", blocked["error"])
+            journal.write_bytes(original)
+            live["phase"] = "vipps_waiting"
 
         self.assertEqual(recover({**check, "observation_tab_id": self.binding["tab_id"]})[0], 1)
         self.assertEqual(recover({"operation": "checkout", "action": "prepare_native"})[0], 1)
@@ -2987,13 +3067,34 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
         if shop_archive:
             live["history"].pop(0)
             live["phase"] = "shop_readback"
+            shop_review = {key: value for key, value in check.items() if key != "observation_tab_id"}
+            rebind = {"tab_id": observation_tab, "previous_tab_id": self.binding["tab_id"], "original_tab_retired": True,
+                      "checkout_recovery": ref["checkout_id"], "original_payment_closed": True}
+            before = len(self.frames)
+            self.assertEqual(recover(shop_review)[0], 1)
+            self.assertEqual(self.run_session("recover-checkout-tab", rebind)[0], 1)
+            self.assertEqual(len(self.frames), before)
             after_delivery = self.state()
             pending = after_delivery["native_meny_checkout"]
             self.assertIn("gateway_timeout", pending)
             pending["quote"]["delivery"]["end_at"] = retired
             journal.write_text(json.dumps(after_delivery))
-            shop_review = {key: value for key, value in check.items() if key != "observation_tab_id"}
-            code, preview = self.call(shop_review, host=ordinary)
+            self.assertEqual(self.run_session("recover-checkout-tab", {**rebind, "original_payment_closed": False})[0], 1)
+            self.assertEqual(self.run_session("recover-checkout-tab", {**rebind, "checkout_recovery": str(uuid.uuid4())})[0], 1)
+            code, rebound = self.run_session("recover-checkout-tab", rebind, self.replacement_observation_host)
+            self.assertEqual(code, 0, rebound)
+            self.assertIs(rebound["result"]["writes_enabled"], False)
+            saved = journal.read_bytes()
+            legacy_rebound = json.loads(saved)
+            del legacy_rebound[dots_session.TAB_REBIND]["request_sha256"]
+            journal.write_text(json.dumps(legacy_rebound))
+            before = len(self.frames)
+            self.assertEqual(self.run_session("recover-checkout-tab", {**rebind, "checkout_recovery": str(uuid.uuid4())})[0], 1)
+            self.assertEqual(len(self.frames), before)
+            journal.write_bytes(saved)
+            self.assertEqual(self.run_session("recover-checkout-tab", rebind)[1]["result"]["observation_scope"], "historical")
+            self.binding["tab_id"] = observation_tab
+            code, preview = self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()), "request": shop_review}, ordinary)
             self.assertEqual(code, 0, preview)
             unknown = preview["result"]["unknown_review"]
             self.assertIs(unknown["no_payment_pending"], True)
@@ -3001,7 +3102,7 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
             shop_accept = {**shop_review, "action": "accept_unknown", "recovery_digest": unknown["recovery_digest"],
                            "owner_accepted_unknown": True, "original_executor_stopped": True,
                            "no_payment_or_submission_pending": True}
-            code, archived = self.call(shop_accept, host=ordinary)
+            code, archived = self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()), "request": shop_accept}, ordinary)
             self.assertEqual(code, 0, archived)
             self.assertEqual(archived["result"]["status"], "checkout_archived_unknown")
             before = len(self.frames)
@@ -3126,6 +3227,32 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
             self.assertGreater(observed["terminal_gateway_observed_at"], pending["gateway_timeout_conflict_observed_at"])
             accept["recovery_digest"] = observed["recovery_digest"]
             if recorded:
+                live["phase"] = "vipps_waiting"
+                self.assertEqual(reconcile_outcome()[0], 1)
+                latest = self.state()
+                pending = latest["native_meny_checkout"]
+                waiting = pending["phone"]["unattributed_waiting_observed_at"]
+                self.assertNotIn("unknown_review", pending)
+                self.assertEqual(recover({**check, "recorded_timeout": True})[0], 1)
+                pending["quote"]["delivery"]["end_at"] = retired
+                journal.write_text(json.dumps(latest))
+                live["phase"] = "shop_readback"
+                shop_review = {key: value for key, value in check.items() if key not in {"observation_tab_id", "recorded_timeout"}}
+                code, blocked = self.run_session("recover-expired-checkout", {"request_id": str(uuid.uuid4()), "request": shop_review}, ordinary)
+                self.assertEqual(code, 1, blocked)
+                self.assertIn("original checkout has an open payment", blocked["error"])
+                rebind = {"tab_id": observation_tab, "previous_tab_id": self.binding["tab_id"], "original_tab_retired": True,
+                          "checkout_recovery": ref["checkout_id"], "original_payment_closed": True}
+                before = len(self.frames)
+                self.assertEqual(self.run_session("recover-checkout-tab", rebind)[0], 1)
+                self.assertEqual(len(self.frames), before)
+                self.assertIsNotNone(self.state()["pending_checkout"])
+                code, settled = recover(live_check)
+                self.assertEqual(code, 0, settled)
+                observed = settled["result"]["unknown_review"]
+                self.assertGreater(observed["terminal_gateway_observed_at"], waiting)
+                self.assertIs(observed["phone_permit_issued"], False)
+                accept["recovery_digest"] = observed["recovery_digest"]
                 freshness["gateway_tab_retired"] = True
                 timeout = self.state()["native_meny_checkout"]["gateway_timeout"]
         self.quantity = 2
@@ -3202,7 +3329,7 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name="__main__")
         state = self.state()
         record = state["native_meny_checkout"]
         old = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
-        record["quote"]["delivery"]["end_at"] = old
+        record["quote"]["delivery"]["end_at"] = record["expires_at"] = record["hold_expires_at"] = old
         record["merchant"]["expires_at"] = old
         (self.root / "state/state.json").write_text(json.dumps(state))
         inspect = {**ref, "review_digest": review["review_digest"], "action": "review_unknown"}

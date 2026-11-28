@@ -10,8 +10,8 @@ from meny import CHECKOUT_URL, meny_delivery_window_identity
 
 
 STATE_KEY = "native_meny_checkout"
-TIMEOUT_PENDING = "checkout_timeout_pending"
-PENDING = {"checkout_pending", TIMEOUT_PENDING}
+PROTECTED_PENDING = {payment.CHECKOUT_RECOVERY_PENDING, "checkout_timeout_pending"}
+PENDING = {"checkout_pending"} | PROTECTED_PENDING
 RECOVERY_ACTIONS = {"review_unknown", "accept_unknown"}
 ACTIONS = {"prepare_native", "submit_native", "request_vipps", "reconcile_native", "inspect_pending"} | RECOVERY_ACTIONS
 FINISHED = {"checkout_confirmed", "checkout_not_submitted", "checkout_order_cancelled", "checkout_order_delivered_unverified",
@@ -148,6 +148,10 @@ def handle(host, store, request, command_id):
         updated = payment.phone(host, STATE_KEY, record, record["checkout_id"], record["quote"]["reservation_ore"],
                                 dots.timestamp(record["expires_at"]), resume_verified_checkout=True)
         return view(updated)
+    if record["status"] not in PROTECTED_PENDING and needs_exact_gateway_evidence(record):
+        protected = {**record, "status": payment.CHECKOUT_RECOVERY_PENDING}
+        payment.replace(store, STATE_KEY, record, protected)
+        record = protected
     if action in RECOVERY_ACTIONS:
         return recover_unknown(host, store, record, request)
     return reconcile(host, store, record)
@@ -228,7 +232,7 @@ def recover_unknown(host, store, record, request):
             or not payment.retirement_window_expired(record)
             or observation_tab is None and now < dots.timestamp(quote["delivery"]["end_at"])):
         raise HouseholdError("unknown checkout recovery requires the original complete baseline, expired payment leases and ended delivery")
-    if observation_tab is not None and now < checkout_expiry(record):
+    if now < checkout_expiry(record):
         raise HouseholdError("wait for the original MENY checkout hold and continuation to expire before timeout recovery")
     accept = request["action"] == "accept_unknown"
     previous = record.get("unknown_review") or {}
@@ -246,13 +250,13 @@ def recover_unknown(host, store, record, request):
         orders, address, cart, observed = host.expired_checkout_reads(observation_tab)
         if observed <= dots.timestamp(timeout["observed_at"]):
             raise HouseholdError("obtain fresh account evidence after the original MENY gateway timeout")
-        source = "original_vipps_timeout" if "phone" in record else "original_vipps_timeout_before_phone"
+        source = "original_vipps_timeout" if timeout["phone_call_id"] is not None else "original_vipps_timeout_before_phone"
     else:
         value, record, observed = payment.observe(host, STATE_KEY, record, record["checkout_id"], (quote["reservation_ore"],))
         if value["status"] == "merchant_confirmed":
             attached = attach_confirmation(store, record, value["order_id"], observed)
             return {**view(attached), "payment_state": "merchant_confirmed", "next_action": "reconcile_native"}
-        if value["status"] != "shop_readback" or payment.timeout_conflicted(record):
+        if value["status"] != "shop_readback" or needs_exact_gateway_evidence(record):
             raise HouseholdError("the original checkout has an open payment; reconcile it before navigating")
         host.verify_original_account()
         orders, address, cart = history(host), delivery.context(host), host.call("get_cart", {})
@@ -324,12 +328,24 @@ def checkout_expiry(record):
     return max(dots.timestamp(record["expires_at"]), dots.timestamp(record.get("hold_expires_at", record["expires_at"])))
 
 
+def needs_exact_gateway_evidence(record):
+    return ("gateway_timeout_conflict_observed_at" in record
+            or bool({"request_observed_at", "unattributed_waiting_observed_at"} & (record.get("phone") or {}).keys()))
+
+
+def no_phone_permit(record):
+    phone = record.get("phone") or {}
+    return ("phone" not in record or ("unattributed_waiting_observed_at" in phone and
+            phone.keys() <= {"unattributed_waiting_observed_at", "unattributed_waiting_location_sha256"}))
+
+
 def retained_transition_identity(host, record):
     merchant = record["merchant"]
     binding = host.config["browser_binding"]
     location = record.get("gateway_location_sha256")
     hold = dots.timestamp(record["expires_at"])
-    if ("phone" in record or "gateway_transition_observed_at" in record or "ending" in merchant or "hold_expires_at" not in record
+    if (not no_phone_permit(record) or "gateway_transition_observed_at" in record
+            or "ending" in merchant or "hold_expires_at" not in record
             or binding["tab_id"] != record["tab"] or not edit.fingerprint(location)
             or not all(edit.canonical_uuid(merchant.get(key)) for key in ("command_id", "call_id"))
             or datetime.now(timezone.utc) < hold):
@@ -379,16 +395,24 @@ def timeout_identity(host, record, retained_trace):
     binding = host.config["browser_binding"]
     merchant = record["merchant"]
     phone = record.get("phone")
-    if "phone" in record:
-        if (merchant.get("ending") != "dispatched" or not phone or phone.get("ending") != "dispatched"
-                or "request_observed_at" not in phone):
-            raise HouseholdError("verify the original acknowledged MENY Vipps request")
+    if not no_phone_permit(record):
+        if (merchant.get("ending") not in (None, "dispatched") or not phone or phone.get("ending") not in (None, "dispatched")
+                or not edit.canonical_uuid(phone.get("call_id")) or phone.get("amount_ore") != record["quote"]["reservation_ore"]
+                or "request_observed_at" not in phone
+                or dots.timestamp(phone["request_observed_at"]) < dots.timestamp(phone["emitted_at"])):
+            raise HouseholdError("verify the observed MENY Vipps request against the original permit")
         location, phone_call_id = phone.get("location_sha256"), phone["call_id"]
     else:
         location, phone_call_id = record.get("gateway_location_sha256"), None
         transition = record.get("gateway_transition_observed_at")
         if retained_trace is None and (transition is None or dots.timestamp(transition) < dots.timestamp(merchant["emitted_at"])):
             raise HouseholdError("verify the original direct MENY transition before archiving an unsent Vipps request")
+        waiting = (phone or {}).get("unattributed_waiting_observed_at")
+        first_form = retained_trace["form_observed_at"] if retained_trace is not None else transition
+        if waiting is not None and dots.timestamp(waiting) < dots.timestamp(first_form):
+            raise HouseholdError("verify the original MENY Vipps form before its unattributed waiting observation")
+        if (phone or {}).get("unattributed_waiting_location_sha256", location) != location:
+            raise HouseholdError("the terminal MENY gateway differs from the observed waiting request")
     if (record["tab"] != binding["tab_id"] or not edit.fingerprint(location)):
         raise HouseholdError("early recovery requires the original observed MENY Vipps gateway and tab")
     return {"merchant_call_id": merchant["call_id"], "phone_call_id": phone_call_id,
@@ -407,7 +431,7 @@ def verified_timeout_record(host, record):
         verify_retained_transition(record, retained_transition_identity(host, record), trace, observed)
         expected["retained_transition_trace"] = trace
     earliest = max(checkout_expiry(record), dots.timestamp(record["merchant"]["expires_at"]))
-    if "phone" in record:
+    if identity["phone_call_id"] is not None:
         phone = record["phone"]
         earliest = max(earliest, dots.timestamp(phone["expires_at"]), dots.timestamp(phone["request_observed_at"]))
     elif trace is None:
@@ -418,12 +442,18 @@ def verified_timeout_record(host, record):
 
 
 def recorded_timeout(host, record):
-    if record["status"] != TIMEOUT_PENDING and "gateway_timeout" in record:
+    if record["status"] not in PROTECTED_PENDING and "gateway_timeout" in record:
         raise HouseholdError("re-observe this original MENY gateway with the current recovery runner")
     timeout = verified_timeout_record(host, record)
-    if payment.timeout_conflicted(record):
+    if timeout_precedes_other_evidence(record, dots.timestamp(timeout["observed_at"])):
         raise HouseholdError("later original MENY gateway evidence contradicts the recorded timeout")
     return timeout
+
+
+def timeout_precedes_other_evidence(record, observed):
+    waiting = (record.get("phone") or {}).get("unattributed_waiting_observed_at")
+    return any(time is not None and observed <= dots.timestamp(time) for time in
+               (record.get("gateway_timeout_conflict_observed_at"), waiting))
 
 
 def capture_timeout(host, store, record, trace_read):
@@ -444,19 +474,20 @@ def capture_timeout(host, store, record, trace_read):
     if (message not in ("Oh no, your payment timed out", "Oh no, your payment timed out.")
             or facts != expected or facts["request_pending"] is not False):
         raise HouseholdError("verify the explicit timeout on the original MENY Vipps gateway")
+    if timeout_precedes_other_evidence(record, observed):
+        raise HouseholdError("obtain an original MENY gateway timeout observed after the conflicting evidence")
     proof = {**identity, "browser_id": host.config["browser_binding"]["browser_id"], "observed_at": observed.isoformat()}
     if retained_trace is not None:
         proof["retained_transition_trace"] = retained_trace
     if previous:
         if proof != {**previous, "observed_at": proof["observed_at"]}:
             raise HouseholdError("the timeout observations identify different MENY gateways")
-        if not payment.timeout_conflicted(record) and record["status"] == TIMEOUT_PENDING:
+        if (not timeout_precedes_other_evidence(record, dots.timestamp(previous["observed_at"]))
+                and record["status"] in PROTECTED_PENDING):
             return record, previous
-        if payment.timeout_conflicted(record) and observed <= dots.timestamp(record["gateway_timeout_conflict_observed_at"]):
-            raise HouseholdError("obtain an original MENY gateway timeout observed after the conflicting evidence")
     # The existing purchase guard remains active. Older runners cannot read
     # this gateway without recognizing and invalidating conflicting evidence.
-    updated = {**record, "status": TIMEOUT_PENDING, "gateway_timeout": proof}
+    updated = {**record, "status": payment.CHECKOUT_RECOVERY_PENDING, "gateway_timeout": proof}
     updated.pop("unknown_review", None)
     verified_timeout_record(host, updated)
     payment.replace(store, STATE_KEY, record, updated)

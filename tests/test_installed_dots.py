@@ -104,6 +104,11 @@ class InstalledDotsTests(unittest.TestCase):
                                            "request": {"operation": "checkout", "action": "prepare_native"}})
         self.assertEqual(code, 1, replies)
         self.assertIn("only reconciles", replies[-1]["error"])
+        code, replies = self.native_call("recover-checkout-tab", {"tab_id": "synthetic-replacement", "previous_tab_id": "synthetic-tab",
+                                           "original_tab_retired": True, "original_payment_closed": True,
+                                           "checkout_recovery": "00000000-0000-4000-8000-000000000001"})
+        self.assertEqual(code, 1, replies)
+        self.assertIn("exact pending MENY checkout", replies[-1]["error"])
         self.assertEqual(install.bounded_json(self.home / installed_dots.PIN), manifest)
         self.assertEqual(json.loads(statefile.read_text()), state)
         # An old program can still be independently verified against the pin.

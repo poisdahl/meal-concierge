@@ -1252,9 +1252,14 @@ def current_account_observation(root, value, reader):
         return result
 
 
-def rebind_tab(root, value, reader):
+def rebind_tab(root, value, reader, *, checkout_only=False):
     fields = {"tab_id", "previous_tab_id", "original_tab_retired"}
-    dots.object_fields(value, fields | {"delivery_recovery", "edit_recovery", "checkout_recovery", "original_payment_closed"}, fields)
+    checkout_fields = {"checkout_recovery", "original_payment_closed"}
+    if checkout_only:
+        fields |= checkout_fields
+        dots.object_fields(value, fields, fields)
+    else:
+        dots.object_fields(value, fields | checkout_fields | {"delivery_recovery", "edit_recovery"}, fields)
     tab_id = observation_tab_id(value["tab_id"])
     previous_tab = observation_tab_id(value["previous_tab_id"])
     if value["original_tab_retired"] is not True:
@@ -1271,8 +1276,8 @@ def rebind_tab(root, value, reader):
         history = [*saved.get(TAB_HISTORY, []), *([saved[TAB_REBIND]] if TAB_REBIND in saved else [])]
         original = next((item for item in history if item["tab_id"] == tab_id and item["previous_tab"] == previous_tab), None)
         if original is not None:
-            if (original.get("request_sha256", request_digest if "delivery_recovery" not in value else None)
-                    != request_digest):
+            legacy_bare_rebind = not checkout_only and not (set(value) & (checkout_fields | {"delivery_recovery", "edit_recovery"}))
+            if original.get("request_sha256", request_digest if legacy_bare_rebind else None) != request_digest:
                 raise HouseholdError("the replacement tab belongs to a different original recovery request")
             return {"status": "browser_rebound", "observed_at": original["observed_at"],
                     "observation_scope": "historical", "writes_enabled": False, **RENDERED_UI_EVIDENCE,
@@ -1288,8 +1293,10 @@ def rebind_tab(root, value, reader):
         edit_recovery = value.get("edit_recovery")
         checkout_recovery = value.get("checkout_recovery")
         native_checkout = saved.get("pending_checkout")
+        purchase = checkout.get("status") in dots_meny_checkout.PENDING
+        if checkout_only and (not purchase or checkout_recovery != checkout.get("checkout_id")):
+            raise HouseholdError("use the exact pending MENY checkout to recover its tab")
         if dots_meny_payment.guard_present(saved):
-            purchase = checkout.get("status") in dots_meny_checkout.PENDING
             pending_record = checkout if purchase else edit
             attempt = pending_record.get("checkout_id" if purchase else "edit_id")
             if (not attempt or native_checkout != dots_meny_payment.guard_for(attempt)
@@ -1301,6 +1308,11 @@ def rebind_tab(root, value, reader):
                     or not dots_meny_payment.leases_expired(pending_record)
                     or value.get("original_payment_closed") is not True):
                 raise HouseholdError("verify the exact original MENY order, retired tab and closed payment for read-only recovery")
+            if purchase and not checkout.get("order_id") and dots_meny_checkout.needs_exact_gateway_evidence(checkout):
+                raise HouseholdError("resolve the known original MENY payment before replacing its tab")
+            if checkout_only and not checkout.get("order_id") and datetime.now(timezone.utc) < max(
+                    dots_meny_checkout.checkout_expiry(checkout), dots.timestamp(checkout["quote"]["delivery"]["end_at"])):
+                raise HouseholdError("wait for the original MENY delivery and checkout hold to end before replacing its tab")
         elif native_checkout or checkout_recovery is not None or "original_payment_closed" in value:
             raise HouseholdError("resolve the original MENY operation before replacing its browser tab")
         order_fence = dots_meny_edit.order_fence(edit)
@@ -1559,9 +1571,9 @@ def command(root, value, reader, *, expired_checkout_only=False):
     observation_tab = None
     if native_checkout and "observation_tab_id" in request:
         observation_tab = observation_tab_id(request["observation_tab_id"])
-    if expired_checkout_only and (not native_checkout or (request["action"] != "reconcile_native"
-            and (request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS | {"inspect_pending"} or observation_tab is None))):
-        raise ValueError("this launcher only reconciles a timed-out MENY Vipps checkout")
+    if expired_checkout_only and (not native_checkout or request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS
+                                  | {"reconcile_native", "inspect_pending"}):
+        raise ValueError("this launcher only reconciles the original MENY checkout")
     order_read = isinstance(request, dict) and (request.get("operation"), request.get("action")) == ("orders", "get")
     if not isinstance(request, dict) or (request.get("operation") not in CORE_OPERATIONS | {"native_cart_policy"}
             and not handoff
@@ -1754,7 +1766,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("init", "init-installed", "call", "inspect-cart", "observe", "reset-legacy-cart",
-                                           "rebind-tab", "recover-expired-checkout"))
+                                           "rebind-tab", "recover-expired-checkout", "recover-checkout-tab"))
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "inspect-cart":
@@ -1776,8 +1788,8 @@ def execute(args, reader):
                 result = {"ok": True, "result": current_account_observation(args.root, value, reader)}
             elif args.action == "reset-legacy-cart":
                 result = {"ok": True, "result": reset_legacy_cart(args.root, value, reader)}
-            elif args.action == "rebind-tab":
-                result = {"ok": True, "result": rebind_tab(args.root, value, reader)}
+            elif args.action in {"rebind-tab", "recover-checkout-tab"}:
+                result = {"ok": True, "result": rebind_tab(args.root, value, reader, checkout_only=args.action == "recover-checkout-tab")}
             else:
                 result = command(args.root, value, reader, expired_checkout_only=args.action == "recover-expired-checkout")
         emit({"kind": "core_result", **result})
