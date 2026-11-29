@@ -680,6 +680,11 @@ class NativeHost:
                 raise HouseholdError("the original MENY review changed; reconcile without replay")
             state[key] = pending
             state["pending_checkout"] = guard
+        if time.monotonic() >= deadline or datetime.now(timezone.utc) >= dots.timestamp(frame["expires_at"]):
+            # This frame has never reached the host. Keep any earlier merchant submission fenced.
+            dots_meny_payment.replace(self.store, key, pending, record,
+                                      release=attempt_id if stage == "merchant" else None)
+            raise HouseholdError("the MENY payment permit expired before native dispatch")
         result, seen = native_reply(self.reader, frame, deadline)
         if result == PRE_CLICK_STOP and all(result[name] is flag for name, flag in PRE_CLICK_STOP.items()):
             ending = "not_dispatched"

@@ -2896,6 +2896,61 @@ raise SystemExit(client.main())
         self.assertEqual(host.dispatch_payment.call_args.args[-1], hold - timedelta(seconds=45))
         self.assertEqual(host.dispatch_payment.call_args.kwargs["payment_expires"], hold)
 
+    def test_native_meny_payment_permit_expiring_during_commit_is_never_sent(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock, patch
+
+        from clients import dots_session as session
+        from core import HouseholdError, StateStore
+
+        config = {"household": self.config["household"], "provider": "meny", "browser_binding": self.binding}
+        store = StateStore(self.root / "state", config)
+        locked = store.locked
+        key = session.dots_meny_checkout.STATE_KEY
+        attempt = str(uuid.uuid4())
+        pending_guard = session.dots_meny_payment.guard_for(attempt)
+        for stage, action, operation, arguments in (
+            ("merchant", "submit_native", "submit_meny_checkout",
+             {"before_orders": [], "original_cart_sha256": "a" * 64}),
+            ("phone", "request_vipps", "send_meny_vipps_request",
+             {"location_sha256": "b" * 64, "amount_ore": 6900}),
+        ):
+            with self.subTest(stage=stage):
+                record = {"status": "checkout_review", "checkout_id": attempt, "tab": self.binding["tab_id"]}
+                original_guard = None
+                if stage == "phone":
+                    record.update(status="checkout_pending", merchant={"call_id": str(uuid.uuid4()), "ending": "dispatched"})
+                    original_guard = pending_guard
+                with locked() as state:
+                    state[key] = record
+                    state["pending_checkout"] = original_guard
+                    state["native_config_sha256"] = session.dots.digest(session.dots.encoded(config))
+                clock = 100.0
+                deadline = 101.0
+
+                @contextmanager
+                def commit_after_deadline(*, readonly=False):
+                    nonlocal clock
+                    with locked(readonly=readonly) as state:
+                        yield state
+                    if not readonly and clock < deadline:
+                        self.assertIn(stage, store.read()[key])
+                        clock = deadline
+
+                reader = Mock()
+                host = session.NativeHost(store, config, reader, str(uuid.uuid4()), deadline,
+                                          request={"operation": "checkout", "action": action})
+                expires = datetime.now(timezone.utc) + timedelta(minutes=1)
+                with (patch.object(store, "locked", commit_after_deadline),
+                      patch.object(session.time, "monotonic", side_effect=lambda: clock),
+                      patch.object(session, "emit") as emit,
+                      self.assertRaisesRegex(HouseholdError, "expired before native dispatch")):
+                    host.dispatch_payment(key, record, attempt, "checkout_pending", stage, operation, arguments, expires)
+                emit.assert_not_called()
+                reader.line.assert_not_called()
+                self.assertEqual(store.read()[key], record)
+                self.assertEqual(store.read()["pending_checkout"], original_guard)
+
     def test_native_meny_checkout_retires_a_known_delivered_order_with_unknown_settlement(self):
         live, host = self.native_checkout_host()
         code, prepared = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)

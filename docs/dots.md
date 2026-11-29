@@ -1694,6 +1694,11 @@ control. Reconcile the exact existing order afterward. For a merchant update
 confirmation also require `visible_update_ack: true` on the original
 confirmation or receipt page.
 
+If the runner reports that the MENY payment permit expired before native
+dispatch, it retained the prior checkout or edit state and any earlier
+merchant submission. Recheck the exact quote or original Vipps form before
+requesting another permit with a fresh command UUID.
+
 Keep the active order journal after a lost result or unfamiliar payment page.
 Replayed commands return historical observations. A known purchase can be
 verified from its exact receipt after the original tab captures its merchant
@@ -2369,5 +2374,9 @@ state. Private file delivery and native schedules depend on the actual Dot’s
 capabilities. Verify the received PDF download and the result of a later
 scheduler turn in their destination. An on-demand export establishes the
 local file alone. MENY order history and receipts cover merchant status.
-Driver tracking depends on the short-lived link MENY provides for an active
-delivery. [MENY’s online shopping guide](https://meny.no/faq/slik-handler-du-i-nettbutikken)
+For driver tracking on an active delivery, use a separate cloud browser
+tab for a private observation. Let the owner take over and open MENY's SMS
+link. After the owner returns control, verify that the map renders. Report
+an ETA only if the map shows one. Attribute an owner-only observation to
+the owner. Keep the private link out of the chat, household journal and
+exported evidence. [MENY’s online shopping guide](https://meny.no/faq/slik-handler-du-i-nettbutikken)
