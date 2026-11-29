@@ -1397,7 +1397,7 @@ visible enabled slot window and dismisses it without selecting a slot.
 Preserve the selected slot and address. Reply with `authenticated:true`,
 `ready:true`, `source_url:"https://meny.no/varer"`, `dialog_count:1` and
 nonempty `slots`. Each slot uses the existing MENY raw shape:
-`slot_id`, `display` (the same exact ARIA label), `date`, `start`, `end`
+`slot_id`, `display` (the same full rendered label), `date`, `start`, `end`
 and boolean `selected`. Use the full slot label from `aria-label`, falling
 back to the button’s full visible text when it has no ARIA label. Preserve the
 price and date wording when normalizing whitespace. Follow the existing
@@ -1541,29 +1541,35 @@ window is absent before an inactive ending.
    `effect: "delivery_selection"` grants the slot and confirmation clicks.
    Use the read-only picker to check that the full reviewed label locates one
    visible enabled slot. Prepare the browser steps before requesting the frame,
-   then perform them and send the runner’s reply in the same Dot turn.
+   then perform them in the same Dot turn and send any reply before expiry.
    Before the first click recheck the original cloud
    browser, address hash, goods hash, ordinary-cart mode and
    `original_selected` state. Compute `goods_sha256` by sorting the `items`
    from `normalize_cart_snapshot` by `product_id` and hashing them with
-   `dots.digest(dots.encoded(items))`. In the unique
-   authenticated picker locate the enabled slot by its full `calendar_label`
-   from the frame. Recheck the unique visible match and click once.
+   `dots.digest(dots.encoded(items))`. In the unique authenticated picker,
+   locate the enabled slot by the exact full `calendar_label` from the frame.
+   Recheck the unique visible match and the frame’s `expires_at` immediately
+   before clicking once.
    Then read the new confirmation button’s full accessible name. MENY may
    append the weekday, date and time range to `Bekreft levering`. Match the
    actual full name and verify that any suffix identifies the reviewed window.
    Verify that the sole selected slot still matches the reviewed
    `calendar_label`, date, start time and end time, with the price and home
-   address unchanged.
-   Click the unique enabled confirmation within that same frame. Stop if an
-   extra decision or different offer appears. Return
-   `{"dispatched": true}` only after the confirmation was actually issued.
+   address unchanged. Require the sole visible reservation confirmation to
+   be enabled and apply only to the reviewed window. Stop if a competing
+   `Behold levering` or confirmation control, a different offer, or an extra
+   decision appears. Recheck the same frame’s `expires_at` immediately before
+   clicking the confirmation. Return `{"dispatched": true}` only after it was
+   actually issued.
    Use the frame’s pre-click-stop result only if neither click was issued and
-   none is pending. Never use `Behold levering` for this path.
-4. Complete the new picker, header and cart reads. An observed selection is
-   a rendered browser result. A changed price is reported separately.
-   If the reply is lost, wait for the original frame to expire and call
-   `delivery.reconcile` with the original review ID and digest. It only reads.
+   none is pending. If a slot click may have occurred and you cannot safely
+   confirm, stop browser actions and leave the frame unanswered.
+4. After an acknowledged dispatch, complete the new picker, header and cart
+   reads. An observed selection is a rendered browser result. Report a
+   changed price separately.
+   After a partial dispatch or lost reply, wait for the original frame to
+   expire and call `delivery.reconcile` with the original review ID and digest.
+   It only reads.
    When the old window is absent and the owner explicitly accepts the original
    outcome staying unknown, use `delivery.accept_current` with the same review
    and `owner_accepted_unknown: true`, `original_executor_stopped: true` after
