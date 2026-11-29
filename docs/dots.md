@@ -100,9 +100,11 @@ a single-package add and removal and a reviewed saved-menu cart update and
 restoration. Test checkout and [order edits](#review-and-verify-a-meny-order-edit)
 were verified through private owner handoffs. Fresh receipts confirmed an item
 addition, a reduction and a delivery move.
-MENY’s signed-in website confirmed cancellation of the exact live order.
-Its original receipt still showed the earlier status when refreshed.
-[Native cancellation](#cancel-a-verified-meny-order) has fixture coverage.
+[Native cancellation](#cancel-a-verified-meny-order) was verified live on the
+exact test order. MENY displayed **Bestillingen er kansellert** on the signed-in
+receipt, and the runner saved the terminal cancellation. A later independent
+receipt omitted the cancellation label. The order was absent from the active
+list and the ordinary cart was empty.
 The Dot also submitted checkout and sent one Vipps request. The gateway showed
 the phone request pending and later expired. A live confirmed order from that
 Dot-operated path is still outstanding. Dot-operated order updates, reductions
