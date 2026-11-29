@@ -50,6 +50,10 @@ stop result. Return it only for the original live frame when no click has
 been issued and none remains queued or in flight. Send it before expiry.
 Keep the original journal when a click might have happened or the reply is lost.
 
+For a native MENY delivery reservation, match the full live accessible names
+of the slot and its confirmation button, including any date and time suffix.
+Follow the installed Dots guide for the single frame covering both clicks.
+
 Use `reset-legacy-cart` only after the household owner explicitly approves
 archiving that exact eligible MENY attempt with its historical outcome unknown.
 Verify that the earlier reply window expired, the executor stopped and its old
