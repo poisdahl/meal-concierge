@@ -1992,6 +1992,23 @@ resolved.
    An unchanged receipt leaves the attempt pending. An explicit merchant
    cancellation of the original order ends it.
 
+If the handoff card opens an empty cart or no tab, return browser control to
+the Dot and say whether you pressed **Send oppdatering** or started payment.
+The handoff must display the original bound checkout tab with the update
+button. If submission or payment is uncertain, keep the original edit
+pending and reconcile it. Use the discard procedure below only after the
+owner confirms the draft was never submitted, payment was never started,
+and the original handoff admission has expired. Start another edit only
+after the original is resolved.
+
+After an edit reaches `edit_observed`, MENY can still show **Du endrer
+bestilling**. First verify the latest committed receipt and that payment is
+closed. Open **Avbryt endring** only if the bound tab still shows the
+committed edit's code and draft, with no newer staged changes. Confirm in
+**Vil du avbryte endringen?** to leave the remaining edit view. Verify that
+the same receipt retains the committed quantities, window and reservation.
+Check that the ordinary cart is empty before starting another edit.
+
 If MENY acknowledges the exact edit and a fresh changed receipt differs
 from the approved quote, show the approved and observed values separately.
 An owner can accept that specific observation by repeating
