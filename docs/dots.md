@@ -97,8 +97,9 @@ verify the owner-approved account and tab. It covers catalog search, cart,
 saved-menu product planning, delivery-window reads and selection, and rendered
 current and archived order reads. On the test Dot, independent reads verified
 a single-package add and removal and a reviewed saved-menu cart update and
-restoration. A test order, an [item addition and a delivery move](#review-and-verify-a-meny-order-edit)
-were submitted in private owner handoffs and checked against fresh receipts.
+restoration. Test checkout and [order edits](#review-and-verify-a-meny-order-edit)
+were verified through private owner handoffs. Fresh receipts confirmed an item
+addition, a reduction and a delivery move.
 MENY’s signed-in website confirmed cancellation of the exact live order.
 Its original receipt still showed the earlier status when refreshed.
 [Native cancellation](#cancel-a-verified-meny-order) has fixture coverage.
