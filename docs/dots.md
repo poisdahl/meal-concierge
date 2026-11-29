@@ -1893,7 +1893,8 @@ handoff remains available when browser policy requires it.
    `Kanseller` once and reply `{"dispatched":true}` within the frame. If the
    same signed-in receipt visibly shows `Bestillingen er kansellert`
    after the click, also include `merchant_confirmation` with that exact
-   `message`, `source_origin`, `source_path`, labeled `order_number`,
+   `message`, `source_origin`, `source_path`, `source_query_keys:[]`,
+   `source_hash:""`, labeled `order_number`,
    `order_number_label:"Ordrenummer"`, `order_code`, `account_sha256` and
    `same_receipt_after_click:true`. Keep generic notifications from other
    pages out of the reply. If the host stops with positive proof that the
@@ -1909,7 +1910,8 @@ handoff remains available when browser policy requires it.
    reservation release and refund unverified. The result's `dispatch:false`
    grants no further click. A recorded `merchant_confirmation` reports what
    MENY displayed after the original click. Report the receipt status
-   separately if it still differs, and keep the original attempt for review.
+   separately, including when the receipt could not be read. Keep the original
+   attempt for review until an exact receipt confirms the terminal status.
 4. After an uncertain dispatch, wait until the recorded final permit expires
    before opening another read on either tab. Call `orders.cancel_reconcile`
    with the exact original IDs and keep the pinned program until resolution.

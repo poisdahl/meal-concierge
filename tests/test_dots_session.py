@@ -2194,7 +2194,8 @@ raise SystemExit(client.main())
 
     def cancellation_notice(self, order_id="123456"):
         return {"message": "Bestillingen er kansellert", "source_origin": "https://meny.no",
-                "source_path": "/trumf-profil/nettbutikk/bestilling/123456", "order_number": order_id,
+                "source_path": "/trumf-profil/nettbutikk/bestilling/123456", "source_query_keys": [],
+                "source_hash": "", "order_number": order_id,
                 "order_number_label": "Ordrenummer", "order_code": "SYNTHETIC",
                 "account_sha256": self.binding["account_sha256"], "same_receipt_after_click": True}
 
@@ -2214,6 +2215,7 @@ raise SystemExit(client.main())
         state = self.state()
         self.assertEqual(state["pending_cancellation"]["status"], "uncertain")
         notice = state["native_meny_cancellation_dispatch"]["merchant_confirmation"]
+        self.assertEqual(reply["merchant_confirmation"], notice)
         self.assertTrue(notice["observed_at"])
         self.assertEqual(notice["message"], "Bestillingen er kansellert")
         state["native_meny_cancellation_dispatch"]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
@@ -2228,6 +2230,25 @@ raise SystemExit(client.main())
         self.assertFalse(observed["result"]["dispatch"])
         self.assertEqual([frame["operation"] for frame in self.frames], ["get_order"])
 
+        def cancelled(frame):
+            reply = self.canonical_order_layout_host(frame)
+            reply["result"]["status_markers"] = ["Bestillingen er kansellert"]
+            return reply
+
+        reconcile = {**request, "action": "cancel_reconcile"}
+        code, settled = self.call(reconcile, host=cancelled)
+        self.assertEqual(code, 0, settled)
+        self.assertTrue(settled["result"]["cancelled"])
+        state = self.state()
+        del state["native_meny_cancellation_dispatch"]  # Another permit can replace this transient record.
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        self.frames.clear()
+        code, historical = self.call(reconcile, host=cancelled)
+        self.assertEqual(code, 0, historical)
+        self.assertEqual(historical["result"]["observation_scope"], "historical")
+        self.assertEqual(historical["result"]["merchant_confirmation"], notice)
+        self.assertEqual(self.frames, [])
+
     def test_native_meny_cancel_rejects_a_merchant_message_for_another_order(self):
         host = self.native_meny_cancellation_host(acknowledgement={
             "dispatched": True, "merchant_confirmation": self.cancellation_notice(order_id="654321")})
@@ -2240,6 +2261,15 @@ raise SystemExit(client.main())
         self.assertNotIn("merchant_confirmation", self.state()["native_meny_cancellation_dispatch"])
         self.assertEqual([frame["operation"] for frame in self.frames],
                          ["get_order", "review_meny_cancellation", "confirm_meny_cancellation"])
+
+    def test_native_meny_cancel_rejects_an_archived_path_as_the_immediate_merchant_message(self):
+        notice = {**self.cancellation_notice(), "source_query_keys": ["archived", "mworderid"]}
+        host = self.native_meny_cancellation_host(acknowledgement={"dispatched": True, "merchant_confirmation": notice})
+        request = self.prepare_native_meny_cancellation(host)
+        code, reply = self.call(request, host=host)
+        self.assertEqual(code, 1, reply)
+        self.assertIn("dispatch is uncertain", reply["error"])
+        self.assertNotIn("merchant_confirmation", self.state()["native_meny_cancellation_dispatch"])
 
     def test_rendered_orders_require_a_positive_status_in_older_layouts(self):
         for host in (self.rendered_orders_host, self.current_order_layout_host):

@@ -473,6 +473,7 @@ class NativeHost:
     owns_managed_cart_journal = True
     atomic_cancellation_dispatch = True
     cancellation_checks_delivery = True
+    recorded_cancellation_confirmation = staticmethod(dots_meny_cancellation.recorded_confirmation)
 
     def __init__(self, store, config, reader, command_id, deadline, request=None):
         self.store, self.config, self.reader = store, config, reader
@@ -589,7 +590,7 @@ class NativeHost:
             state[cancellation.FRAME_KEY] = permit
 
         before_click(record_dispatch)
-        if time.monotonic() >= cutoff:
+        if time.monotonic() >= cutoff or datetime.now(timezone.utc) >= dots.timestamp(frame["expires_at"]):
             raise CancellationPreconditionError("MENY cancellation permit expired before dispatch")
         try:
             result, observed = native_reply(self.reader, frame, cutoff)
@@ -1835,6 +1836,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
         on_demand._sync_directory(calls)
         record = {**base_record, "config_sha256": saved["native_config_sha256"]}
         dots.exclusive_json(target / "intent.json", record, MAX_LINE)
+        cancellation_notice = None
         try:
             budget = PRODUCTS_APPLY_BUDGET_SECONDS if apply else 240
             stack, app = application(root, config, reader, command_id, time.monotonic() + budget,
@@ -1872,17 +1874,17 @@ def command(root, value, reader, *, expired_checkout_only=False):
                 elif native_checkout:
                     result = dots_meny_checkout.handle(app.provider_client, app.store, request, command_id)
                 elif native_cancel:
-                    result = app._orders({**request, "_deadline": app.provider_client.deadline})
+                    try:
+                        result = app._orders({**request, "_deadline": app.provider_client.deadline})
+                    finally:
+                        if request["action"] != "cancel_prepare":
+                            cancellation_notice = dots_meny_cancellation.recorded_confirmation(app.store.read(), request)
                     result.update(RENDERED_UI_EVIDENCE, dispatch=False,
                                   observation_scope="historical" if result.get("idempotent") else "fresh")
                     if request["action"] == "cancel_prepare" and result.get("available") is True:
                         result.update(expires_at=app.store.read()["pending_cancellation"]["expires_at"],
                                       next="Use the owner's explicit approval for this exact cancellation. "
                                            "Reuse matching approval and call orders.cancel_confirm with both original IDs before expiry.")
-                    if request["action"] != "cancel_prepare":
-                        notice = dots_meny_cancellation.recorded_confirmation(app.store.read(), request)
-                        if notice is not None:
-                            result["merchant_confirmation"] = notice
                     if result.get("cancelled") is False and "tracking" in result and "status" not in result:
                         result.update(status="cancellation_outcome_unknown", cancelled=None)
                 else:
@@ -1906,6 +1908,9 @@ def command(root, value, reader, *, expired_checkout_only=False):
                 output = {"ok": True, "result": result}
         except (HouseholdError, OSError, ValueError, TypeError, KeyError, RuntimeError, UnicodeError) as exc:
             output = {"ok": False, "error": str(exc)}
+        if cancellation_notice is not None:
+            evidence = output["result"] if output["ok"] else output
+            evidence.setdefault("merchant_confirmation", cancellation_notice)
         receipt = output
         if output["ok"] and result.get("terminal_observation_scope") == "fresh":
             # Older runners can replay this receipt but cannot demote its terminal scope.

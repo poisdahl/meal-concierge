@@ -129,6 +129,8 @@ def merchant_confirmation(order, binding):
         "message": CONFIRMATION_MESSAGE,
         "source_origin": binding["origin"],
         "source_path": order["source_path"],
+        "source_query_keys": [],
+        "source_hash": "",
         "order_number": order["order_number"],
         "order_number_label": "Ordrenummer",
         "order_code": order["code"],

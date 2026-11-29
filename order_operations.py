@@ -1925,6 +1925,14 @@ class OrderOperations:
             return native(order_id, current)
         return str((current.get("tracking") or {}).get("status") or "").casefold() in {"cancelled", "canceled"}
 
+    def _store_cancellation_terminal(self, state, pending, terminal):
+        if getattr(self.browser, "atomic_cancellation_dispatch", False) is True:
+            notice = self.browser.recorded_cancellation_confirmation(state, pending)
+            if notice is not None:
+                terminal["merchant_confirmation"] = notice
+        self._store_protected_result(state, pending["confirmation_id"], "cancellation", terminal,
+                                     target_id=pending["order_id"])
+
     def _cancel(
         self,
         action: str,
@@ -2046,7 +2054,7 @@ class OrderOperations:
                         "retry_allowed": False, "confirmation_id": pending["confirmation_id"],
                         "payment_resolution": {"authorization_release": "unknown", "refund": "unknown"},
                     }
-                    self._store_protected_result(state, pending["confirmation_id"], "cancellation", terminal, target_id=order_id)
+                    self._store_cancellation_terminal(state, pending, terminal)
                 else:
                     state["pending_cancellation"]["status"] = "uncertain"
         return {**(terminal if cancelled else {}), "cancelled": cancelled, "tracking": current["tracking"], "retry_allowed": False}
@@ -2177,7 +2185,7 @@ class OrderOperations:
                         "retry_allowed": False, "confirmation_id": pending["confirmation_id"],
                         "payment_resolution": {"authorization_release": "unknown", "refund": "unknown"},
                     }
-                    self._store_protected_result(state, pending["confirmation_id"], "cancellation", terminal, target_id=order_id)
+                    self._store_cancellation_terminal(state, pending, terminal)
                 elif (str(current["tracking"].get("status") or "").casefold() == "delivered"
                       and (self.provider in {"oda", "mathem"}
                            or getattr(self.browser, "cancellation_checks_delivery", False) is True)):
@@ -2185,7 +2193,7 @@ class OrderOperations:
                                 "order_id": order_id, "confirmation_id": pending["confirmation_id"],
                                 "tracking_status": "delivered",
                                 "payment_resolution": {"authorization_release": "unknown", "refund": "unknown"}}
-                    self._store_protected_result(state, pending["confirmation_id"], "cancellation", terminal, target_id=order_id)
+                    self._store_cancellation_terminal(state, pending, terminal)
                     state["pending_cancellation"] = None
                     return terminal
                 else:
