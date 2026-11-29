@@ -2192,6 +2192,55 @@ raise SystemExit(client.main())
         self.assertIsNone(self.state()["pending_cancellation"])
         self.assertEqual([frame["operation"] for frame in self.frames], ["get_order"])
 
+    def cancellation_notice(self, order_id="123456"):
+        return {"message": "Bestillingen er kansellert", "source_origin": "https://meny.no",
+                "source_path": "/trumf-profil/nettbutikk/bestilling/123456", "order_number": order_id,
+                "order_number_label": "Ordrenummer", "order_code": "SYNTHETIC",
+                "account_sha256": self.binding["account_sha256"], "same_receipt_after_click": True}
+
+    def test_native_meny_cancel_keeps_exact_merchant_message_separate_from_stale_receipt(self):
+        host = self.native_meny_cancellation_host(acknowledgement={
+            "dispatched": True, "merchant_confirmation": self.cancellation_notice()})
+        request = self.prepare_native_meny_cancellation(host)
+
+        def lose_readback(frame):
+            if frame["operation"] == "get_order" and any(
+                    previous["effect"] == "order_cancellation" for previous in self.frames):
+                return None
+            return host(frame)
+
+        code, reply = self.call(request, host=lose_readback)
+        self.assertEqual(code, 1, reply)
+        state = self.state()
+        self.assertEqual(state["pending_cancellation"]["status"], "uncertain")
+        notice = state["native_meny_cancellation_dispatch"]["merchant_confirmation"]
+        self.assertTrue(notice["observed_at"])
+        self.assertEqual(notice["message"], "Bestillingen er kansellert")
+        state["native_meny_cancellation_dispatch"]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        (self.root / "state/state.json").write_text(json.dumps(state))
+
+        self.frames.clear()
+        code, observed = self.call({**request, "action": "cancel_reconcile"}, host=self.canonical_order_layout_host)
+        self.assertEqual(code, 0, observed)
+        self.assertEqual(observed["result"]["merchant_confirmation"], notice)
+        self.assertEqual(observed["result"]["tracking"]["status"], "confirmed")
+        self.assertIsNone(observed["result"]["cancelled"])
+        self.assertFalse(observed["result"]["dispatch"])
+        self.assertEqual([frame["operation"] for frame in self.frames], ["get_order"])
+
+    def test_native_meny_cancel_rejects_a_merchant_message_for_another_order(self):
+        host = self.native_meny_cancellation_host(acknowledgement={
+            "dispatched": True, "merchant_confirmation": self.cancellation_notice(order_id="654321")})
+        request = self.prepare_native_meny_cancellation(host)
+        self.frames.clear()
+        code, reply = self.call(request, host=host)
+        self.assertEqual(code, 1, reply)
+        self.assertIn("dispatch is uncertain", reply["error"])
+        self.assertEqual(self.state()["pending_cancellation"]["status"], "uncertain")
+        self.assertNotIn("merchant_confirmation", self.state()["native_meny_cancellation_dispatch"])
+        self.assertEqual([frame["operation"] for frame in self.frames],
+                         ["get_order", "review_meny_cancellation", "confirm_meny_cancellation"])
+
     def test_rendered_orders_require_a_positive_status_in_older_layouts(self):
         for host in (self.rendered_orders_host, self.current_order_layout_host):
             for marker, expected in (("Ikke kansellert", "unknown"), ("Kansellert bestilling", "cancelled")):
@@ -2236,9 +2285,10 @@ raise SystemExit(client.main())
     def test_native_orders_protected_actions_and_invalid_inputs_stop_before_intent(self):
         before = self.files()
         requests = [{"operation": "orders", "action": action, "order_id": "123456"}
-                    for action in ("change_begin", "cancel_prepare", "cancel_confirm", "remove_prepare")]
+                    for action in ("change_begin", "cancel_submit", "cancel_confirm", "cancel_reconcile", "remove_prepare")]
         requests += [{"operation": "orders", "action": "get", "order_id": identity}
                      for identity in ("", "../123", "synthetic", 123456)]
+        requests.append({"operation": "orders", "action": "cancel_prepare", "order_id": "../123"})
         requests += [{"operation": "orders", "limit": limit} for limit in (0, 6, True)]
         for request in requests:
             with self.subTest(request=request):

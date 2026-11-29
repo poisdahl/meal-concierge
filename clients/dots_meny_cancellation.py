@@ -13,6 +13,7 @@ PENDING = {"clicking", "uncertain"}
 OPEN_CONTROL = "Kanseller bestilling"
 CONFIRM_CONTROL = "Kanseller"
 DISMISS_CONTROL = "Avbryt"
+CONFIRMATION_MESSAGE = "Bestillingen er kansellert"
 PRE_FINAL_STOP = {"dispatched": False, "stopped_before_final_click": True, "no_pending_clicks": True}
 
 
@@ -121,6 +122,27 @@ def review_proof(order, binding):
         "no_additional_terms": True,
         "dialog_closed": True,
     }
+
+
+def merchant_confirmation(order, binding):
+    return {
+        "message": CONFIRMATION_MESSAGE,
+        "source_origin": binding["origin"],
+        "source_path": order["source_path"],
+        "order_number": order["order_number"],
+        "order_number_label": "Ordrenummer",
+        "order_code": order["code"],
+        "account_sha256": binding["account_sha256"],
+        "same_receipt_after_click": True,
+    }
+
+
+def recorded_confirmation(state, request):
+    frame = state.get(FRAME_KEY) or {}
+    if (frame.get("order_id") == request["order_id"]
+            and frame.get("confirmation_id") == request.get("confirmation_id")):
+        return frame.get("merchant_confirmation")
+    return None
 
 
 def matches(result, expected):

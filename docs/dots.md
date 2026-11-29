@@ -1887,11 +1887,18 @@ handoff remains available when browser policy requires it.
    and `confirmation_id`. The runner rechecks the current receipt and modal.
    Only the new `confirm_meny_cancellation` frame grants one final click. In
    the original bound tab, recheck the displayed `Ordrenummer`, account,
-   reviewed receipt, complete modal title, and unique enabled controls. Check
-   `expires_at` immediately before each click. Press the modal's `Kanseller`
-   once and reply `{"dispatched":true}` within the frame. If the host stops
-   with positive proof that the final click was never issued and none can
-   still run, use the frame's `stop_before_final_click_result`.
+   and reviewed receipt. Reopen the modal with `preview_control`, then match
+   its full title to `review.consequence` and check the unique enabled controls.
+   Check `expires_at` immediately before each click. Press the modal's
+   `Kanseller` once and reply `{"dispatched":true}` within the frame. If the
+   same signed-in receipt visibly shows `Bestillingen er kansellert`
+   after the click, also include `merchant_confirmation` with that exact
+   `message`, `source_origin`, `source_path`, labeled `order_number`,
+   `order_number_label:"Ordrenummer"`, `order_code`, `account_sha256` and
+   `same_receipt_after_click:true`. Keep generic notifications from other
+   pages out of the reply. If the host stops with positive proof that the
+   final click was never issued and none can still run, use the frame's
+   `stop_before_final_click_result`.
 3. Before navigating, read the exact order for the immediate positive
    confirmation. The read must show the verified receipt and the actual
    `Bestillingen er kansellert` message or an affirmative cancellation status
@@ -1899,18 +1906,24 @@ handoff remains available when browser policy requires it.
    unchanged active status leaves the outcome unknown. For an archived read,
    supply the complete archived receipt with the same `account_sha256` and
    independently labeled `Ordrenummer`. A cancellation result leaves the bank
-   reservation release and refund unverified.
+   reservation release and refund unverified. The result's `dispatch:false`
+   grants no further click. A recorded `merchant_confirmation` reports what
+   MENY displayed after the original click. Report the receipt status
+   separately if it still differs, and keep the original attempt for review.
 4. After an uncertain dispatch, wait until the recorded final permit expires
    before opening another read on either tab. Call `orders.cancel_reconcile`
    with the exact original IDs and keep the pinned program until resolution.
    If the bound tab is gone, verify that the original executor stopped and
    pass a fresh same-browser `observation_tab_id` and
    `original_executor_stopped:true`. Answer the original-account proof and
-   exact receipt frames. An affirmative delivered receipt closes the attempt
-   as delivered. An unknown outcome keeps the guard in place. If the runner
-   stopped before recording any final permit and the review is still valid,
-   verify that the prior browser executor has stopped, dismiss any open
-   nonfinal review and start a fresh command with the same exact approval.
+   exact receipt frames. If the original receipt still shows its earlier
+   status, look for the archived receipt for the same labeled order and
+   report its explicit status. An affirmative delivered receipt closes the
+   attempt as delivered. An unknown outcome keeps the guard in place. If
+   the runner stopped before recording any final permit and the original
+   pending confirmation is still valid, verify that the prior browser
+   executor has stopped, dismiss any open preview and use a new command
+   UUID with that same unexpired confirmation and exact approval.
 
 ### Review and verify a MENY order edit
 

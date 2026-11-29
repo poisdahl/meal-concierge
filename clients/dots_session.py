@@ -571,6 +571,10 @@ class NativeHost:
         frame.update(effect="order_cancellation", confirmation_id=pending["confirmation_id"],
                      review_digest=dots.digest(dots.encoded(review)),
                      stop_before_final_click_result=cancellation.PRE_FINAL_STOP)
+        permit = {"order_id": order_id, "confirmation_id": pending["confirmation_id"],
+                  "native_binding_sha256": review["native_binding_sha256"],
+                  **{key: frame[key] for key in ("command_id", "call_id", "expires_at", "review_digest")}}
+
         def record_dispatch(state):
             previous = state.get(cancellation.FRAME_KEY) or {}
             if previous.get("confirmation_id") == pending["confirmation_id"]:
@@ -582,19 +586,31 @@ class NativeHost:
             if (state.get("pending_cancellation") != pending
                     or state.get("native_config_sha256") != dots.digest(dots.encoded(self.config))):
                 raise CancellationPreconditionError("the original MENY cancellation or browser binding changed")
-            state[cancellation.FRAME_KEY] = {"order_id": order_id, "confirmation_id": pending["confirmation_id"],
-                                             "native_binding_sha256": review["native_binding_sha256"],
-                                             **{key: frame[key] for key in ("command_id", "call_id", "expires_at", "review_digest")}}
+            state[cancellation.FRAME_KEY] = permit
 
         before_click(record_dispatch)
+        if time.monotonic() >= cutoff:
+            raise CancellationPreconditionError("MENY cancellation permit expired before dispatch")
         try:
-            result, _ = native_reply(self.reader, frame, cutoff)
+            result, observed = native_reply(self.reader, frame, cutoff)
         except (HouseholdError, OSError, ValueError, TypeError, KeyError) as exc:
             raise HouseholdError("MENY cancellation dispatch is uncertain; reconcile without another click") from exc
         if cancellation.matches(result, cancellation.PRE_FINAL_STOP):
             raise CancellationPreconditionError("the MENY host verified it stopped before the final cancellation click")
-        if not cancellation.matches(result, {"dispatched": True}):
+        if cancellation.matches(result, {"dispatched": True}):
+            return
+        notice = result.get("merchant_confirmation")
+        if (set(result) != {"dispatched", "merchant_confirmation"} or result["dispatched"] is not True
+                or not cancellation.matches(notice, cancellation.merchant_confirmation(order, self.config["browser_binding"]))):
             raise HouseholdError("MENY cancellation dispatch is uncertain; reconcile without another click")
+        with self.store.locked() as state:
+            if (state.get(cancellation.FRAME_KEY) != permit
+                    or state.get("pending_cancellation") != {**pending, "status": "clicking"}):
+                raise HouseholdError("the original MENY cancellation changed before confirmation was recorded")
+            state[cancellation.FRAME_KEY]["merchant_confirmation"] = {
+                "message": notice["message"], "source_path": notice["source_path"],
+                "observed_at": observed.isoformat(),
+            }
 
     def select_delivery(self, record, started):
         review, monotonic_now = record["review"], time.monotonic()
@@ -775,11 +791,14 @@ class NativeHost:
             else:
                 read = verify_observation(self.reader, binding, replacement, deadline=min(deadline or self.deadline, self.deadline))
                 result, observed_at = read(tool, arguments)
-            if cancel and result.get("source_query_keys") != []:
-                if (result.get("account_sha256") != binding["account_sha256"]
-                        or result.get("order_number_label") != "Ordrenummer"):
-                    raise HouseholdError("the archived cancellation receipt lacks exact MENY account and order evidence")
-                result = {key: value for key, value in result.items() if key != "account_sha256"}
+            if cancel:
+                if not isinstance(result, dict):
+                    raise HouseholdError("the exact MENY cancellation receipt is unavailable")
+                if result.get("source_query_keys") != []:
+                    if (result.get("account_sha256") != binding["account_sha256"]
+                            or result.get("order_number_label") != "Ordrenummer"):
+                        raise HouseholdError("the archived cancellation receipt lacks exact MENY account and order evidence")
+                    result = {key: value for key, value in result.items() if key != "account_sha256"}
             order = normalize_order_ui(result, order_id=order_id, expected_account=binding["account_sha256"])
             if cancel:
                 if order["receipt_layout"] not in {"current", "archived"}:
@@ -1860,6 +1879,10 @@ def command(root, value, reader, *, expired_checkout_only=False):
                         result.update(expires_at=app.store.read()["pending_cancellation"]["expires_at"],
                                       next="Use the owner's explicit approval for this exact cancellation. "
                                            "Reuse matching approval and call orders.cancel_confirm with both original IDs before expiry.")
+                    if request["action"] != "cancel_prepare":
+                        notice = dots_meny_cancellation.recorded_confirmation(app.store.read(), request)
+                        if notice is not None:
+                            result["merchant_confirmation"] = notice
                     if result.get("cancelled") is False and "tracking" in result and "status" not in result:
                         result.update(status="cancellation_outcome_unknown", cancelled=None)
                 else:
