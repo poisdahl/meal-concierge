@@ -64,6 +64,8 @@ def describe(home, meta, current, build, pin_name):
                       build=pin["build"], current_program=release == current)
     else:
         result["status"] = "uninitialized"
+    if (release / "clients/dots_meny_cancellation.py").is_file():
+        result["order_cancellation_actions"] = ["cancel_prepare", "cancel_confirm", "cancel_reconcile"]
     return {**result, "guide": str(release / "docs/dots.md")}
 
 

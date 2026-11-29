@@ -11,7 +11,8 @@ MANIFEST = 'build-identity.json'
 INTERFACE_VERSION = 1
 DOT_FILES = {
     'clients': ('dots.py', 'dots_session.py', 'dots_meny_checkout.py', 'dots_meny_delivery.py',
-                'dots_meny_edit.py', 'dots_meny_handoff.py', 'dots_meny_payment.py'),
+                'dots_meny_edit.py', 'dots_meny_handoff.py', 'dots_meny_payment.py',
+                'dots_meny_cancellation.py'),
     'docs': ('dots.md', 'reference.md', 'maintenance.md', 'runtime.md', 'runtime-reference.md', 'on-demand.md'),
 }
 

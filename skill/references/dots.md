@@ -35,6 +35,12 @@ the displayed `Ordrenummer`. Read the dedicated status and the expanded
 goods. An affirmative cancellation can verify the displayed status. An absent
 marker leaves it unknown. A fresh observation uses a new command UUID.
 
+When the pinned MENY discovery lists `order_cancellation_actions`, follow its
+installed guide for `orders.cancel_prepare`, `orders.cancel_confirm` and
+`orders.cancel_reconcile`. Confirm only the approved exact order within the
+original final-click frame. Read the merchant's exact cancellation status
+before leaving that tab. Use read-only reconciliation for a lost reply.
+
 For current MENY cart or order reads while an original write is pending, use
 the installed `native-meny observe` with the same planning `--home`. Read the
 guide returned in `native_meny.guide` for the issuing release. Standalone

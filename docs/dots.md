@@ -97,8 +97,11 @@ verify the owner-approved account and tab. It covers catalog search, cart,
 saved-menu product planning, delivery-window reads and selection, and rendered
 current and archived order reads. On the test Dot, independent reads verified
 a single-package add and removal and a reviewed saved-menu cart update and
-restoration. A test order and [item amendment](#review-and-verify-a-meny-order-edit)
-were submitted in private owner handoff and checked against fresh receipts.
+restoration. A test order, an [item addition and a delivery move](#review-and-verify-a-meny-order-edit)
+were submitted in private owner handoffs and checked against fresh receipts.
+MENY’s signed-in website confirmed cancellation of the exact live order.
+Its original receipt still showed the earlier status when refreshed.
+[Native cancellation](#cancel-a-verified-meny-order) has fixture coverage.
 The Dot also submitted checkout and sent one Vipps request. The gateway showed
 the phone request pending and later expired. A live confirmed order from that
 Dot-operated path is still outstanding. Dot-operated order updates, reductions
@@ -989,9 +992,10 @@ reopen a previous receipt and use the attached plugin for a fresh read.
 Reuse the original home for repeat setup.
 
 The installed `native-meny` launcher keeps the original verified release
-selected across a planning update. Finish any original MENY review, cart
-change or payment with that release. Then run `native-meny use-current` with
-the same `--home`, recheck `tools.native_meny.build`, and reopen an old receipt
+selected across a planning update. Resolve any original MENY review, cart
+change, payment, edit or cancellation with that release. Then run
+`native-meny use-current` with the same `--home`, recheck
+`tools.native_meny.build`, and reopen an old receipt
 and a fresh signed-in cart or order read. Keep the native household and its
 browser target registry. Standalone MENY households keep their original
 compatible launcher paths.
@@ -1855,6 +1859,59 @@ in the shop. Leave any edit or cancellation untouched until the owner takes
 over. Reopen the exact order receipt to verify the result. Replayed command
 receipts are historical and grant no current merchant action.
 
+### Cancel a verified MENY order
+
+Use the pinned native release that lists `order_cancellation_actions` in
+`native_meny` or the selected `native_meny.bound_household` discovery result.
+Keep the original signed-in browser and household. The existing private owner
+handoff remains available when browser policy requires it.
+
+1. Call `orders.cancel_prepare` with the exact `order_id`. Read the original
+   current receipt with its labeled `Ordrenummer`, full item disclosure and
+   shown amounts. The runner binds that receipt to this account and tab. For
+   `review_meny_cancellation`, use the exact signed-in order, verify ordinary
+   cart context and check that no payment is pending. Open only the unique
+   enabled `Kanseller bestilling` review. Match its full title to the frame's
+   `dialog_title`, with the order's displayed code. Verify the unique visible
+   enabled `Kanseller` and `Avbryt` controls and the absence of extra terms or a
+   new charge. Close the preview with `Avbryt`. Reply with `available:true`,
+   `authenticated:true`, `ordinary_cart:true`, `no_payment_pending:true`,
+   `account_sha256`, `source_path`, `order_number`, `order_code`,
+   `preview_control`, `dialog_title`, `confirm_control`, `dismiss_control`,
+   `unique_visible_enabled_controls:true`, `no_additional_terms:true` and
+   `dialog_closed:true`. Use `available:false` alone if the verified order
+   offers no cancellation. Preparing a review never submits cancellation.
+2. Obtain the owner's explicit approval for the exact reviewed order and
+   cancellation. Reuse explicit approval for these same terms. Call
+   `orders.cancel_confirm` before the review expiry with the same `order_id`
+   and `confirmation_id`. The runner rechecks the current receipt and modal.
+   Only the new `confirm_meny_cancellation` frame grants one final click. In
+   the original bound tab, recheck the displayed `Ordrenummer`, account,
+   reviewed receipt, complete modal title, and unique enabled controls. Check
+   `expires_at` immediately before each click. Press the modal's `Kanseller`
+   once and reply `{"dispatched":true}` within the frame. If the host stops
+   with positive proof that the final click was never issued and none can
+   still run, use the frame's `stop_before_final_click_result`.
+3. Before navigating, read the exact order for the immediate positive
+   confirmation. The read must show the verified receipt and the actual
+   `Bestillingen er kansellert` message or an affirmative cancellation status
+   for that order. A question asking whether to cancel, a missing order or an
+   unchanged active status leaves the outcome unknown. For an archived read,
+   supply the complete archived receipt with the same `account_sha256` and
+   independently labeled `Ordrenummer`. A cancellation result leaves the bank
+   reservation release and refund unverified.
+4. After an uncertain dispatch, wait until the recorded final permit expires
+   before opening another read on either tab. Call `orders.cancel_reconcile`
+   with the exact original IDs and keep the pinned program until resolution.
+   If the bound tab is gone, verify that the original executor stopped and
+   pass a fresh same-browser `observation_tab_id` and
+   `original_executor_stopped:true`. Answer the original-account proof and
+   exact receipt frames. An affirmative delivered receipt closes the attempt
+   as delivered. An unknown outcome keeps the guard in place. If the runner
+   stopped before recording any final permit and the review is still valid,
+   verify that the prior browser executor has stopped, dismiss any open
+   nonfinal review and start a fresh command with the same exact approval.
+
 ### Review and verify a MENY order edit
 
 > On your cloud computer, prepare an addition to my exact existing MENY
@@ -1865,7 +1922,7 @@ receipts are historical and grant no current merchant action.
 Use the original native cloud household and its bound signed-in browser.
 Review one change at a time on an eligible home-delivery order with verifiable
 package prices. The same review supports a package addition, a reduction or
-one dated delivery move. Use the [ordinary handoff above](#meny-delivery-and-owner-handoffs)
+one dated delivery move. Use the [exact-order cancellation flow](#cancel-a-verified-meny-order)
 for cancellation. Keep the
 reviewed source and original household available until the edit has been
 resolved.

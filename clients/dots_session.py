@@ -20,8 +20,9 @@ from urllib.parse import parse_qsl, urlsplit
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from clients import dots, dots_meny_checkout, dots_meny_delivery, dots_meny_edit, dots_meny_handoff, dots_meny_payment
-from core import HouseholdError, STATE_VERSION, StateStore, _flush_drive_cache, cart_summary
+from clients import (dots, dots_meny_cancellation, dots_meny_checkout, dots_meny_delivery,
+                     dots_meny_edit, dots_meny_handoff, dots_meny_payment)
+from core import CancellationPreconditionError, HouseholdError, STATE_VERSION, StateStore, _flush_drive_cache, cart_summary
 from menu_planning import digest as planning_digest
 from meny import (MenyCartStoppedError, meny_order_card_status, normalize_cart_snapshot,
                   normalize_meny_delivery_slot, normalize_product_ref)
@@ -470,6 +471,8 @@ def cart_dispatch_status(state, config_digest, pending, *, sync_ending=False):
 
 class NativeHost:
     owns_managed_cart_journal = True
+    atomic_cancellation_dispatch = True
+    cancellation_checks_delivery = True
 
     def __init__(self, store, config, reader, command_id, deadline, request=None):
         self.store, self.config, self.reader = store, config, reader
@@ -492,6 +495,8 @@ class NativeHost:
         state = self.store.read()
         if state.get("native_config_sha256") != dots.digest(dots.encoded(self.config)):
             raise HouseholdError("original native household/browser configuration changed")
+        if dots_meny_cancellation.unresolved(state) and not dots_meny_cancellation.is_command(self.request):
+            raise HouseholdError("reconcile the original MENY cancellation before another browser operation")
         allowed_edit_reads = dots_meny_edit.READS_BY_ACTION.get(self.request.get("action"), ())
         if (dots_meny_edit.active(state)
                 and (self.request.get("operation") != "orders" or operation not in allowed_edit_reads)):
@@ -517,6 +522,79 @@ class NativeHost:
         address = dots_meny_delivery.context(DeliveryObservation(read))
         cart, observed = read_observation_cart(read)
         return orders, address, cart, dots.timestamp(observed)
+
+    @staticmethod
+    def cancellation_order_unchanged(current, before):
+        return (dots_meny_cancellation.stable_order(current["order"])
+                == dots_meny_cancellation.stable_order(before["order"]))
+
+    def review_cancellation(self, order_id, order, *, deadline=None):
+        cancellation = dots_meny_cancellation
+        if order["receipt_layout"] != "current" or order["status"] != "confirmed":
+            return {"available": False, "reason": "MENY order is not cancellable"}
+        if order["order_number"] != order_id:
+            raise HouseholdError("MENY cancellation belongs to a different order")
+        cancellation.require_idle(self.store.read())
+        binding = self.config["browser_binding"]
+        proof = cancellation.review_proof(order, binding)
+        stable_order = cancellation.stable_order(order)
+        arguments = {"order": stable_order, "dialog_title": proof["dialog_title"]}
+        observed = self.exchange("review_meny_cancellation", arguments, deadline=deadline)
+        if cancellation.matches(observed, {"available": False}):
+            return {"available": False, "reason": "MENY order is not cancellable"}
+        if not cancellation.matches(observed, proof):
+            raise HouseholdError("MENY cancellation dialog or exact order context changed")
+        return {"available": True, "native_binding_sha256": dots.digest(dots.encoded(binding)),
+                "order_sha256": dots.digest(dots.encoded(stable_order)), "consequence": proof["dialog_title"]}
+
+    def submit_cancellation(self, order_id, order, review, before_click, *, deadline=None):
+        cancellation = dots_meny_cancellation
+        try:
+            if self.review_cancellation(order_id, order, deadline=deadline) != review:
+                raise HouseholdError("MENY cancellation changed after review")
+        except HouseholdError as exc:
+            raise CancellationPreconditionError(str(exc)) from exc
+
+        pending = self.store.read().get("pending_cancellation")
+        if not pending or pending["status"] != "awaiting_confirmation" or pending["order_id"] != order_id:
+            raise CancellationPreconditionError("the original MENY cancellation intent changed")
+        now = time.monotonic()
+        expires = (dots.timestamp(pending["expires_at"]) - datetime.now(timezone.utc)).total_seconds()
+        cutoff = min(deadline or self.deadline, self.deadline, now + 45, now + expires)
+        if cutoff <= now:
+            raise CancellationPreconditionError("MENY cancellation confirmation expired before dispatch")
+        arguments = {"order": cancellation.stable_order(order), "review": review,
+                     "preview_control": cancellation.OPEN_CONTROL, "confirm_control": cancellation.CONFIRM_CONTROL,
+                     "dismiss_control": cancellation.DISMISS_CONTROL}
+        frame = native_frame(self.command_id, "confirm_meny_cancellation", arguments,
+                             self.config["browser_binding"], cutoff)
+        frame.update(effect="order_cancellation", confirmation_id=pending["confirmation_id"],
+                     review_digest=dots.digest(dots.encoded(review)),
+                     stop_before_final_click_result=cancellation.PRE_FINAL_STOP)
+        def record_dispatch(state):
+            previous = state.get(cancellation.FRAME_KEY) or {}
+            if previous.get("confirmation_id") == pending["confirmation_id"]:
+                raise HouseholdError("an original MENY cancellation permit already exists; reconcile without replay")
+            try:
+                cancellation.require_idle(state)
+            except HouseholdError as exc:
+                raise CancellationPreconditionError(str(exc)) from exc
+            if (state.get("pending_cancellation") != pending
+                    or state.get("native_config_sha256") != dots.digest(dots.encoded(self.config))):
+                raise CancellationPreconditionError("the original MENY cancellation or browser binding changed")
+            state[cancellation.FRAME_KEY] = {"order_id": order_id, "confirmation_id": pending["confirmation_id"],
+                                             "native_binding_sha256": review["native_binding_sha256"],
+                                             **{key: frame[key] for key in ("command_id", "call_id", "expires_at", "review_digest")}}
+
+        before_click(record_dispatch)
+        try:
+            result, _ = native_reply(self.reader, frame, cutoff)
+        except (HouseholdError, OSError, ValueError, TypeError, KeyError) as exc:
+            raise HouseholdError("MENY cancellation dispatch is uncertain; reconcile without another click") from exc
+        if cancellation.matches(result, cancellation.PRE_FINAL_STOP):
+            raise CancellationPreconditionError("the MENY host verified it stopped before the final cancellation click")
+        if not cancellation.matches(result, {"dispatched": True}):
+            raise HouseholdError("MENY cancellation dispatch is uncertain; reconcile without another click")
 
     def select_delivery(self, record, started):
         review, monotonic_now = record["review"], time.monotonic()
@@ -613,6 +691,8 @@ class NativeHost:
         frame = native_frame(self.command_id, operation, arguments, binding, deadline, write=write)
         if operation in {"review_checkout", "review_meny_checkout"}:
             frame["effect"] = "checkout_review"
+        elif operation == "review_meny_cancellation":
+            frame["effect"] = "cancellation_review"
         ordinary_write = (write and self.request.get("operation") == "cart"
                           and self.request.get("action") in {"ensure", "clear"})
         if ordinary_write:
@@ -686,12 +766,33 @@ class NativeHost:
             order_id = arguments["order_number"]
             if not isinstance(order_id, str) or re.fullmatch(r"[0-9]{1,20}", order_id) is None:
                 raise HouseholdError("native order requires an exact decimal identity")
-            result, observed = self.exchange(tool, arguments, deadline=deadline, observation_time=True)
-            order = normalize_order_ui(result, order_id=order_id,
-                                       expected_account=self.config["browser_binding"]["account_sha256"])
-            if order["receipt_layout"] == "current":
-                order["observed_at"] = observed.isoformat()
+            cancel = dots_meny_cancellation.is_command(self.request)
+            binding = self.config["browser_binding"]
+            replacement = self.request.get("observation_tab_id") if cancel else None
+            if replacement is None:
+                result, observed = self.exchange(tool, arguments, deadline=deadline, observation_time=True)
+                observed_at = observed.isoformat()
+            else:
+                read = verify_observation(self.reader, binding, replacement, deadline=min(deadline or self.deadline, self.deadline))
+                result, observed_at = read(tool, arguments)
+            if cancel and result.get("source_query_keys") != []:
+                if (result.get("account_sha256") != binding["account_sha256"]
+                        or result.get("order_number_label") != "Ordrenummer"):
+                    raise HouseholdError("the archived cancellation receipt lacks exact MENY account and order evidence")
+                result = {key: value for key, value in result.items() if key != "account_sha256"}
+            order = normalize_order_ui(result, order_id=order_id, expected_account=binding["account_sha256"])
+            if cancel:
+                if order["receipt_layout"] not in {"current", "archived"}:
+                    raise HouseholdError("cancellation requires a classified MENY receipt")
+                order["code"] = result["heading"].split(maxsplit=1)[1].strip()
+                order["observed_at"] = observed_at
+            elif order["receipt_layout"] == "current":
+                order["observed_at"] = observed_at
             return order
+        if tool == "order_tracking" and dots_meny_cancellation.is_command(self.request):
+            order = self.call("get_order", arguments, deadline=deadline)
+            return {**RENDERED_UI_EVIDENCE, "order_id": order["order_number"], "status": order["status"],
+                    "source_path": order["source_path"], "observed_at": order["observed_at"]}
         if tool == "get_delivery_slots":
             dots.object_fields(arguments, {"delivery_date", "recovery_read"}, set())
             requested_date = arguments.get("delivery_date")
@@ -1568,10 +1669,11 @@ def command(root, value, reader, *, expired_checkout_only=False):
         ("checkout", "prepare"), ("orders", "change_handoff"))
     native_edit = (isinstance(request, dict) and request.get("operation") == "orders"
                    and isinstance(request.get("action"), str) and request["action"] in dots_meny_edit.ACTIONS)
+    native_cancel = dots_meny_cancellation.is_command(request)
     native_checkout = (isinstance(request, dict) and request.get("operation") == "checkout"
                        and isinstance(request.get("action"), str) and request["action"] in dots_meny_checkout.ACTIONS)
     observation_tab = None
-    if native_checkout and "observation_tab_id" in request:
+    if (native_checkout or native_cancel) and "observation_tab_id" in request:
         observation_tab = observation_tab_id(request["observation_tab_id"])
     if expired_checkout_only and (not native_checkout or request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS
                                   | {"reconcile_native", "inspect_pending"}):
@@ -1581,6 +1683,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
             and not handoff
             and not native_edit
             and not native_checkout
+            and not native_cancel
             and not (request.get("operation") == "catalog" and request.get("action") in {"products", "recipes"})
             and not (request.get("operation") == "products" and request.get("action", "prepare") in {"prepare", "get", "apply"})
             and not (request.get("operation") == "delivery" and request.get("action", "list") in {
@@ -1596,6 +1699,8 @@ def command(root, value, reader, *, expired_checkout_only=False):
         dots_meny_handoff.validate(request)
     if native_edit:
         dots_meny_edit.validate(request)
+    if native_cancel:
+        dots_meny_cancellation.validate(request)
     if native_checkout:
         dots_meny_checkout.validate(request)
     if native_delivery:
@@ -1603,7 +1708,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
     elif request.get("operation") == "delivery":
         dots.object_fields(request, {"operation", "action", "dates", "response_view", "view_offset",
                                     "view_limit", "view_section"}, {"operation"})
-    if request.get("operation") == "orders" and not (handoff or native_edit):
+    if request.get("operation") == "orders" and not (handoff or native_edit or native_cancel):
         action = request.get("action", "list")
         fields = {"operation", "action", "response_view", "view_offset", "view_limit", "view_section"}
         dots.object_fields(request, fields | ({"limit"} if action == "list" else {"order_id"}),
@@ -1654,7 +1759,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
             if not os.path.lexists(target / "result.json"):
                 return {"ok": False, "status": "incomplete", "message": "Original command has no ending; no replay."}
             result = on_demand._json(on_demand._read_file(target / "result.json", on_demand.MAX_MENU))
-            if result["ok"] and (native_delivery or handoff or native_edit or native_checkout):
+            if result["ok"] and (native_delivery or handoff or native_edit or native_checkout or native_cancel):
                 result["result"].update(observation_scope="historical", dispatch=False)
                 if "terminal_observation_scope" in result["result"]:
                     result["result"]["terminal_observation_scope"] = "historical"
@@ -1676,7 +1781,16 @@ def command(root, value, reader, *, expired_checkout_only=False):
             observation_tab = None
         if observation_tab is not None and (active.get("browser_binding") is None
                                            or observation_tab == active["browser_binding"]["tab_id"]):
-            raise ValueError("keep the original MENY payment tab and use a separate observation tab")
+            context = "cancellation" if native_cancel else "payment"
+            raise ValueError(f"keep the original MENY {context} tab and use a separate observation tab")
+        if native_cancel:
+            if active.get("browser_binding") is None:
+                raise ValueError("native cancellation requires the original MENY browser and account binding")
+            dots_meny_cancellation.require_target(saved, request, dots.digest(dots.encoded(active["browser_binding"])))
+        if (dots_meny_cancellation.unresolved(saved) and not native_cancel
+                and request["operation"] not in CORE_OPERATIONS
+                and not (request["operation"] == "native_cart_policy" and request.get("enabled") is not True)):
+            raise ValueError("reconcile the original MENY cancellation before another store operation")
         if request["operation"] == "native_cart_policy":
             validate_cart_policy(request, active)
         apply = (request.get("operation"), request.get("action")) == ("products", "apply")
@@ -1707,6 +1821,8 @@ def command(root, value, reader, *, expired_checkout_only=False):
             stack, app = application(root, config, reader, command_id, time.monotonic() + budget,
                                      request=request, active_config=active, observation_tab=observation_tab)
             with stack:
+                if not native_cancel or request["action"] == "cancel_prepare":
+                    dots_meny_cancellation.expire_preview(app.store)
                 rebind = saved.get(TAB_REBIND)
                 if (apply and rebind and "request_sha256" not in rebind
                         and saved.get(TAB_PLANS_RETIRED) != saved["native_config_sha256"]):
@@ -1736,6 +1852,16 @@ def command(root, value, reader, *, expired_checkout_only=False):
                     result = dots_meny_edit.handle(app.provider_client, app.store, request, command_id)
                 elif native_checkout:
                     result = dots_meny_checkout.handle(app.provider_client, app.store, request, command_id)
+                elif native_cancel:
+                    result = app._orders({**request, "_deadline": app.provider_client.deadline})
+                    result.update(RENDERED_UI_EVIDENCE, dispatch=False,
+                                  observation_scope="historical" if result.get("idempotent") else "fresh")
+                    if request["action"] == "cancel_prepare" and result.get("available") is True:
+                        result.update(expires_at=app.store.read()["pending_cancellation"]["expires_at"],
+                                      next="Use the owner's explicit approval for this exact cancellation. "
+                                           "Reuse matching approval and call orders.cancel_confirm with both original IDs before expiry.")
+                    if result.get("cancelled") is False and "tracking" in result and "status" not in result:
+                        result.update(status="cancellation_outcome_unknown", cancelled=None)
                 else:
                     result = app.handle(request)
                 if write and request["operation"] == "cart" and result.get("status") == "not_dispatched":

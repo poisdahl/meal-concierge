@@ -119,6 +119,11 @@ class InstalledDotsTests(unittest.TestCase):
         self.assertEqual(self.native_call("inspect-cart")[0], 1)
         guide_path.write_bytes(before_guide)
         del state["pending_checkout"]
+        state["pending_cancellation"] = {"status": "uncertain"}
+        install.write_json(statefile, state)
+        self.assertEqual(self.native_call("use-current")[0], 1)
+        self.assertEqual(install.bounded_json(self.home / installed_dots.PIN), manifest)
+        del state["pending_cancellation"]
         install.write_json(statefile, state)
         code, result = self.native_call("use-current")
         self.assertEqual(code, 0, result)
@@ -176,6 +181,16 @@ class InstalledDotsTests(unittest.TestCase):
     def test_package_files_guides_and_clean_layout_are_part_of_the_build(self):
         release, identity = self.stage()
         self.assertEqual(install.candidate_identity(release), identity)
+        self.select(release, identity)
+        meta = install.bounded_json(self.home / "runtime.json")
+        self.assertEqual(installed_dots.discovery(self.home, meta, release, identity)["order_cancellation_actions"],
+                         ["cancel_prepare", "cancel_confirm", "cancel_reconcile"])
+        cancellation = release / "clients/dots_meny_cancellation.py"
+        program = cancellation.read_bytes()
+        cancellation.write_bytes(program + b"\n")
+        with self.assertRaisesRegex(RuntimeError, "bytes changed"):
+            install.candidate_identity(release)
+        cancellation.write_bytes(program)
         for extra in ("unshipped.py", "dots.pyc", "__pycache__", "fake.so"):
             path = release / "clients" / extra
             if extra == "__pycache__":

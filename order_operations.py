@@ -1951,16 +1951,17 @@ class OrderOperations:
             raise HouseholdError("the order changed; ask for a new cancellation confirmation")
         if self.provider in {"oda", "mathem"}:
             require_order_binding(pending["browser"].get("binding"))
+        atomic_dispatch = getattr(self.browser, "atomic_cancellation_dispatch", False) is True
         with self._browser_operation(deadline):
             with self.store.locked() as state:
                 current_pending = state.get("pending_cancellation")
                 if not current_pending or current_pending.get("status") != "awaiting_confirmation" or canonical(current_pending) != canonical(pending):
                     raise HouseholdError("no fresh cancellation confirmation is pending")
                 self._cancellation_checkout_guard(state, pending)
-                state["pending_cancellation"]["status"] = "clicking"
-            pending["status"] = "clicking"
+                if not atomic_dispatch:
+                    current_pending["status"] = pending["status"] = "clicking"
 
-            def before_click() -> None:
+            def before_click(record_dispatch=None) -> None:
                 if confirmation_deadline_expired(pending, self._now()):
                     raise CancellationPreconditionError("cancellation confirmation expired before the final click")
                 if pending.get("order_change_digest"):
@@ -1972,15 +1973,18 @@ class OrderOperations:
                         raise CancellationPreconditionError("the merchant order changed before the final cancellation click")
                 with self.store.locked() as state:
                     current_pending = state.get("pending_cancellation")
-                    if not current_pending or current_pending.get("status") != "clicking":
-                        raise CancellationPreconditionError("cancellation confirmation changed before the final click")
-                    expected = {**pending, "status": "clicking"}
-                    if canonical(current_pending) != canonical(expected):
+                    if canonical(current_pending) != canonical(pending):
                         raise CancellationPreconditionError("cancellation confirmation changed before the final click")
                     try:
                         self._cancellation_checkout_guard(state, pending)
                     except HouseholdError as exc:
                         raise CancellationPreconditionError(str(exc)) from exc
+                    if atomic_dispatch:
+                        # The native permit and its pending status must survive together.
+                        record_dispatch(state)
+                        current_pending["status"] = "clicking"
+                if atomic_dispatch:
+                    pending["status"] = "clicking"
             submit_returned = False
             try:
                 self.browser.submit_cancellation(
@@ -2174,8 +2178,9 @@ class OrderOperations:
                         "payment_resolution": {"authorization_release": "unknown", "refund": "unknown"},
                     }
                     self._store_protected_result(state, pending["confirmation_id"], "cancellation", terminal, target_id=order_id)
-                elif (self.provider in {"oda", "mathem"} and
-                      str(current["tracking"].get("status") or "").casefold() == "delivered"):
+                elif (str(current["tracking"].get("status") or "").casefold() == "delivered"
+                      and (self.provider in {"oda", "mathem"}
+                           or getattr(self.browser, "cancellation_checks_delivery", False) is True)):
                     terminal = {"cancelled": False, "status": "delivered", "retry_allowed": False,
                                 "order_id": order_id, "confirmation_id": pending["confirmation_id"],
                                 "tracking_status": "delivered",

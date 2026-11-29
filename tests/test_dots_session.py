@@ -1981,6 +1981,217 @@ raise SystemExit(client.main())
         self.assertFalse(view["order_items"]["available"])
         self.assertIsNone(view["order_items"]["total"])
 
+    def native_meny_cancellation_host(self, *, acknowledgement=True, eventual=None):
+        clicked = False
+
+        def host(frame):
+            nonlocal clicked
+            operation = frame["operation"]
+            if operation == "get_order":
+                reply = self.canonical_order_layout_host(frame)
+                if clicked and eventual:
+                    reply["result"]["status_markers"] = [eventual]
+                return reply
+            if operation == "review_meny_cancellation":
+                self.assertEqual(frame["effect"], "cancellation_review")
+                self.assertEqual(frame["arguments"]["order"]["order_number"], "123456")
+                result = {"available": True, "authenticated": True, "ordinary_cart": True,
+                          "no_payment_pending": True, "account_sha256": self.binding["account_sha256"],
+                          "source_path": "/trumf-profil/nettbutikk/bestilling/123456",
+                          "order_number": "123456", "order_code": "SYNTHETIC",
+                          "preview_control": "Kanseller bestilling", "confirm_control": "Kanseller",
+                          "dismiss_control": "Avbryt", "dialog_title": "Sikker på at du vil kansellere bestilling SYNTHETIC?",
+                          "unique_visible_enabled_controls": True, "no_additional_terms": True, "dialog_closed": True}
+            else:
+                self.assertEqual(operation, "confirm_meny_cancellation")
+                self.assertEqual(frame["effect"], "order_cancellation")
+                self.assertLessEqual((datetime.fromisoformat(frame["expires_at"])
+                                      - datetime.fromisoformat(frame["emitted_at"])).total_seconds(), 45)
+                state = self.state()
+                pending = state["pending_cancellation"]
+                self.assertEqual(pending["status"], "clicking")
+                self.assertEqual(pending["confirmation_id"], frame["confirmation_id"])
+                self.assertEqual(state["native_meny_cancellation_dispatch"]["call_id"], frame["call_id"])
+                self.assertEqual(state["native_meny_cancellation_dispatch"]["expires_at"], frame["expires_at"])
+                self.assertFalse(clicked)
+                clicked = True
+                if acknowledgement is None:
+                    return None
+                result = {"dispatched": acknowledgement} if not isinstance(acknowledgement, dict) else acknowledgement
+            return {"reply_to": frame["call_id"], "browser_binding": self.binding,
+                    "observed_at": datetime.now(timezone.utc).isoformat(), "result": result}
+
+        return host
+
+    def prepare_native_meny_cancellation(self, host):
+        request = {"operation": "orders", "action": "cancel_prepare", "order_id": "123456"}
+        code, review = self.call(request, host=host)
+        self.assertEqual(code, 0, review)
+        self.assertTrue(review["result"]["confirmation_required"])
+        self.assertFalse(review["result"]["dispatch"])
+        self.assertEqual([frame["operation"] for frame in self.frames[-2:]], ["get_order", "review_meny_cancellation"])
+        return {**request, "action": "cancel_confirm", "confirmation_id": review["result"]["confirmation_id"]}
+
+    def test_native_meny_cancel_reuses_shared_journal_and_replays_only_exact_receipt(self):
+        host = self.native_meny_cancellation_host(eventual="Bestillingen er kansellert")
+        request = self.prepare_native_meny_cancellation(host)
+        command_id = str(uuid.uuid4())
+        code, result = self.call(request, command_id, host)
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["result"]["cancelled"])
+        self.assertEqual(result["result"]["evidence_kind"], "host_attested_rendered_ui")
+        self.assertEqual(result["result"]["payment_resolution"], {"authorization_release": "unknown", "refund": "unknown"})
+        self.assertIsNone(self.state()["pending_cancellation"])
+        self.assertEqual(sum(f["effect"] == "order_cancellation" for f in self.frames), 1)
+        self.frames.clear()
+        for retry_id in (command_id, str(uuid.uuid4())):
+            code, replay = self.call(request, retry_id, host)
+            self.assertEqual(code, 0, replay)
+            self.assertEqual(replay["result"]["observation_scope"], "historical")
+            self.assertFalse(replay["result"]["dispatch"])
+        for action in ("cancel_confirm", "cancel_reconcile"):
+            code, wrong = self.call({**request, "action": action, "order_id": "654321"}, host=host)
+            self.assertEqual(code, 1, wrong)
+            self.assertIn("different order", str(wrong))
+        self.assertEqual(self.frames, [])
+
+    def test_native_meny_cancel_drift_stops_before_final_and_expired_preview_releases(self):
+        host = self.native_meny_cancellation_host()
+        request = self.prepare_native_meny_cancellation(host)
+
+        def changed(frame):
+            reply = host(frame)
+            reply["result"]["amounts"]["Reservert beløp"] = "130,00 kr"
+            return reply
+
+        code, failure = self.call(request, host=changed)
+        self.assertEqual(code, 1, failure)
+        self.assertIn("order changed", str(failure))
+        self.assertFalse(any(f["effect"] == "order_cancellation" for f in self.frames))
+        before = self.state()
+        self.assertEqual(before["pending_cancellation"]["status"], "awaiting_confirmation")
+        before["pending_cancellation"]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        (self.root / "state/state.json").write_text(json.dumps(before))
+        code, planned = self.call({"operation": "profile", "action": "show"})
+        self.assertEqual(code, 0, planned)
+        self.assertIsNone(self.state()["pending_cancellation"])
+
+    def test_native_meny_cancel_requires_an_exact_boolean_acknowledgement(self):
+        stopped = {"dispatched": False, "stopped_before_final_click": True, "no_pending_clicks": True}
+        host = self.native_meny_cancellation_host(acknowledgement=stopped)
+        request = self.prepare_native_meny_cancellation(host)
+        code, failed = self.call(request, host=host)
+        self.assertEqual(code, 1, failed)
+        self.assertIn("stopped before the final", str(failed))
+        self.assertIsNone(self.state()["pending_cancellation"])
+        self.frames.clear()
+        code, saved = self.call({**request, "action": "cancel_reconcile"}, host=host)
+        self.assertEqual(code, 0, saved)
+        self.assertEqual(saved["result"]["status"], "not_dispatched")
+        self.assertEqual(saved["result"]["observation_scope"], "historical")
+        self.assertEqual(self.frames, [])
+
+        host = self.native_meny_cancellation_host(acknowledgement=1)
+        request = self.prepare_native_meny_cancellation(host)
+        code, malformed = self.call(request, host=host)
+        self.assertEqual(code, 1, malformed)
+        self.assertEqual(self.state()["pending_cancellation"]["status"], "uncertain")
+        self.assertEqual(sum(f["effect"] == "order_cancellation" for f in self.frames), 1)
+
+    def test_native_meny_cancel_can_resume_after_runner_stops_in_nonfinal_review(self):
+        host = self.native_meny_cancellation_host(eventual="Bestillingen er kansellert")
+        request = self.prepare_native_meny_cancellation(host)
+        command_id = str(uuid.uuid4())
+
+        def interrupted(frame):
+            if frame["operation"] == "review_meny_cancellation":
+                self.assertEqual(self.state()["pending_cancellation"]["status"], "awaiting_confirmation")
+                self.assertNotIn("native_meny_cancellation_dispatch", self.state())
+                raise InterruptedError("runner stopped during preview")
+            return host(frame)
+
+        with self.assertRaisesRegex(InterruptedError, "stopped during preview"):
+            self.call(request, command_id, interrupted)
+        self.assertEqual(self.state()["pending_cancellation"]["status"], "awaiting_confirmation")
+        self.frames.clear()
+        code, replay = self.call(request, command_id, host)
+        self.assertEqual(code, 1, replay)
+        self.assertEqual(replay["status"], "incomplete")
+        self.assertEqual(self.frames, [])
+        code, resumed = self.call(request, host=host)
+        self.assertEqual(code, 0, resumed)
+        self.assertTrue(resumed["result"]["cancelled"])
+        self.assertEqual(sum(f["effect"] == "order_cancellation" for f in self.frames), 1)
+
+    def test_native_meny_cancel_lost_ack_recovers_read_only_on_verified_replacement(self):
+        host = self.native_meny_cancellation_host(acknowledgement=None)
+        request = self.prepare_native_meny_cancellation(host)
+        code, failed = self.call(request, host=host)
+        self.assertEqual(code, 1, failed)
+        self.assertEqual(self.state()["pending_cancellation"]["status"], "uncertain")
+        self.assertEqual(sum(f["effect"] == "order_cancellation" for f in self.frames), 1)
+        self.frames.clear()
+        code, denied = self.call(request, host=host)
+        self.assertEqual(code, 1, denied)
+        code, unrelated = self.call(self.ensure(), host=host)
+        self.assertEqual(code, 1, unrelated)
+        self.assertEqual(self.frames, [])
+        reconcile = {**request, "action": "cancel_reconcile"}
+        observation = {**reconcile, "observation_tab_id": "synthetic-observation-tab", "original_executor_stopped": True}
+        for early_request in (reconcile, observation):
+            code, early = self.call(early_request, host=host)
+            self.assertEqual(code, 1, early)
+            self.assertIn("original MENY cancellation permit expires", str(early))
+            self.assertEqual(self.frames, [])
+        state = self.state()
+        state["native_meny_cancellation_dispatch"]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        code, stale = self.call(reconcile, host=self.canonical_order_layout_host)
+        self.assertEqual(code, 0, stale)
+        self.assertEqual(stale["result"]["status"], "cancellation_outcome_unknown")
+        self.assertIsNone(stale["result"]["cancelled"])
+
+        def archived(frame, *, wrong_account=False):
+            reply = self.replacement_observation_host(frame)
+            if frame["operation"] == "get_order":
+                receipt = reply["result"]["observation"]
+                account = "f" * 64 if wrong_account else self.binding["account_sha256"]
+                receipt.update(account_sha256=account, status_markers=["Kansellert"])
+            return reply
+
+        code, foreign = self.call(observation, host=lambda frame: archived(frame, wrong_account=True))
+        self.assertEqual(code, 1, foreign)
+        self.assertIsNotNone(self.state()["pending_cancellation"])
+        code, recovered = self.call(observation, host=archived)
+        self.assertEqual(code, 0, recovered)
+        self.assertTrue(recovered["result"]["cancelled"])
+        self.assertIsNone(self.state()["pending_cancellation"])
+        self.assertTrue(all(frame["effect"] == "read" for frame in self.frames))
+
+    def test_native_meny_cancel_reconcile_closes_an_exact_delivered_order(self):
+        host = self.native_meny_cancellation_host()
+        request = self.prepare_native_meny_cancellation(host)
+        code, active = self.call(request, host=host)
+        self.assertEqual(code, 0, active)
+        self.assertIsNone(active["result"]["cancelled"])
+        state = self.state()
+        state["native_meny_cancellation_dispatch"]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        (self.root / "state/state.json").write_text(json.dumps(state))
+        self.frames.clear()
+
+        def delivered(frame):
+            reply = self.canonical_order_layout_host(frame)
+            reply["result"]["status_markers"] = ["Levert"]
+            return reply
+
+        code, result = self.call({**request, "action": "cancel_reconcile"}, host=delivered)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["result"]["status"], "delivered")
+        self.assertIs(result["result"]["cancelled"], False)
+        self.assertFalse(result["result"]["retry_allowed"])
+        self.assertIsNone(self.state()["pending_cancellation"])
+        self.assertEqual([frame["operation"] for frame in self.frames], ["get_order"])
+
     def test_rendered_orders_require_a_positive_status_in_older_layouts(self):
         for host in (self.rendered_orders_host, self.current_order_layout_host):
             for marker, expected in (("Ikke kansellert", "unknown"), ("Kansellert bestilling", "cancelled")):

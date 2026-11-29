@@ -83,6 +83,8 @@ checkout and item edits review the exact quote in the signed-in cloud shop.
 The Dot can request Vipps approval after the owner approves that quote. The
 owner completes payment on their phone. Private browser handoff is available
 for supported workflows. The Dot verifies changes on the original receipt.
+Native MENY cancellation uses an exact order review, one bounded confirmation
+and read-only reconciliation. See the [cancellation workflow](dots.md#cancel-a-verified-meny-order).
 
 Oda and Mathem share their retail connection and checkout implementation, with
 separate accounts, currencies and store-specific payment controls. Mathem uses `provider="mathem"`, `https://www.mathem.se/mcp` and the separate
