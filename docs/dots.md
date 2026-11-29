@@ -1696,8 +1696,12 @@ confirmation or receipt page.
 
 If the runner reports that the MENY payment permit expired before native
 dispatch, it retained the prior checkout or edit state and any earlier
-merchant submission. Recheck the exact quote or original Vipps form before
-requesting another permit with a fresh command UUID.
+merchant submission. Use a fresh command UUID while the same approval and
+merchant deadlines are current. Recheck the exact quote for a merchant
+submission, or verify the unsent Vipps form and continuation window for
+the original merchant attempt. If that continuation is closed or
+submission is uncertain, reconcile the original attempt. An expired review
+before merchant submission needs a fresh review.
 
 Keep the active order journal after a lost result or unfamiliar payment page.
 Replayed commands return historical observations. A known purchase can be
@@ -2374,9 +2378,11 @@ state. Private file delivery and native schedules depend on the actual Dot’s
 capabilities. Verify the received PDF download and the result of a later
 scheduler turn in their destination. An on-demand export establishes the
 local file alone. MENY order history and receipts cover merchant status.
-For driver tracking on an active delivery, use a separate cloud browser
-tab for a private observation. Let the owner take over and open MENY's SMS
-link. After the owner returns control, verify that the map renders. Report
-an ETA only if the map shows one. Attribute an owner-only observation to
-the owner. Keep the private link out of the chat, household journal and
-exported evidence. [MENY’s online shopping guide](https://meny.no/faq/slik-handler-du-i-nettbutikken)
+For driver tracking near delivery, open a temporary tab in the same
+owner-approved Dot cloud browser. Let the owner take over and open MENY's
+SMS link for the current delivery directly in the tab. After the owner
+returns control, verify that the map renders and report any displayed ETA
+in text. Attribute an owner-only observation to the owner. Keep the private
+link in the browser and leave it and map screenshots out of saved or shared
+evidence. Close the temporary tab after the check.
+[MENY’s online shopping guide](https://meny.no/faq/slik-handler-du-i-nettbutikken)

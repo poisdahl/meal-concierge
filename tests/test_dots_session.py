@@ -2906,7 +2906,6 @@ raise SystemExit(client.main())
         config = {"household": self.config["household"], "provider": "meny", "browser_binding": self.binding}
         store = StateStore(self.root / "state", config)
         locked = store.locked
-        key = session.dots_meny_checkout.STATE_KEY
         attempt = str(uuid.uuid4())
         pending_guard = session.dots_meny_payment.guard_for(attempt)
         for stage, action, operation, arguments in (
@@ -2914,42 +2913,70 @@ raise SystemExit(client.main())
              {"before_orders": [], "original_cart_sha256": "a" * 64}),
             ("phone", "request_vipps", "send_meny_vipps_request",
              {"location_sha256": "b" * 64, "amount_ore": 6900}),
+            ("merchant", "change_submit", "submit_meny_edit", {}),
         ):
-            with self.subTest(stage=stage):
-                record = {"status": "checkout_review", "checkout_id": attempt, "tab": self.binding["tab_id"]}
+            with self.subTest(operation=operation):
+                now = datetime.now(timezone.utc)
+                expires = now + timedelta(minutes=1)
+                payment_expires = now + timedelta(minutes=2) if stage == "merchant" else None
+                record = {"tab": self.binding["tab_id"], "expires_at": expires.isoformat()}
+                key = session.dots_meny_checkout.STATE_KEY
+                request_op, pending_status = "checkout", "checkout_pending"
                 original_guard = None
+                order_fence = None
+                if action == "change_submit":
+                    key = session.dots_meny_edit.STATE_KEY
+                    request_op, pending_status = "orders", "edit_native_pending"
+                    record.update(status="edit_review", edit_id=attempt, reduction={"quantity": 0})
+                    order_fence = session.dots_meny_edit.order_fence(record)
+                else:
+                    record.update(status="checkout_review", checkout_id=attempt)
                 if stage == "phone":
-                    record.update(status="checkout_pending", merchant={"call_id": str(uuid.uuid4()), "ending": "dispatched"})
+                    record.update(status=pending_status, merchant={"call_id": str(uuid.uuid4()), "ending": "dispatched"})
                     original_guard = pending_guard
                 with locked() as state:
                     state[key] = record
                     state["pending_checkout"] = original_guard
+                    state["order_change"] = order_fence
                     state["native_config_sha256"] = session.dots.digest(session.dots.encoded(config))
-                clock = 100.0
+                monotonic = Mock(return_value=100.0)
+                utc = Mock(wraps=datetime)
+                utc.now.return_value = now
                 deadline = 101.0
+                first_write = True
 
                 @contextmanager
                 def commit_after_deadline(*, readonly=False):
-                    nonlocal clock
+                    nonlocal first_write
                     with locked(readonly=readonly) as state:
                         yield state
-                    if not readonly and clock < deadline:
-                        self.assertIn(stage, store.read()[key])
-                        clock = deadline
+                    if not readonly and first_write:
+                        first_write = False
+                        saved = store.read()
+                        self.assertIn(stage, saved[key])
+                        self.assertEqual(saved["pending_checkout"], pending_guard)
+                        if payment_expires is not None:
+                            self.assertEqual(saved[key]["expires_at"], payment_expires.isoformat())
+                        if action == "change_submit":
+                            utc.now.return_value = now + timedelta(seconds=1)
+                        else:
+                            monotonic.return_value = deadline
 
                 reader = Mock()
                 host = session.NativeHost(store, config, reader, str(uuid.uuid4()), deadline,
-                                          request={"operation": "checkout", "action": action})
-                expires = datetime.now(timezone.utc) + timedelta(minutes=1)
+                                          request={"operation": request_op, "action": action})
                 with (patch.object(store, "locked", commit_after_deadline),
-                      patch.object(session.time, "monotonic", side_effect=lambda: clock),
+                      patch.object(session.time, "monotonic", monotonic),
+                      patch.object(session, "datetime", utc),
                       patch.object(session, "emit") as emit,
                       self.assertRaisesRegex(HouseholdError, "expired before native dispatch")):
-                    host.dispatch_payment(key, record, attempt, "checkout_pending", stage, operation, arguments, expires)
+                    host.dispatch_payment(key, record, attempt, pending_status, stage, operation, arguments, expires,
+                                          payment_expires=payment_expires)
                 emit.assert_not_called()
                 reader.line.assert_not_called()
                 self.assertEqual(store.read()[key], record)
                 self.assertEqual(store.read()["pending_checkout"], original_guard)
+                self.assertEqual(store.read()["order_change"], order_fence)
 
     def test_native_meny_checkout_retires_a_known_delivered_order_with_unknown_settlement(self):
         live, host = self.native_checkout_host()
