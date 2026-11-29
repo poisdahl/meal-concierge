@@ -80,9 +80,10 @@ hosted Oda catalog, cart and order reads, reviewed saved-menu shopping, and
 reviewed delivery selection. The Oda cloud browser supports guarded saved-card
 and Vipps checkout and an eligible item addition using Vipps. Native MENY
 checkout and item edits review the exact quote in the signed-in cloud shop.
-The Dot can request Vipps approval after the owner approves that quote. The
-owner completes payment on their phone. Private browser handoff is available
-for supported workflows. The Dot verifies changes on the original receipt.
+The Dot can start the Vipps request when the owner approves the quote and Dots
+permits the browser action. Use private browser handoff when Dots requires
+owner takeover. The owner completes payment in Vipps. The Dot verifies changes
+on the original receipt.
 Native MENY cancellation uses an exact order review, one bounded confirmation
 and read-only reconciliation. See the [cancellation workflow](dots.md#cancel-a-verified-meny-order).
 

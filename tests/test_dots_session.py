@@ -2735,6 +2735,43 @@ raise SystemExit(client.main())
         self.assertFalse(confirmed["result"]["dispatch"])
         self.assertIsNone(self.state()["pending_checkout"])
 
+    def test_native_meny_checkout_owner_can_finish_original_form_after_phone_stop(self):
+        live, ordinary = self.native_checkout_host()
+        code, prepared = self.call({"operation": "checkout", "action": "prepare_native"}, host=ordinary)
+        self.assertEqual(code, 0, prepared)
+        review = prepared["result"]
+        ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
+        submit = {**ref, "action": "submit_native", "review_digest": review["review_digest"],
+                  "approved_reservation_ore": 6900}
+        self.assertEqual(self.call(submit, host=ordinary)[0], 0)
+
+        def stop_phone(frame):
+            if frame["operation"] == "send_meny_vipps_request":
+                return self.native_payment_reply(frame, frame["stop_before_first_click_result"])
+            return ordinary(frame)
+
+        phone = {**ref, "action": "request_vipps"}
+        code, stopped = self.call(phone, host=stop_phone)
+        self.assertEqual(code, 0, stopped)
+        self.assertFalse(stopped["result"]["vipps_click_acknowledged"])
+        state = self.state()
+        self.assertEqual(state["pending_checkout"]["native_meny_payment"], ref["checkout_id"])
+        self.assertEqual(state["native_meny_checkout"]["phone"]["ending"], "not_dispatched")
+        before = list(self.frames)
+        self.assertEqual(self.call(submit, host=ordinary)[0], 1)
+        self.assertEqual(self.call(phone, host=ordinary)[0], 1)
+        self.assertEqual(self.frames, before)
+
+        live["phase"] = "merchant_confirmed"
+        code, confirmed = self.call({**ref, "action": "reconcile_native"}, host=ordinary)
+        self.assertEqual(code, 0, confirmed)
+        self.assertEqual(confirmed["result"]["status"], "checkout_confirmed")
+        self.assertFalse(confirmed["result"]["vipps_click_acknowledged"])
+        self.assertEqual([frame["operation"] for frame in self.frames[len(before):]],
+                         ["observe_meny_payment_outcome", "read_meny_checkout_receipt"])
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 0))
+        self.assertIsNone(self.state()["pending_checkout"])
+
     def test_native_meny_checkout_unattributed_vipps_request_survives_restart(self):
         live, ordinary = self.native_checkout_host()
         review = self.call({"operation": "checkout", "action": "prepare_native"}, host=ordinary)[1]["result"]

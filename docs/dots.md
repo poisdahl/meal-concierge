@@ -107,8 +107,9 @@ receipt omitted the cancellation label. The order was absent from the active
 list and the ordinary cart was empty.
 The Dot also submitted checkout and sent one Vipps request. The gateway showed
 the phone request pending and later expired. A live confirmed order from that
-Dot-operated path is still outstanding. Dot-operated order updates, reductions
-and delivery moves have fixture coverage. An earlier interrupted cart operation
+Dot-operated path is still outstanding. On a later attempt, Dots action review
+required private owner takeover. Dot-operated order updates, reductions and
+delivery moves have fixture coverage. An earlier interrupted cart operation
 kept its original journal through recovery.
 The pending cart guard still applies to native catalog and order `call` commands.
 If the original cloud browser tab is gone, use a [read-only observation](#current-meny-reads-while-a-write-is-pending)
@@ -1604,7 +1605,26 @@ The handoff does not establish payment or order completion.
 
 Use the original native MENY household and its bound signed-in cloud browser.
 The owner approves the exact vendor quote. They complete bank approval in
-Vipps on their phone. Existing owner handoff actions are also available.
+Vipps on their phone. Dots separately reviews browser actions. Use an available
+action approval for the exact reviewed checkout. When Dots requires owner
+takeover, use its private handoff on the original verified tab.
+[Dots approvals and control](https://learn.chatgpt.com/docs/dots/controls)
+
+- If the host positively verifies that the merchant click was never issued
+  and none is pending, return the frame’s pre-click stop result. When the runner
+  reports `checkout_not_submitted`, use the owner checkout review above and
+  recheck the original cart, delivery hold and quote.
+- If MENY already opened the original Vipps form, keep the merchant
+  submission. When the host verifies no phone click was issued or queued,
+  answer any current `send_meny_vipps_request` frame with its exact
+  pre-click stop result before handing control over. Use private takeover
+  only on the same unsent form with the reviewed amount and recipient.
+  After the owner completes the form, observe the merchant return and
+  reconcile the exact receipt.
+  Record who pressed each control.
+- When either dispatch is uncertain, a stop reply expired or was lost, or
+  a request is already pending, reconcile the same attempt before any
+  further submission.
 
 1. Call `checkout.prepare_native`. Answer `review_meny_checkout` with the
    same visible fields as `review_checkout`, plus `authenticated`,
@@ -2377,12 +2397,5 @@ Missing original data fails clearly rather than initializing replacement
 state. Private file delivery and native schedules depend on the actual Dot’s
 capabilities. Verify the received PDF download and the result of a later
 scheduler turn in their destination. An on-demand export establishes the
-local file alone. MENY order history and receipts cover merchant status.
-For driver tracking near delivery, open a temporary tab in the same
-owner-approved Dot cloud browser. Let the owner take over and open MENY's
-SMS link for the current delivery directly in the tab. After the owner
-returns control, verify that the map renders and report any displayed ETA
-in text. Attribute an owner-only observation to the owner. Keep the private
-link in the browser and leave it and map screenshots out of saved or shared
-evidence. Close the temporary tab after the check.
-[MENY’s online shopping guide](https://meny.no/faq/slik-handler-du-i-nettbutikken)
+local file alone. Use `orders.get` for MENY order status from the signed-in
+receipt. Hosted Oda `orders.track` reports the status supplied by the Oda app.
