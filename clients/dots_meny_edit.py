@@ -371,7 +371,7 @@ def output(record, **extra):
     original = record["original"]
     merchant = record.get("merchant") or {}
     stopped = {}
-    if merchant.get("ending") == "not_dispatched":
+    if record["status"] == "edit_native_pending" and merchant.get("ending") == "not_dispatched":
         stopped = {"merchant_stopped_before_click": True, "merchant_permit_expires_at": merchant["expires_at"]}
         if "approval_expires_at" in merchant:
             stopped["approval_expires_at"] = merchant["approval_expires_at"]
@@ -462,8 +462,10 @@ def handle(host, store, request, command_id):
     merchant = record.get("merchant") or {}
     stopped = action == "change_approve" and native_pending and merchant.get("ending") == "not_dispatched"
     if stopped:
-        if "phone" in record or "confirmation_observed_at" in record or "approval_expires_at" not in merchant:
-            raise HouseholdError("reconcile or discard the original MENY edit before another handoff")
+        if "phone" in record or "confirmation_observed_at" in record:
+            raise HouseholdError("the original MENY edit has conflicting submission evidence; keep it pending")
+        if "approval_expires_at" not in merchant:
+            raise HouseholdError("discard this legacy stopped MENY draft before requesting a new handoff")
         if datetime.now(timezone.utc) < dots.timestamp(merchant["expires_at"]):
             raise HouseholdError("wait for the original MENY submit permit to expire before owner handoff")
     elif record["status"] not in {"edit_draft", "edit_review"}:
@@ -475,7 +477,7 @@ def handle(host, store, request, command_id):
         return bind_reduction(host, store, record)
     approval = action in {"change_approve", "change_submit"}
     approved_until = merchant["approval_expires_at"] if stopped else record.get("expires_at")
-    if approval and (not stopped and record["status"] != "edit_review"
+    if approval and ((not stopped and record["status"] != "edit_review")
             or any(request[key] != record[key] for key in ("review_id", "review_digest"))
             or request["approved_reservation_ore"] != record["quote"]["reservation_ore"]
             or datetime.now(timezone.utc) >= dots.timestamp(approved_until)):

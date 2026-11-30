@@ -1801,6 +1801,9 @@ def command(root, value, reader, *, expired_checkout_only=False):
                 if result["result"].get("owner_handoff_ready") is True:
                     result["result"].update(owner_handoff_ready=False)
                     result["result"].pop("owner_handoff_admit_by", None)
+                if native_edit and result["result"].get("status") != "edit_native_pending":
+                    for field in ("merchant_stopped_before_click", "merchant_permit_expires_at", "approval_expires_at"):
+                        result["result"].pop(field, None)
             if result["ok"] and order_read:
                 result["result"]["observation_scope"] = "historical"
             if native_cancel:

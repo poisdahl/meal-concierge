@@ -2023,8 +2023,9 @@ resolved.
    handoff only while `owner_handoff_ready` is true and before
    `owner_handoff_admit_by`. The owner checks the exact page and presses
    **Send oppdatering** in MENY. Hand over any actual further Vipps approval.
-   If the native route reports `merchant_stopped_before_click: true`, keep
-   the same draft. After `merchant_permit_expires_at`, call `change_approve`
+   If the current `edit_native_pending` result reports
+   `merchant_stopped_before_click: true`, keep the same draft. After
+   `merchant_permit_expires_at`, call `change_approve`
    with the existing review and amount while `approval_expires_at` is still
    current. The runner rereads the original receipt and exact staged quote
    before offering private takeover. A changed quote, expired approval or
