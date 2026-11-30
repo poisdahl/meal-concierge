@@ -665,6 +665,8 @@ class NativeHost:
         if operation == "submit_meny_checkout":
             evidence["before_orders"] = arguments["before_orders"]
             evidence["original_cart_sha256"] = arguments["original_cart_sha256"]
+        elif operation == "submit_meny_edit":
+            evidence["approval_expires_at"] = record["expires_at"]
         pending = {**record, "status": status, stage: evidence}
         if payment_expires is not None:
             pending["expires_at"] = payment_expires.isoformat()
@@ -782,7 +784,8 @@ class NativeHost:
                     or arguments["page"] != 1 or type(arguments["size"]) is not int
                     or not 1 <= arguments["size"] <= 5):
                 raise HouseholdError("native orders require a first rendered window of at most five rows")
-            return normalize_order_ui(self.exchange(tool, arguments, deadline=deadline), limit=arguments["size"])
+            result, observed = self.exchange(tool, arguments, deadline=deadline, observation_time=True)
+            return {**normalize_order_ui(result, limit=arguments["size"]), "observed_at": observed.isoformat()}
         if tool == "get_order":
             dots.object_fields(arguments, {"order_number"}, {"order_number"})
             order_id = arguments["order_number"]
@@ -810,10 +813,7 @@ class NativeHost:
                 if order["receipt_layout"] not in {"current", "archived"}:
                     raise HouseholdError("cancellation requires a classified MENY receipt")
                 order["code"] = result["heading"].split(maxsplit=1)[1].strip()
-                order["observed_at"] = observed_at
-            elif order["receipt_layout"] == "current":
-                order["observed_at"] = observed_at
-            return order
+            return {**order, "observed_at": observed_at}
         if tool == "order_tracking" and dots_meny_cancellation.is_command(self.request):
             order = self.call("get_order", arguments, deadline=deadline)
             return {**RENDERED_UI_EVIDENCE, "order_id": order["order_number"], "status": order["status"],
@@ -1684,6 +1684,14 @@ def reconcile_cart_change(app, request):
     return app.handle(request)
 
 
+def with_cancellation_notice_scope(output, scope):
+    payload = output["result"] if output["ok"] else output
+    if "merchant_confirmation" not in payload:
+        return output
+    scoped = {**payload, "merchant_confirmation": {**payload["merchant_confirmation"], "observation_scope": scope}}
+    return {**output, "result": scoped} if output["ok"] else scoped
+
+
 def command(root, value, reader, *, expired_checkout_only=False):
     dots.object_fields(value, {"request_id", "request"}, {"request_id", "request"})
     command_id = value["request_id"]
@@ -1703,7 +1711,8 @@ def command(root, value, reader, *, expired_checkout_only=False):
     if expired_checkout_only and (not native_checkout or request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS
                                   | {"reconcile_native", "inspect_pending"}):
         raise ValueError("this launcher only reconciles the original MENY checkout")
-    order_read = isinstance(request, dict) and (request.get("operation"), request.get("action")) == ("orders", "get")
+    order_read = (isinstance(request, dict) and request.get("operation") == "orders"
+                  and request.get("action", "list") in ("list", "get"))
     if not isinstance(request, dict) or (request.get("operation") not in CORE_OPERATIONS | {"native_cart_policy"}
             and not handoff
             and not native_edit
@@ -1792,8 +1801,10 @@ def command(root, value, reader, *, expired_checkout_only=False):
                 if result["result"].get("owner_handoff_ready") is True:
                     result["result"].update(owner_handoff_ready=False)
                     result["result"].pop("owner_handoff_admit_by", None)
-            if result["ok"] and order_read and result["result"]["order"].get("receipt_layout") == "current":
+            if result["ok"] and order_read:
                 result["result"]["observation_scope"] = "historical"
+            if native_cancel:
+                result = with_cancellation_notice_scope(result, "historical")
             return result
         # Fail missing originals BEFORE publishing a new command intent.
         _, saved, active = load_bound_state(root, config_data, config)
@@ -1842,6 +1853,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
         record = {**base_record, "config_sha256": saved["native_config_sha256"]}
         dots.exclusive_json(target / "intent.json", record, MAX_LINE)
         cancellation_notice = None
+        notice_from_this_dispatch = False
         try:
             budget = PRODUCTS_APPLY_BUDGET_SECONDS if apply else 240
             stack, app = application(root, config, reader, command_id, time.monotonic() + budget,
@@ -1883,7 +1895,11 @@ def command(root, value, reader, *, expired_checkout_only=False):
                         result = app._orders({**request, "_deadline": app.provider_client.deadline})
                     finally:
                         if request["action"] != "cancel_prepare":
-                            cancellation_notice = dots_meny_cancellation.recorded_confirmation(app.store.read(), request)
+                            cancellation_state = app.store.read()
+                            cancellation_notice = dots_meny_cancellation.recorded_confirmation(cancellation_state, request)
+                            original_dispatch = cancellation_state.get(dots_meny_cancellation.FRAME_KEY) or {}
+                            notice_from_this_dispatch = (cancellation_notice is not None
+                                                         and original_dispatch.get("command_id") == command_id)
                     result.update(RENDERED_UI_EVIDENCE, dispatch=False,
                                   observation_scope="historical" if result.get("idempotent") else "fresh")
                     if request["action"] == "cancel_prepare" and result.get("available") is True:
@@ -1908,7 +1924,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
                                                  "product_plan_digest": result["apply_arguments"]["product_plan_digest"]}
                 if apply:
                     app._finalize_native_managed_apply(command_id)
-                if order_read and result["order"].get("receipt_layout") == "current":
+                if order_read:
                     result["observation_scope"] = "fresh"
                 output = {"ok": True, "result": result}
         except (HouseholdError, OSError, ValueError, TypeError, KeyError, RuntimeError, UnicodeError) as exc:
@@ -1917,9 +1933,15 @@ def command(root, value, reader, *, expired_checkout_only=False):
             evidence = output["result"] if output["ok"] else output
             evidence.setdefault("merchant_confirmation", cancellation_notice)
         receipt = output
-        if output["ok"] and result.get("terminal_observation_scope") == "fresh":
-            # Older runners can replay this receipt but cannot demote its terminal scope.
-            receipt = {"ok": True, "result": {**result, "terminal_observation_scope": "historical"}}
+        if native_cancel:
+            receipt = with_cancellation_notice_scope(output, "historical")
+            output = with_cancellation_notice_scope(output, "fresh") if notice_from_this_dispatch else receipt
+        if output["ok"]:
+            # Older runners may replay the stored result without demoting these fields.
+            if order_read:
+                receipt = {"ok": True, "result": {**result, "observation_scope": "historical"}}
+            elif result.get("terminal_observation_scope") == "fresh":
+                receipt = {**receipt, "result": {**receipt["result"], "terminal_observation_scope": "historical"}}
         dots.exclusive_json(target / "result.json", receipt, on_demand.MAX_MENU)
         return output
 

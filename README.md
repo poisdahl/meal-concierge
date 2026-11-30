@@ -43,7 +43,7 @@ or a ChatGPT Dot's cloud computer**.
 | [Codex and ChatGPT Work Local](docs/client-install.md) | Same local package; Codex desktop/CLI or Work Local on the service host. |
 | [Claude Code](docs/client-install.md) | CLI or Claude Desktop **Code → Local**, on the service host. |
 | [Grok Bot](docs/grok.md) | Grok's cloud computer. |
-| [ChatGPT Dots](docs/dots.md) | Cloud meal planning and shopping with separate Oda and MENY households. Live tests covered Oda saved-card and Vipps checkout, item changes, a delivery move and cancellation. Private owner handoffs verified MENY checkout, adding and removing a package, and moving delivery. Live tests also verified a Dot-sent MENY Vipps request and native cancellation. See [store availability](docs/dots.md#store-availability) for verification details. |
+| [ChatGPT Dots](docs/dots.md) | Cloud meal planning and shopping with separate Oda and MENY households. Oda checkout and order changes were verified live. MENY checkout and order changes were verified live with private browser takeover. Dot-operated MENY checkout through a confirmed merchant order has fixture coverage. See [store availability](docs/dots.md#store-availability) for details. |
 
 ### Requirements
 
@@ -64,6 +64,8 @@ Optionally connect **one store per installation** for product suggestions and
 ordering; trusted agents can share the household. Catalog matching needs your
 own store connection. Delivery also needs an address in its delivery area.
 
+This table describes the managed store runtimes.
+
 | Store | Country / currency | Payment through Meal Concierge |
 |---|---|---|
 | Oda | Norway / NOK | Saved card or Vipps. |
@@ -71,12 +73,11 @@ own store connection. Delivery also needs an address in its delivery area.
 | MENY | Norway / NOK | Vipps; home delivery only. |
 
 Managed store installations use your Norwegian mobile number from their private
-configuration for Vipps checkout. On Dots, the retailer checkout runs in the
-Dot's signed-in cloud browser. Use the official Vipps form for the mobile
-number and approve payment requests privately in the Vipps app.
-
-Follow the [Dots store guide](docs/dots.md#store-availability) for the cloud
-browser and handoff steps.
+configuration for Vipps checkout. On Dots, checkout for Oda and MENY runs in
+the Dot's signed-in cloud browser. Use the official Vipps form for the mobile number
+and approve payment requests privately in the Vipps app. Follow the
+[Dots store guide](docs/dots.md#store-availability) for the cloud browser and
+handoff steps.
 
 Enter passwords, payment details and required approvals in the trusted store
 or payment interface, never in chat.

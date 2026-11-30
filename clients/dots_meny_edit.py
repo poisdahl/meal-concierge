@@ -369,11 +369,18 @@ def quote(host, record):
 
 def output(record, **extra):
     original = record["original"]
+    merchant = record.get("merchant") or {}
+    stopped = {}
+    if merchant.get("ending") == "not_dispatched":
+        stopped = {"merchant_stopped_before_click": True, "merchant_permit_expires_at": merchant["expires_at"]}
+        if "approval_expires_at" in merchant:
+            stopped["approval_expires_at"] = merchant["approval_expires_at"]
     return {"status": record["status"], "edit_id": record["edit_id"], "order_id": original["order_id"],
             "slot_ref": original["slot_ref"], "cutoff_at": original["cutoff_at"],
             "original_reservation_ore": original["reservation_ore"],
             "original_product_subtotal_ore": original["product_subtotal_ore"], "dispatch": False,
-            **payment.view(record), **{key: record[key] for key in ("quote", "review_id", "review_digest", "expires_at",
+            **payment.view(record), **stopped,
+            **{key: record[key] for key in ("quote", "review_id", "review_digest", "expires_at",
                                                                 "receipt_product_subtotal_ore", "discrepancy",
                                                                 "reduction_target_verified", "archive_review")
                                     if key in record}, **extra}
@@ -386,7 +393,7 @@ def payment_amounts(record):
 
 def replace(store, original, update):
     release = original["edit_id"] if (original and original["status"] == "edit_native_pending"
-                                      and update["status"] not in ACTIVE) else None
+                                      and (update["status"] not in ACTIVE or update["status"] == "edit_owner_pending")) else None
     before, after = order_fence(original), order_fence(update)
     archive = release if update["status"] == "edit_archived_unknown" else None
     payment.replace(store, STATE_KEY, original, update, release=release, order_fences=(before, after), archive_attempt=archive)
@@ -452,7 +459,14 @@ def handle(host, store, request, command_id):
         updated = payment.phone(host, STATE_KEY, record, record["edit_id"], approved,
                                 dots.timestamp(record["expires_at"]))
         return output(updated)
-    if record["status"] not in {"edit_draft", "edit_review"}:
+    merchant = record.get("merchant") or {}
+    stopped = action == "change_approve" and native_pending and merchant.get("ending") == "not_dispatched"
+    if stopped:
+        if "phone" in record or "confirmation_observed_at" in record or "approval_expires_at" not in merchant:
+            raise HouseholdError("reconcile or discard the original MENY edit before another handoff")
+        if datetime.now(timezone.utc) < dots.timestamp(merchant["expires_at"]):
+            raise HouseholdError("wait for the original MENY submit permit to expire before owner handoff")
+    elif record["status"] not in {"edit_draft", "edit_review"}:
         raise HouseholdError("reconcile the original MENY owner handoff without submitting again")
     if (host.config["browser_binding"]["tab_id"] != record["tab"]
             or datetime.now(timezone.utc) >= dots.timestamp(record["original"]["cutoff_at"])):
@@ -460,10 +474,11 @@ def handle(host, store, request, command_id):
     if action == "change_bind_reduction":
         return bind_reduction(host, store, record)
     approval = action in {"change_approve", "change_submit"}
-    if approval and (record["status"] != "edit_review"
+    approved_until = merchant["approval_expires_at"] if stopped else record.get("expires_at")
+    if approval and (not stopped and record["status"] != "edit_review"
             or any(request[key] != record[key] for key in ("review_id", "review_digest"))
             or request["approved_reservation_ore"] != record["quote"]["reservation_ore"]
-            or datetime.now(timezone.utc) >= dots.timestamp(record["expires_at"])):
+            or datetime.now(timezone.utc) >= dots.timestamp(approved_until)):
         raise HouseholdError("the exact MENY quote approval expired or changed")
     if approval:
         original = record["original"]
@@ -473,11 +488,13 @@ def handle(host, store, request, command_id):
     reviewed, observed, deadline = quote(host, record)
     if datetime.now(timezone.utc) >= deadline:
         raise HouseholdError("the MENY edit cutoff or target delivery hold expired during review")
+    if stopped and reviewed != record["quote"]:
+        raise HouseholdError("the stopped MENY edit quote changed; discard its original draft before a new review")
     if action == "change_review" or reviewed != record["quote"]:
         updated = save_quote(store, record, reviewed, command_id, deadline)
         return output(updated, approval_required=True, quote_changed=approval)
     now = datetime.now(timezone.utc)
-    expires = min(dots.timestamp(record["expires_at"]), deadline)
+    expires = min(dots.timestamp(approved_until), deadline)
     if now >= expires:
         raise HouseholdError("the exact MENY quote approval expired during review")
     admit_by = min(observed + timedelta(minutes=1), expires)
@@ -490,7 +507,8 @@ def handle(host, store, request, command_id):
                                         "edit_id": record["edit_id"], "review_digest": record["review_digest"],
                                         "original": record["original"], "quote": reviewed}, admit_by, payment_expires=payment_expires)
         return output(pending)
-    pending = {**record, "status": "edit_owner_pending", "owner_handoff_admit_by": admit_by.isoformat()}
+    pending = {**record, "status": "edit_owner_pending", "expires_at": approved_until,
+               "owner_handoff_admit_by": admit_by.isoformat()}
     replace(store, record, pending)
     return output(pending, owner_handoff_ready=True, next_control=UPDATE_CONTROL,
                   owner_handoff_admit_by=admit_by.isoformat())
@@ -636,7 +654,7 @@ def reconcile(host, store, record, action, accepted):
             raise HouseholdError("reconcile the original MENY submission rather than discarding it")
     if native and action == "change_reconcile":
         if record["merchant"].get("ending") == "not_dispatched":
-            raise HouseholdError("the native edit stopped before submission; restore and discard its draft")
+            return output(record, observed=False)
         if has_update_ack(record):
             handoff, observed_at = "ready_for_readback", None
         else:

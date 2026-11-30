@@ -169,10 +169,15 @@ follow account binding and receipt recovery in `native_meny.guide`. Review an
 exact calendar window and obtain reservation approval before
 `delivery.select`. Use the verified MENY tab for `checkout.prepare_native`,
 `submit_native`, `request_vipps` and `reconcile_native` as described in the
-installed MENY Vipps protocol.
+installed MENY Vipps protocol. When Dots requires owner takeover, use the
+private handoff for the same verified checkout. Check the fresh exact merchant
+receipt after control returns and reconcile the original native attempt.
 For one eligible order edit, use `orders.change_begin`, `change_review`,
 `change_submit` and `change_reconcile`. Bind the original product before a
 reduction and obtain approval for the exact slot before moving delivery. Use
 `orders.change_handoff` for eligibility and `change_approve` for the private
-owner handoff when the native submit path is unavailable. The owner approves
-the exact Vipps amount on their phone.
+owner handoff when the native submit path is unavailable. When the runner
+records a merchant stop before the first click, use the same draft and review
+for takeover after the submit permit ends and while the original approval is
+current. Reconcile any uncertain submit or payment before another attempt.
+The owner approves the exact Vipps amount on their phone.

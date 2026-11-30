@@ -1599,7 +1599,13 @@ quantities, and `payment` with the fields validated by
 where available. The result distinguishes the cart total from the checkout
 total and reports incomplete itemization. The owner reviews the actual
 merchant page and completes payment through private browser handoff and Vipps.
-The handoff does not establish payment or order completion.
+Keep the exact checkout tab through takeover and return control before any
+further store operation. Compare a fresh same-account order history with the
+history observed before takeover. If the return page is stale, open the exact
+new merchant receipt and check the reviewed goods, window and total. A matching
+receipt verifies the merchant order. Payment and attribution to a particular
+gateway require their own evidence. Reconcile any active native checkout
+separately and keep an unlinked payment pending.
 
 #### Dot-operated MENY Vipps checkout and order updates
 
@@ -1941,9 +1947,11 @@ handoff remains available when browser policy requires it.
    independently labeled `Ordrenummer`. A cancellation result leaves the bank
    reservation release and refund unverified. The result's `dispatch:false`
    grants no further click. A recorded `merchant_confirmation` reports what
-   MENY displayed after the original click. Report the receipt status
-   separately, including when the receipt could not be read. Keep the original
-   attempt for review until an exact receipt confirms the terminal status.
+   MENY displayed after the original click. Its own `observation_scope` is
+   `fresh` on that command and `historical` on replay or reconciliation.
+   Report the receipt status separately, including when the receipt could not
+   be read. Keep the original attempt for review until an exact receipt
+   confirms the terminal status.
 4. After an uncertain dispatch, wait until the recorded final permit expires
    before opening another read on either tab. Call `orders.cancel_reconcile`
    with the exact original IDs and keep the pinned program until resolution.
@@ -2015,6 +2023,13 @@ resolved.
    handoff only while `owner_handoff_ready` is true and before
    `owner_handoff_admit_by`. The owner checks the exact page and presses
    **Send oppdatering** in MENY. Hand over any actual further Vipps approval.
+   If the native route reports `merchant_stopped_before_click: true`, keep
+   the same draft. After `merchant_permit_expires_at`, call `change_approve`
+   with the existing review and amount while `approval_expires_at` is still
+   current. The runner rereads the original receipt and exact staged quote
+   before offering private takeover. A changed quote, expired approval or
+   older stop record without the approval deadline uses the discard procedure
+   below. A lost or ambiguous stop response requires reconciliation.
 4. After the owner returns control, call `orders.change_reconcile` with the
    original `edit_id`. Observe the bound page before navigating. Keep an
    open Vipps request in place. Capture a visible original-order update
@@ -2137,6 +2152,8 @@ To abandon an unsubmitted edit, use the matching **Avbryt endring** in the
 shop. After the owner confirms no submission or payment, call
 `orders.change_discard` with `edit_id` and `owner_confirmed_no_submit: true`.
 If a private handoff was granted, wait until its admission time expires.
+If a native submit permit was issued, wait until it expires and verify that
+the runner saved a positive pre-click stop and no Vipps stage.
 The ordinary cart must again be empty and the exact original receipt
 unchanged. In `read_edit_receipt` with `phase: "discarded"`, verify
 `original_handoff_ended: true` and `no_payment_pending: true`. Keep an
@@ -2299,7 +2316,10 @@ The host requests are `get_orders` with `page:1` and `size`, or `get_order` with
 These are **rendered UI observations**, qualified everywhere as
 `evidence_kind:"host_attested_rendered_ui"` and `backend_freshness:"unverified"`.
 Derived tracking reports the displayed status with the same qualification.
-Use these commands to observe the merchant receipt. Use the separately
+Fresh lists and receipts include the browser's `observed_at` and
+`observation_scope:"fresh"`. Reusing a command UUID returns the original facts
+with `observation_scope:"historical"`. Receipts from older builds may have no
+observation time. Use a new UUID to check the current status and the separately
 documented handoffs for protected actions and payment.
 
 Each host result requires `authenticated:true`, `authenticated_count:1`,
