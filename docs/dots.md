@@ -107,9 +107,11 @@ receipt omitted the cancellation label. The order was absent from the active
 list and the ordinary cart was empty.
 The Dot also submitted checkout and sent one Vipps request. The gateway showed
 the phone request pending and later expired. A live confirmed order from that
-Dot-operated path is still outstanding. On a later attempt, Dots action review
-required private owner takeover. Dot-operated order updates, reductions and
-delivery moves have fixture coverage. An earlier interrupted cart operation
+Dot-operated path is still outstanding. During a later test, automatic browser
+review stopped the instruction from Codex to start a real Vipps request. The
+available Dot records do not identify a refusal for an individual checkout
+button. Dot-operated order updates, reductions and delivery moves have
+fixture coverage. An earlier interrupted cart operation
 kept its original journal through recovery.
 The pending cart guard still applies to native catalog and order `call` commands.
 If the original cloud browser tab is gone, use a [read-only observation](#current-meny-reads-while-a-write-is-pending)
@@ -1046,6 +1048,34 @@ If uv reports `UnknownIssuer` while downloading Python, use the cloud computer�
 trusted system certificate store with `UV_SYSTEM_CERTS=true` and retry the same
 paths. Keep normal certificate verification enabled. [uv certificate settings](https://docs.astral.sh/uv/concepts/authentication/certificates/)
 
+#### Where do I approve a MENY checkout or order update?
+
+Open your Dot’s profile in the desktop app, select **Activity**, and open the
+shopping task. Check the goods, window, fees and full reserve against the
+quote you approved. For an update, also check the original order and the
+exact change. A changed quote needs your approval.
+
+- **Action approval.** Check which button and amount the request covers.
+  Approve it there if they match. A separate sign-in or connection request
+  needs its own response.
+- **Private takeover.** Open the handoff offered for this step and select
+  **Take over**. Verify the original MENY checkout, order update or unsent
+  Vipps form and the amount. If you see an empty cart or a different page
+  or quote, return control without pressing a payment or order button.
+  Otherwise, perform the requested step and select **Return control**.
+  Confirm a matching payment in the Vipps app on your phone.
+- **No approval visible.** There is no request to answer here. An empty
+  view does not tell you whether payment was sent or which check stopped
+  the action. Ask the Dot to reconcile the original attempt without
+  resubmitting. Repeating an approval already given in chat does not
+  create an approval request.
+
+You can tell your Dot to handle approved store steps and leave the phone
+confirmation to you. Where **Custom rules** is available, check whether you
+set a rule requiring handoff. Dots still reviews the action before it runs.
+[Dots controls](https://learn.chatgpt.com/docs/dots/controls) ·
+[Troubleshoot a blocked action](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot)
+
 ## Standalone exports and native MENY browser integration
 
 Meal Concierge can also run supplied recipe/menu/PDF batches in a cloud executor
@@ -1614,7 +1644,7 @@ The owner approves the exact vendor quote. They complete bank approval in
 Vipps on their phone. Dots separately reviews browser actions. Use an available
 action approval for the exact reviewed checkout. When Dots requires owner
 takeover, use its private handoff on the original verified tab.
-[Dots approvals and control](https://learn.chatgpt.com/docs/dots/controls)
+[Find the approval or takeover request](#where-do-i-approve-a-meny-checkout-or-order-update)
 
 - If the host positively verifies that the merchant click was never issued
   and none is pending, return the frame’s pre-click stop result. When the runner
