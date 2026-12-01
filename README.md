@@ -79,6 +79,11 @@ and approve payment requests privately in the Vipps app. Follow the
 [Dots store guide](docs/dots.md#store-availability) for the cloud browser and
 handoff steps.
 
+If the original MENY tab disappears between turns and the household is idle,
+the Dot can read your orders in another tab after verifying the same account
+and ordinary cart.
+[Read MENY orders on a Dot](docs/dots.md#read-only-rendered-order-history)
+
 Enter passwords, payment details and required approvals in the trusted store
 or payment interface, never in chat.
 

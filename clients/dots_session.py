@@ -517,6 +517,19 @@ class NativeHost:
                 or proof["authenticated"] is not True or proof["new_cart"] is not True):
             raise HouseholdError("the original MENY account and ordinary cart context could not be verified")
 
+    def read_order_ui(self, operation, arguments, deadline):
+        tab = self.request.get("observation_tab_id")
+        if tab is not None and self.request.get("operation") == "orders":
+            action = self.request.get("action", "list")
+            if (action, operation) not in (("list", "get_orders"), ("get", "get_order"), ("cancel_reconcile", "get_order")):
+                raise HouseholdError("the observation tab requires the exact requested order read")
+            read = verify_observation(self.reader, self.config["browser_binding"], tab,
+                                      deadline=min(deadline or self.deadline, self.deadline),
+                                      command_id=None if action == "cancel_reconcile" else self.command_id)
+            return read(operation, arguments)
+        result, observed = self.exchange(operation, arguments, deadline=deadline, observation_time=True)
+        return result, observed.isoformat()
+
     def expired_checkout_reads(self, tab_id):
         read = verify_observation(self.reader, self.config["browser_binding"], tab_id, deadline=self.deadline)
         orders = dots_meny_checkout.history(self, read=read)
@@ -785,8 +798,8 @@ class NativeHost:
                     or arguments["page"] != 1 or type(arguments["size"]) is not int
                     or not 1 <= arguments["size"] <= 5):
                 raise HouseholdError("native orders require a first rendered window of at most five rows")
-            result, observed = self.exchange(tool, arguments, deadline=deadline, observation_time=True)
-            return {**normalize_order_ui(result, limit=arguments["size"]), "observed_at": observed.isoformat()}
+            result, observed_at = self.read_order_ui(tool, arguments, deadline)
+            return {**normalize_order_ui(result, limit=arguments["size"]), "observed_at": observed_at}
         if tool == "get_order":
             dots.object_fields(arguments, {"order_number"}, {"order_number"})
             order_id = arguments["order_number"]
@@ -794,13 +807,7 @@ class NativeHost:
                 raise HouseholdError("native order requires an exact decimal identity")
             cancel = dots_meny_cancellation.is_command(self.request)
             binding = self.config["browser_binding"]
-            replacement = self.request.get("observation_tab_id") if cancel else None
-            if replacement is None:
-                result, observed = self.exchange(tool, arguments, deadline=deadline, observation_time=True)
-                observed_at = observed.isoformat()
-            else:
-                read = verify_observation(self.reader, binding, replacement, deadline=min(deadline or self.deadline, self.deadline))
-                result, observed_at = read(tool, arguments)
+            result, observed_at = self.read_order_ui(tool, arguments, deadline)
             if cancel:
                 if not isinstance(result, dict):
                     raise HouseholdError("the exact MENY cancellation receipt is unavailable")
@@ -995,8 +1002,45 @@ def lock_core_files(stack, state, *, new=False):
         stack.enter_context(file_lock(state / name))
 
 
+def native_household_idle(state):
+    delivery = state.get(dots_meny_delivery.STATE_KEY) or {}
+    checkout = state.get(dots_meny_checkout.STATE_KEY) or {}
+    now = datetime.now(timezone.utc)
+    live_review = any(record.get("status") == status and dots.timestamp(record["expires_at"]) > now
+                      for record, status in ((delivery, "delivery_review"), (checkout, "checkout_review")))
+    return not (any(state.get(key) for key in dots_meny_delivery.ORDINARY | {"managed_product_apply_fence"})
+                or dots_meny_edit.active(state) or live_review
+                or delivery.get("status") in dots_meny_delivery.PENDING
+                or checkout.get("status") in dots_meny_checkout.PENDING)
+
+
+def require_order_observation_version(state):
+    version = state.get("version")
+    if type(version) is not int or version != STATE_VERSION:
+        raise ValueError("order observation requires the original compatible MENY household state version")
+
+
+class OrderObservationStore:
+    """A snapshot under the existing owner locks. Opening StateStore can migrate a household."""
+
+    def __init__(self, directory, config):
+        self.directory = directory
+        self.config = {"household": config["household"], "provider": "meny"}
+        state = on_demand._json(on_demand._read_file(directory / "state.json", on_demand.MAX_MENU))
+        require_order_observation_version(state)
+        if (state.get("native_config_sha256") != dots.digest(dots.encoded(config))
+                or any(state.get(key) != value for key, value in self.config.items())):
+            raise HouseholdError("order observation requires the original compatible MENY household and binding")
+        if not native_household_idle(state):
+            raise HouseholdError("resolve the original MENY operation before reading orders on a separate tab")
+        self.state = state
+
+    def read(self):
+        return self.state
+
+
 def application(root, config, reader, command_id, deadline, *, new=False, request=None, active_config=None,
-                ownership_root=None, before_claim=None, observation_tab=None):
+                ownership_root=None, before_claim=None, observation_tab=None, order_observation=False):
     state = root / "state"
     if not new:
         dots.existing_root(state)
@@ -1009,7 +1053,8 @@ def application(root, config, reader, command_id, deadline, *, new=False, reques
         native_ownership(stack, root if ownership_root is None else ownership_root, config, new=new,
                          active_tab=active_tab, observation_tab=observation_tab, before_claim=before_claim)
         lock_core_files(stack, state, new=new)
-        store = StateStore(state, {"household": config["household"], "provider": "meny"})
+        store = (OrderObservationStore(state, active) if order_observation else
+                 StateStore(state, {"household": config["household"], "provider": "meny"}))
         if new:
             with store.locked() as saved:
                 saved["native_config_sha256"] = dots.digest(dots.encoded(config))
@@ -1286,10 +1331,10 @@ def observation_reply(reader, command_id, target, identity, operation, arguments
     return reply["observation"], observed_at.isoformat()
 
 
-def verify_observation(reader, binding, tab_id, *, deadline=None):
+def verify_observation(reader, binding, tab_id, *, deadline=None, command_id=None):
     target = {"origin": binding["origin"], "browser_id": binding["browser_id"], "tab_id": tab_id}
     identity = {key: binding[key] for key in ("account_sha256", "cart_context_sha256")}
-    command_id = str(uuid.uuid4())
+    command_id = command_id or str(uuid.uuid4())
     proof, _ = observation_exchange(reader, command_id, target, "verify_observation_context", {}, deadline=deadline)
     if proof != {**identity, "authenticated": True, "new_cart": True} or (
             proof["authenticated"] is not True or proof["new_cart"] is not True):
@@ -1706,14 +1751,17 @@ def command(root, value, reader, *, expired_checkout_only=False):
     native_cancel = dots_meny_cancellation.is_command(request)
     native_checkout = (isinstance(request, dict) and request.get("operation") == "checkout"
                        and isinstance(request.get("action"), str) and request["action"] in dots_meny_checkout.ACTIONS)
+    order_read = (isinstance(request, dict) and request.get("operation") == "orders"
+                  and request.get("action", "list") in ("list", "get"))
     observation_tab = None
-    if (native_checkout or native_cancel) and "observation_tab_id" in request:
+    if isinstance(request, dict) and "observation_tab_id" in request:
+        if not (order_read or native_checkout or native_cancel):
+            raise ValueError("observation_tab_id requires an order read or a supported recovery action")
         observation_tab = observation_tab_id(request["observation_tab_id"])
+    order_observation = order_read and observation_tab is not None
     if expired_checkout_only and (not native_checkout or request["action"] not in dots_meny_checkout.RECOVERY_ACTIONS
                                   | {"reconcile_native", "inspect_pending"}):
         raise ValueError("this launcher only reconciles the original MENY checkout")
-    order_read = (isinstance(request, dict) and request.get("operation") == "orders"
-                  and request.get("action", "list") in ("list", "get"))
     if not isinstance(request, dict) or (request.get("operation") not in CORE_OPERATIONS | {"native_cart_policy"}
             and not handoff
             and not native_edit
@@ -1723,7 +1771,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
             and not (request.get("operation") == "products" and request.get("action", "prepare") in {"prepare", "get", "apply"})
             and not (request.get("operation") == "delivery" and request.get("action", "list") in {
                 "list", "prepare", "select", "reconcile", "accept_current"})
-            and not (request.get("operation") == "orders" and request.get("action", "list") in {"list", "get"})
+            and not order_read
             and not (request.get("operation") == "cart" and request.get("action", "get") in {
                 "get", "ensure", "clear", "reconcile_change", "reconcile", "accept_current"})):
         raise ValueError("unsupported foreground core operation")
@@ -1743,9 +1791,9 @@ def command(root, value, reader, *, expired_checkout_only=False):
     elif request.get("operation") == "delivery":
         dots.object_fields(request, {"operation", "action", "dates", "response_view", "view_offset",
                                     "view_limit", "view_section"}, {"operation"})
-    if request.get("operation") == "orders" and not (handoff or native_edit or native_cancel):
+    if order_read:
         action = request.get("action", "list")
-        fields = {"operation", "action", "response_view", "view_offset", "view_limit", "view_section"}
+        fields = {"operation", "action", "response_view", "view_offset", "view_limit", "view_section", "observation_tab_id"}
         dots.object_fields(request, fields | ({"limit"} if action == "list" else {"order_id"}),
                            {"operation"} | ({"order_id"} if action == "get" else set()))
         if action == "list":
@@ -1812,7 +1860,9 @@ def command(root, value, reader, *, expired_checkout_only=False):
             return result
         # Fail missing originals BEFORE publishing a new command intent.
         _, saved, active = load_bound_state(root, config_data, config)
-        if (expired_checkout_only or observation_tab is not None) and saved.get("version") != STATE_VERSION:
+        if order_observation:
+            require_order_observation_version(saved)
+        elif (expired_checkout_only or observation_tab is not None) and saved.get("version") != STATE_VERSION:
             raise ValueError("this MENY timeout recovery requires the original compatible household state version")
         archived_checkout = (native_checkout and request["action"] in {"reconcile_native", "accept_unknown"}
                              and dots_meny_payment.archived_unknown(saved, dots_meny_checkout.STATE_KEY,
@@ -1821,6 +1871,8 @@ def command(root, value, reader, *, expired_checkout_only=False):
             observation_tab = None
         if observation_tab is not None and (active.get("browser_binding") is None
                                            or observation_tab == active["browser_binding"]["tab_id"]):
+            if order_observation:
+                raise ValueError("order observation requires a separate tab in the original MENY cloud browser")
             context = "cancellation" if native_cancel else "payment"
             raise ValueError(f"keep the original MENY {context} tab and use a separate observation tab")
         if native_cancel:
@@ -1861,9 +1913,10 @@ def command(root, value, reader, *, expired_checkout_only=False):
         try:
             budget = PRODUCTS_APPLY_BUDGET_SECONDS if apply else 240
             stack, app = application(root, config, reader, command_id, time.monotonic() + budget,
-                                     request=request, active_config=active, observation_tab=observation_tab)
+                                     request=request, active_config=active, observation_tab=observation_tab,
+                                     order_observation=order_observation)
             with stack:
-                if not native_cancel or request["action"] == "cancel_prepare":
+                if not order_observation and (not native_cancel or request["action"] == "cancel_prepare"):
                     dots_meny_cancellation.expire_preview(app.store)
                 rebind = saved.get(TAB_REBIND)
                 if (apply and rebind and "request_sha256" not in rebind
@@ -1913,7 +1966,11 @@ def command(root, value, reader, *, expired_checkout_only=False):
                     if result.get("cancelled") is False and "tracking" in result and "status" not in result:
                         result.update(status="cancellation_outcome_unknown", cancelled=None)
                 else:
-                    result = app.handle(request)
+                    core_request = request
+                    if order_observation:
+                        core_request = request.copy()
+                        del core_request["observation_tab_id"]
+                    result = app.handle(core_request)
                 if write and request["operation"] == "cart" and result.get("status") == "not_dispatched":
                     if request["action"] == "clear":
                         result.pop("ensured", None)

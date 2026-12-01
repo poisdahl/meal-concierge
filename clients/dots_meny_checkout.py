@@ -206,7 +206,7 @@ def submit(host, store, record, request):
     if now >= admit_by:
         raise HouseholdError("the fresh MENY checkout observation expired before submission")
     result = host.dispatch_payment(STATE_KEY, record, record["checkout_id"], "checkout_pending", "merchant",
-                                   "submit_meny_checkout", {"url": CHECKOUT_URL, "control": "Til betaling",
+                                   "submit_meny_checkout", {"url": CHECKOUT_URL, "control": payment.CHECKOUT_CONTROL,
                                     "checkout_id": record["checkout_id"], "review_digest": record["review_digest"],
                                     "quote": quote, "before_orders": original_orders,
                                     "original_cart_sha256": cart_digest(host.last_cart)}, admit_by, payment_expires=hold)
@@ -360,7 +360,7 @@ def verify_retained_transition(record, identity, proof, observed):
     merchant = record["merchant"]
     hold = dots.timestamp(record["expires_at"])
     expected = {**identity, "source": "retained_contemporaneous_browser_trace", "checkout_url": CHECKOUT_URL,
-                "control": "Til betaling", "merchant": "MENY", "currency": "NOK", "origin": payment.ORIGIN, "path": payment.PATH}
+                "control": payment.CHECKOUT_CONTROL, "merchant": "MENY", "currency": "NOK", "origin": payment.ORIGIN, "path": payment.PATH}
     fields = set(expected) | {"original_artifacts_reopened", "click_observed", "click_count", "direct_transition",
                               "no_intervening_click_or_navigation", "request_sent", "request_pending", "clicked_at", "form_observed_at",
                               "artifact_sha256", "evidence_sha256"}

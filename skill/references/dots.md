@@ -34,6 +34,10 @@ archived receipt. For a current receipt, use the signed-in canonical path and
 the displayed `Ordrenummer`. Read the dedicated status and the expanded
 goods. An affirmative cancellation can verify the displayed status. An absent
 marker leaves it unknown. A fresh observation uses a new command UUID.
+If the bound tab is unavailable and the household is idle, pass a separate
+ordinary MENY tab's `observation_tab_id` to `orders.list` or `orders.get`.
+Use the same cloud browser and verify the original account and cart
+context. Keep the original command UUID and input to recover the receipt.
 
 When the pinned MENY discovery lists `order_cancellation_actions`, follow its
 installed guide for `orders.cancel_prepare`, `orders.cancel_confirm` and
@@ -172,9 +176,11 @@ exact calendar window and obtain reservation approval before
 installed MENY Vipps protocol. When Dots requires owner takeover, use the
 private handoff for the same verified checkout. Check the fresh exact merchant
 receipt after control returns and reconcile the original native attempt.
-When reporting who clicked, read `merchant_dispatch` and `vipps_dispatch` for
-that attempt. An unknown ending stays unknown even if MENY confirms the order.
-Report a sent Vipps request and the merchant's confirmation separately.
+Use `merchant_dispatch` and `vipps_dispatch` to report the Dot's recorded
+clicks. Report any owner's click from the handoff evidence. Treat missing
+dispatch fields in older receipts as unreported. Keep an uncertain actor
+unknown even when MENY confirms the order. Verify an observed Vipps request
+separately.
 For one eligible order edit, use `orders.change_begin`, `change_review`,
 `change_submit` and `change_reconcile`. Bind the original product before a
 reduction and obtain approval for the exact slot before moving delivery. Use

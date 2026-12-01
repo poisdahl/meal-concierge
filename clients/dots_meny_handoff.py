@@ -63,7 +63,7 @@ def checkout(host, *, native=False):
         hold_expires = dots.timestamp(result["hold_expires_at"])
         if (result["authenticated"] is not True
                 or result["account_sha256"] != host.config["browser_binding"]["account_sha256"]
-                or result["submit_label"] != "Til betaling"
+                or result["submit_label"] != native_payment.CHECKOUT_CONTROL
                 or not datetime.now(timezone.utc) < hold_expires <= dots.timestamp(selected["start_at"])
                 or any(line["price"] is None for line in cart["items"])):
             raise HouseholdError("verify the original MENY account, active delivery hold and complete payable review")
@@ -82,7 +82,7 @@ def checkout(host, *, native=False):
             "cart_to_checkout_difference_ore": total - cart_total, "reviewed_quantities": quantities,
             "price_breakdown": breakdown, "price_breakdown_scope": breakdown["status"] if breakdown else "unverified",
             "delivery": selected, "payment_method": "vipps", "checkout_url": CHECKOUT_URL,
-            "next_control": "Til betaling", "completion": "in_shop_with_owner"}
+            "next_control": native_payment.CHECKOUT_CONTROL, "completion": "in_shop_with_owner"}
 
 
 def order(host, order_id):

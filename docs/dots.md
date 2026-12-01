@@ -117,7 +117,9 @@ Dot on the same confirmed order, Dot-operated order updates, reductions and
 delivery moves have fixture coverage. An earlier interrupted cart operation
 kept its original journal through recovery.
 The pending cart guard still applies to native catalog and order `call` commands.
-If the original cloud browser tab is gone, use a [read-only observation](#current-meny-reads-while-a-write-is-pending)
+If the original cloud browser tab is unavailable, an idle household can
+[read orders on a separate verified tab](#read-only-rendered-order-history).
+For a pending ordinary cart change, use the [read-only observation](#current-meny-reads-while-a-write-is-pending)
 to see the current cart and orders on the approved account. An older attempt
 without a dispatch record may qualify for an [owner-approved local reset](#reset-a-legacy-meny-cart-guard).
 Shopping-list matching and guarded cart changes have fixture coverage. The
@@ -1702,12 +1704,13 @@ takeover, use its private handoff on the original verified tab.
 3. The fresh `submit_meny_checkout` frame authorizes one native click before
    `expires_at`. Recheck the original account, tab, active hold, complete quote,
    and unique control on the reviewed shop page immediately before clicking.
-   If the browser provides a native action report, keep the original click
-   event linked to this frame in the private household. Reply promptly with
-   `{"dispatched":true}` only after the Dot clicked. Use the frame's exact
-   stop-before-click result when the host verifies no click was issued or
-   could still happen. If the reply is lost, reconcile the same attempt.
-   A report ID alone cannot establish who pressed the button.
+   Reply with `{"dispatched":true}` only after the Dot clicked. Return the
+   frame's exact stop-before-click result only after verifying both that the
+   Dot issued no click and that no click is queued, delayed or in flight.
+   If the ending is uncertain, report an error and reconcile that attempt.
+   If the reply is lost, use the original browser event if available. Its
+   time, control and frame association can help identify the click. A report
+   ID alone cannot establish who pressed the button.
 4. Use `checkout.request_vipps` with the original `checkout_id` when the
    merchant directly opened the official MENY Vipps form in the same tab.
    For `observe_meny_vipps_form`, supply the observed official `origin` and
@@ -1762,25 +1765,31 @@ control. Reconcile the exact existing order afterward. For a merchant update
 confirmation also require `visible_update_ack: true` on the original
 confirmation or receipt page.
 
-Checkout, edit and pending-checkout inspection report the merchant button in
-`merchant_dispatch` and the Vipps button in `vipps_dispatch`. Each describes
-the original Dot attempt saved in the private household:
+Native checkout, native edit and pending-checkout inspection report the
+merchant button in `merchant_dispatch` and the Vipps button in `vipps_dispatch`.
+Read each status as a record of the Dot's part in the original attempt.
 
 | Status | What the runner recorded |
 | --- | --- |
-| `no_permit_recorded` | It has no one-use permit for this stage. The owner may still have acted in a private handoff. |
+| `no_permit_recorded` | The runner has no one-use permit on record for this stage. |
 | `stopped_before_click` | The host confirmed the Dot stopped before clicking and had no click queued. |
-| `outcome_unknown` | A permit was recorded and its ending is missing or unknown. Reconcile the original attempt. |
+| `outcome_unknown` | The runner has no verified ending for the recorded permit. Reconcile the original attempt if it is still pending. |
 | `click_acknowledged` | The host acknowledged the Dot's click on the original frame. |
 
 `reviewed_control` is the exact button label the runner checked before issuing
-that permit. Older journals can lack the label. A confirmed order or an
-observed Vipps request can coexist with an unknown click outcome. On an edit,
-`original_confirmation_seen` reports whether the original merchant update
-acknowledgement was observed. After restart, reconciling the current terminal
-edit reads that flag from its journal. For a completed edit that a later edit
-has replaced, reopen the original reconciliation command's receipt. Older
-command receipts can predate these fields.
+that permit. Older journals can lack the label. A private handoff can complete
+an order after the Dot stopped. Use the handoff evidence to identify an owner
+click. Verify a sent Vipps request and the exact merchant receipt separately.
+On an edit, `original_confirmation_seen: false`
+means the journal has no explicit update acknowledgement. This also applies
+to older records with only a confirmation timestamp.
+
+After restart, reconcile the current terminal checkout or edit with its
+original attempt ID and a new command UUID to read the journaled evidence.
+After a later operation replaces a completed purchase or edit, reopen the
+command receipt that first reported its terminal status. A receipt saved before
+these fields were introduced keeps its original format. Treat missing dispatch
+fields as unreported.
 
 If the runner reports that the MENY payment permit expired before native
 dispatch, it retained the prior checkout or edit state and any earlier
@@ -2374,7 +2383,23 @@ responses have no link to a prior cart mutation's terminal state.
 The native core supports `orders` with action `list` (default limit 5, maximum
 5) or `get` with one exact decimal `order_id`. Cart policy can remain disabled.
 The host requests are `get_orders` with `page:1` and `size`, or `get_order` with
-`order_number`. All order replies have the existing 60-second read deadline.
+`order_number`.
+
+If a new turn cannot open the bound tab and the household has no protected
+operation in progress, open an ordinary MENY tab in the same cloud browser.
+Pass that tab's `observation_tab_id` to the normal `call` command with a new
+UUID. This request reads one order summary.
+
+```json
+{"request_id":"NEW_COMMAND_UUID","request":{"operation":"orders","action":"list","limit":1,"observation_tab_id":"CURRENT_TAB_ID"}}
+```
+
+Use the same option with `orders.get` for an exact order. The runner checks
+the account and ordinary-cart context on the temporary tab before reading
+and requires the same account after the read. The original tab binding
+continues to govern store changes. Reuse the command UUID and identical
+request to reopen the saved observation after the temporary tab closes.
+If an ordinary cart write is pending, follow the [pending cart procedure](#current-meny-reads-while-a-write-is-pending).
 
 These are **rendered UI observations**, qualified everywhere as
 `evidence_kind:"host_attested_rendered_ui"` and `backend_freshness:"unverified"`.

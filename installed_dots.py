@@ -1,6 +1,5 @@
 """Launch the native MENY household with its originally selected installed release."""
 from contextlib import ExitStack
-from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -108,18 +107,11 @@ def original_unbound(home):
 
 
 def switch_program(root, pin_path, pin):
-    from clients import dots, dots_meny_checkout as checkout, dots_meny_delivery as delivery, dots_meny_edit as edit
+    from clients.dots_session import native_household_idle
 
     with native_root_lock(root):
         state = verify_native_root(root)
-        delivery_record = state.get(delivery.STATE_KEY) or {}
-        purchase = state.get(checkout.STATE_KEY) or {}
-        now = datetime.now(timezone.utc)
-        live_review = any(record.get("status") == status and dots.timestamp(record["expires_at"]) > now
-                          for record, status in ((delivery_record, "delivery_review"), (purchase, "checkout_review")))
-        if (any(state.get(key) for key in delivery.ORDINARY)
-                or state.get("managed_product_apply_fence") or edit.active(state) or live_review
-                or delivery_record.get("status") in delivery.PENDING or purchase.get("status") in checkout.PENDING):
+        if not native_household_idle(state):
             raise ValueError("resolve the original native MENY operation before switching its installed program")
         install.write_json(pin_path, pin)
 

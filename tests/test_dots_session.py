@@ -1252,6 +1252,141 @@ raise SystemExit(dots_session.main())
         return self.run_session("observe", {"tab_id": tab_id, "request": request},
                                 host or self.replacement_observation_host)
 
+    def test_idle_order_observation_uses_a_locked_temporary_tab_and_replays_exact_receipts(self):
+        from clients.dots_session import tab_target
+        tab = "synthetic-observation-tab"
+        registry = self.home / ".meal-concierge-dots-targets"
+        owners = {p.name: p.read_bytes() for p in registry.glob("*.json")}
+        state_file = self.root / "state/state.json"
+        state_file.write_text(json.dumps({**self.state(), "native_meny_edit": {"status": "edit_observed"}}))
+        before = self.files()
+        for fields, operation in (({}, "get_orders"), ({"action": "list", "limit": 1}, "get_orders"),
+                                  ({"action": "get", "order_id": "123456", "response_view": "agent"}, "get_order")):
+            with self.subTest(fields=fields):
+                command_id = str(uuid.uuid4())
+                request = {"operation": "orders", "observation_tab_id": tab, **fields}
+                times = {}
+                def host(frame):
+                    self.assertEqual(frame["command_id"], command_id)
+                    for name in ("account_sha256", "cart_context_sha256"):
+                        self.assertNotIn(self.binding[name], json.dumps(frame))
+                    # Neither another command nor another household may overlap this observation.
+                    for lock in (self.root / "command.lock", registry / (tab_target(self.binding, tab) + ".lock")):
+                        with lock.open("r+b") as stream, self.assertRaises(BlockingIOError):
+                            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    reply = self.replacement_observation_host(frame)
+                    times[frame["operation"]] = reply["observed_at"]
+                    return reply
+
+                self.frames.clear()
+                code, fresh = self.call(request, command_id, host)
+                self.assertEqual(code, 0, fresh)
+                self.assertEqual([frame["operation"] for frame in self.frames], ["verify_observation_context", operation])
+                self.assertEqual(self.frames[-1]["arguments"], {"page": 1, "size": fields.get("limit", 5)}
+                                 if operation == "get_orders" else {"order_number": "123456"})
+                view = fresh["result"]
+                self.assertEqual(view["observation_scope"], "fresh")
+                self.assertEqual(view["observed_at"], times[operation])
+                if operation == "get_order":
+                    self.assertEqual(view["order"]["receipt_layout"], "archived")
+                    self.assertEqual(view["order_items"]["observed_at"], times[operation])
+                else:
+                    self.assertEqual(view["orders"][0]["order_number"], "123456")
+                target = self.root / "calls" / command_id
+                self.assertEqual(json.loads((target / "intent.json").read_text())["input"]["request"], request)
+                self.frames.clear()
+                code, cached = self.call(request, command_id)
+                self.assertEqual(code, 0, cached)
+                self.assertEqual(cached["result"], {**view, "observation_scope": "historical"})
+                self.assertEqual(json.loads((target / "result.json").read_text())["result"], cached["result"])
+                self.assertEqual(self.call({**request, "observation_tab_id": "different-tab"}, command_id)[0], 1)
+                self.assertEqual(self.frames, [])
+        self.assertEqual({k: v for k, v in self.files().items() if not k.startswith("calls/")},
+                         {k: v for k, v in before.items() if not k.startswith("calls/")})
+        self.assertEqual({p.name: p.read_bytes() for p in registry.glob("*.json")}, owners)
+        self.assertEqual(self.writes, 0)
+
+    def test_idle_order_observation_rejects_other_requests_targets_and_active_guards(self):
+        tab = "synthetic-observation-tab"
+        observe = {"operation": "orders", "observation_tab_id": tab}
+        for request in ({"operation": "health"}, self.ensure(),
+                        {"operation": "native_cart_policy", "action": "set", "enabled": True, "browser_binding": self.binding},
+                        {"operation": "orders", "action": "cancel_prepare", "order_id": "123456"},
+                        {"operation": "checkout", "action": "prepare_native"},
+                        {"operation": "orders", "action": "change_handoff", "order_id": "123456"}):
+            with self.subTest(request=request):
+                self.assertEqual(self.call({**request, "observation_tab_id": tab})[0], 1)
+        for bad_tab in (self.binding["tab_id"], "", None):
+            self.assertEqual(self.call({**observe, "observation_tab_id": bad_tab})[0], 1)
+        original = self.root
+        self.root = original.with_name("other-household")
+        other = {**self.binding, "tab_id": "another-households-tab", "account_sha256": "c" * 64}
+        try:
+            self.assertEqual(self.run_session("init", {**self.config, "browser_binding": other})[0], 0)
+        finally:
+            self.root = original
+        code, refused = self.call({**observe, "observation_tab_id": other["tab_id"]})
+        self.assertEqual(code, 1, refused)
+        self.assertIn("already belongs", refused["error"])
+        state_file = original / "state/state.json"
+        idle = self.state()
+        for version in (idle["version"] - 1, float(idle["version"])):
+            with self.subTest(version=version):
+                state_file.write_text(json.dumps({**idle, "version": version}))
+                old_files = self.files()
+                command_id = str(uuid.uuid4())
+                code, refused = self.call(observe, command_id)
+                self.assertEqual(code, 1, refused)
+                self.assertIn("compatible MENY household state version", refused["error"])
+                self.assertFalse((original / "calls" / command_id).exists())
+                self.assertEqual(self.files(), old_files)
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+        for key, value in (("native_meny_edit", {"status": "edit_draft"}),
+                           ("native_delivery_selection", {"status": "dispatching"}),
+                           ("native_delivery_selection", {"status": "delivery_review", "expires_at": expires}),
+                           ("native_meny_checkout", {"status": "checkout_review", "expires_at": expires}),
+                           ("native_meny_checkout", {"status": "checkout_pending"}),
+                           ("pending_checkout", {"status": "awaiting_confirmation"}),
+                           ("pending_checkout", {"status": "uncertain", "native_meny_payment": "synthetic"}),
+                           ("pending_cancellation", {"status": "awaiting_confirmation"}),
+                           ("pending_cart_change", {"provider": "meny"}), ("order_change", {"status": "active"}),
+                           ("managed_product_apply_fence", {"started_at": expires})):
+            with self.subTest(key=key, value=value):
+                before = json.dumps({**idle, key: value})
+                state_file.write_text(before)
+                self.assertEqual(self.call(observe)[0], 1)
+                self.assertEqual(state_file.read_text(), before)
+        self.assertEqual(self.frames, [])
+        self.assertEqual(self.writes, 0)
+
+    def test_idle_order_observation_requires_fresh_matching_account_and_exact_receipt(self):
+        request = {"operation": "orders", "action": "get", "order_id": "123456",
+                   "observation_tab_id": "synthetic-observation-tab"}
+        before = self.state()
+        for operation, key, value in (("verify_observation_context", "account_sha256", "f" * 64),
+                                      ("verify_observation_context", "new_cart", False),
+                                      ("get_order", "account_sha256", "f" * 64),
+                                      ("get_order", "cart_context_sha256", "e" * 64),
+                                      ("get_order", "account_verified_before_and_after", False),
+                                      ("get_order", "order_number", "987654")):
+            with self.subTest(operation=operation, key=key):
+                self.frames.clear()
+                def wrong(frame):
+                    reply = self.replacement_observation_host(frame)
+                    if frame["operation"] == operation:
+                        result = reply["result"]
+                        if operation == "get_order":
+                            result = result["observation" if key == "order_number" else "verified_context"]
+                        result[key] = value
+                    return reply
+
+                code, refused = self.call(request, host=wrong)
+                self.assertEqual(code, 1, refused)
+                self.assertNotIn("result", refused)
+                self.assertEqual(self.frames[-1]["operation"], operation)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.writes, 0)
+
     def test_replacement_observation_preserves_the_original_cart_and_orders_guard(self):
         status = self.prepare_legacy_pending_cart()
         self.assertEqual(status, {"pending": True, "writes_enabled": False,
@@ -4280,7 +4415,8 @@ raise SystemExit(client.main())
         phase = "confirmed"
         live["original"].update(items=[{key: line[key] for key in ("identity", "quantity")} for line in live["draft"]["items"]],
                                 item_count=2, reservation_ore=14490, product_subtotal_ore=3690)
-        code, confirmed = self.call(read, host=host)
+        original_command = str(uuid.uuid4())
+        code, confirmed = self.call(read, original_command, host)
         self.assertEqual(code, 0, confirmed)
         self.assertEqual(confirmed["result"]["status"], "edit_observed")
         self.assertTrue(confirmed["result"]["original_confirmation_seen"])
@@ -4308,7 +4444,32 @@ raise SystemExit(client.main())
         self.assertFalse(historical["result"]["original_confirmation_seen"])
         for stage in ("merchant_dispatch", "vipps_dispatch"):
             self.assertEqual(historical["result"][stage], {"status": "click_acknowledged"})
+
+        receipt_path = self.root / "calls" / original_command / "result.json"
+        old_receipt = json.loads(receipt_path.read_bytes())
+        for stage in ("merchant_dispatch", "vipps_dispatch"):
+            del old_receipt["result"][stage]
+        receipt_path.write_text(json.dumps(old_receipt))
+        code, replayed = self.call(read, original_command, host)
+        self.assertEqual(code, 0, replayed)
+        self.assertEqual(replayed["result"], {**old_receipt["result"], "observation_scope": "historical", "dispatch": False})
         self.assertEqual(len(self.frames), before)
+
+    def test_native_meny_dispatch_receipt_keeps_unrecognized_controls_private(self):
+        from clients import dots_meny_payment
+
+        receipt = dots_meny_payment.view({
+            "edit_id": str(uuid.uuid4()),
+            "merchant": {"call_id": str(uuid.uuid4()), "ending": ["unrecognized"], "reviewed_control": "Synthetic private text"},
+            "phone": {"call_id": None, "ending": "dispatched", "reviewed_control": "Send oppdatering"},
+        })
+        self.assertEqual(receipt["merchant_dispatch"], {"status": "outcome_unknown"})
+        self.assertEqual(receipt["vipps_dispatch"], {"status": "outcome_unknown"})
+        self.assertFalse(receipt["merchant_click_acknowledged"])
+        self.assertFalse(receipt["vipps_click_acknowledged"])
+        for incomplete in ({"ending": "dispatched"}, {"call_id": "incomplete", "ending": "dispatched"}):
+            with self.subTest(incomplete=incomplete):
+                self.assertEqual(dots_meny_payment.dispatch_receipt(incomplete, ()), {"status": "outcome_unknown"})
 
     def test_native_meny_edit_merchant_stop_can_hand_off_only_the_same_unexpired_review(self):
         request, review, live, read_host = self.begin_meny_edit()

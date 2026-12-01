@@ -10,7 +10,9 @@ from meny import CHECKOUT_URL
 
 ORIGIN = "https://api.vipps.no"
 PATH = "/dwo-api-application/v1/deeplink/vippsgateway"
-PHONE_LABELS = {"Next", "Neste", "Continue to pay with Vipps"}
+CHECKOUT_CONTROL = "Til betaling"
+UPDATE_CONTROL = "Send oppdatering"
+PHONE_LABELS = ("Next", "Neste", "Continue to pay with Vipps")
 PAYMENT_STATE = "native_meny_payment"
 UNKNOWN_RECEIPTS = "native_meny_unknown_receipts"
 CHECKOUT_RECOVERY_PENDING = "checkout_recovery_pending"
@@ -197,20 +199,27 @@ def phone(host, key, record, attempt_id, expected_ore, expires, *, resume_verifi
     }, min(deadline, observed + timedelta(seconds=45)))
 
 
-def dispatch_receipt(stage):
-    if "call_id" not in stage:
+def dispatch_receipt(stage, allowed_controls):
+    if not {"command_id", "call_id", "expires_at", "ending"}.intersection(stage):
         return {"status": "no_permit_recorded"}
-    endings = {"dispatched": "click_acknowledged", "not_dispatched": "stopped_before_click"}
-    receipt = {"status": endings.get(stage.get("ending"), "outcome_unknown")}
-    if "reviewed_control" in stage:
+    status = "outcome_unknown"
+    call_id = stage.get("call_id")
+    if isinstance(call_id, str) and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", call_id):
+        if stage.get("ending") == "dispatched":
+            status = "click_acknowledged"
+        elif stage.get("ending") == "not_dispatched":
+            status = "stopped_before_click"
+    receipt = {"status": status}
+    if stage.get("reviewed_control") in allowed_controls:
         receipt["reviewed_control"] = stage["reviewed_control"]
     return receipt
 
 
 def view(record):
-    merchant = dispatch_receipt(record.get("merchant") or {})
+    merchant_control = UPDATE_CONTROL if "edit_id" in record else CHECKOUT_CONTROL
+    merchant = dispatch_receipt(record.get("merchant") or {}, (merchant_control,))
     phone_stage = record.get("phone") or {}
-    phone = dispatch_receipt(phone_stage)
+    phone = dispatch_receipt(phone_stage, PHONE_LABELS)
     return {**delivery.EVIDENCE, "dispatch": False,
             "merchant_dispatch": merchant, "vipps_dispatch": phone,
             "merchant_click_acknowledged": merchant["status"] == "click_acknowledged",

@@ -5,6 +5,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from clients import dots, dots_meny_delivery as delivery, dots_meny_payment as payment
+from clients.dots_meny_payment import UPDATE_CONTROL
 from core import HouseholdError, money_cents
 from meny import (CHECKOUT_URL, STORE_URL, MENY_MONTH_NAMES, MENY_WEEKDAY_NAMES, meny_delivery_window_identity,
                   normalize_checkout_payment_snapshot, normalize_delivery_slot_ref, normalize_product_ref)
@@ -14,7 +15,6 @@ STATE_KEY = "native_meny_edit"
 ACTIONS = {"change_begin", "change_bind_reduction", "change_review", "change_approve", "change_submit", "change_request_vipps",
            "change_reconcile", "change_discard", "change_archive_unknown"}
 ACTIVE = {"edit_draft", "edit_review", "edit_owner_pending", "edit_native_pending"}
-UPDATE_CONTROL = "Send oppdatering"
 READS_BY_ACTION = {
     "change_bind_reduction": {"read_meny_reduction_target"},
     "change_review": {"review_edit_checkout"},
