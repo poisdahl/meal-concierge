@@ -4590,15 +4590,17 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         self.assertIsNone(self.state()["order_change"])
         self.assertIsNone(self.state()["pending_checkout"])
 
-    def native_meny_edit_payment_host(self, live, owner_host):
+    def native_meny_edit_payment_host(self, edit_id, live, owner_host):
         live.update(payment_phase="waiting", payment_actions=[])
 
         def host(frame):
             action = frame["operation"]
             if action == "submit_meny_edit":
                 self.assertEqual(frame["arguments"]["control"], "Send oppdatering")
-                self.assertEqual(self.state()["native_meny_edit"]["merchant"]["call_id"], frame["call_id"])
-                self.assertEqual(self.state()["pending_checkout"]["native_meny_payment"], frame["arguments"]["edit_id"])
+                self.assertEqual(frame["arguments"]["edit_id"], edit_id)
+                state = self.state()
+                self.assertEqual(state["native_meny_edit"]["merchant"]["call_id"], frame["call_id"])
+                self.assertEqual(state["pending_checkout"]["native_meny_payment"], edit_id)
                 live["payment_actions"].append(action)
                 result = {"dispatched": True}
             elif action == "observe_meny_vipps_form":
@@ -4631,10 +4633,17 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         return host
 
     def test_native_meny_checkout_edit_and_cancel_share_one_order(self):
-        def run(request, host):
-            code, reply = self.call(request, host=host)
+        def run(request, host, *, identifier=None):
+            code, reply = self.call(request, identifier, host)
             self.assertEqual(code, 0, reply)
             return reply["result"]
+
+        def expect_guard(request, expected_error, host):
+            state, count = self.state(), len(self.frames)
+            code, reply = self.call(request, host=host)
+            self.assertEqual((code, reply.get("error")), (1, expected_error))
+            self.assertEqual(self.state(), state)
+            self.assertEqual(len(self.frames), count)
 
         begin, edit_live, edit_reader = self.meny_edit_host()
         order_id = begin["order_id"]
@@ -4643,6 +4652,7 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         review = run({"operation": "checkout", "action": "prepare_native"}, purchase_host)
         checkout = {"operation": "checkout", "checkout_id": review["checkout_id"]}
         quote = review["quote"]
+        self.assertEqual(quote["reservation_ore"], 6900)
         submitted = run({**checkout, "action": "submit_native", "review_digest": review["review_digest"],
                          "approved_reservation_ore": quote["reservation_ore"]}, purchase_host)
         self.assertEqual(submitted["merchant_dispatch"]["status"], "click_acknowledged")
@@ -4652,19 +4662,19 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         self.assertEqual(waiting["status"], "checkout_pending")
         self.assertTrue(waiting["vipps_request_observed"])
         self.assertIsNotNone(self.state()["pending_checkout"])
-        before = len(self.frames)
-        self.assertEqual(self.call(begin, host=edit_reader)[0], 1)
-        self.assertEqual(len(self.frames), before)
+        expect_guard(begin, "reconcile the original MENY operation before working on an order edit", edit_reader)
 
         purchase_live.update(phase="merchant_confirmed", history=[order_id])
         purchased = run({**checkout, "action": "reconcile_native"}, purchase_host)
         self.assertEqual((purchased["status"], purchased["order_id"]), ("checkout_confirmed", order_id))
+        order_id = purchased["order_id"]
         self.assertIsNone(self.state()["pending_checkout"])
         self.quantity = 0  # The synthetic retailer clears the ordinary cart after purchase.
 
         # Carry the same receipt, window, and prices into the synthetic order edit.
         original, draft = edit_live["original"], edit_live["draft"]
         products = [{key: line[key] for key in ("identity", "quantity")} for line in quote["items"].values()]
+        self.assertEqual(products, [{"identity": "synthetic oats", "quantity": 1}])
         delivery_start = datetime.fromisoformat(quote["delivery"]["start_at"])
         edit_live["cutoff"] = (delivery_start - timedelta(hours=1)).isoformat()
         original.update(address_sha256=quote["address_sha256"], slot_ref=quote["delivery"]["slot_ref"],
@@ -4672,39 +4682,12 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
                         product_subtotal_ore=quote["price_breakdown"]["product_subtotal_ore"], items=products)
         draft.update(address_sha256=original["address_sha256"], slot_ref=original["slot_ref"])
         draft["items"][0].update(products[0])
-        increment = draft["items"][1]["unit_price_ore"]
-        amended_total = original["reservation_ore"] + increment
+        increment, amended_total = 1690, 8590
+        self.assertEqual(draft["items"][1]["unit_price_ore"], increment)
         rows = [[label, amount + increment if label in {"product_subtotal", "reserved_total"} else amount]
                 for label, amount in quote["price_rows"]]
         draft["payment"].update(delivery=purchase_live["display"], total=amended_total / 100,
                                 price_rows=[False, rows])
-        edit_host = self.native_meny_edit_payment_host(edit_live, edit_reader)
-        started = run(begin, edit_host)
-        edit = {"operation": "orders", "edit_id": started["edit_id"]}
-        reviewed = run({**edit, "action": "change_review"}, edit_host)
-        self.assertEqual(reviewed["quote"]["reservation_ore"], amended_total)
-        submitted = run({**edit, "action": "change_submit", "review_id": reviewed["review_id"],
-                         "review_digest": reviewed["review_digest"], "approved_reservation_ore": amended_total}, edit_host)
-        self.assertEqual(submitted["merchant_dispatch"]["status"], "click_acknowledged")
-        sent = run({**edit, "action": "change_request_vipps", "approved_phone_amount_ore": increment,
-                    "amount_scope": "increase"}, edit_host)
-        self.assertEqual(sent["vipps_dispatch"]["status"], "click_acknowledged")
-        waiting = run({**edit, "action": "change_reconcile"}, edit_host)
-        self.assertEqual(waiting["status"], "edit_native_pending")
-        self.assertTrue(waiting["vipps_request_observed"])
-        self.assertEqual(self.state()["pending_checkout"]["native_meny_payment"], edit["edit_id"])
-        before = len(self.frames)
-        self.assertEqual(self.call({"operation": "orders", "action": "cancel_prepare", "order_id": order_id})[0], 1)
-        self.assertEqual(len(self.frames), before)
-
-        edit_live["payment_phase"] = "confirmed"
-        original.update(items=[{key: line[key] for key in ("identity", "quantity")} for line in draft["items"]],
-                        item_count=2, reservation_ore=amended_total,
-                        product_subtotal_ore=original["product_subtotal_ore"] + increment)
-        edited = run({**edit, "action": "change_reconcile"}, edit_host)
-        self.assertEqual((edited["status"], edited["order_id"]), ("edit_observed", order_id))
-        self.assertTrue(edited["original_confirmation_seen"])
-        self.assertIsNone(self.state()["pending_checkout"])
 
         def edited_order(frame):
             reply = self.canonical_order_layout_host(frame)
@@ -4718,8 +4701,45 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
             return reply
 
         cancel_host = self.native_meny_cancellation_host(eventual="Bestillingen er kansellert", order_reader=edited_order)
-        cancel = self.prepare_native_meny_cancellation(cancel_host)
-        self.assertEqual(cancel["order_id"], order_id)
+        cancel_request = {"operation": "orders", "action": "cancel_prepare", "order_id": order_id}
+        edit_id = str(uuid.uuid4())
+        started = run({**begin, "order_id": order_id}, edit_reader, identifier=edit_id)
+        self.assertEqual((started["edit_id"], started["order_id"]), (edit_id, order_id))
+        edit_host = self.native_meny_edit_payment_host(edit_id, edit_live, edit_reader)
+        edit = {"operation": "orders", "edit_id": edit_id}
+        reviewed = run({**edit, "action": "change_review"}, edit_host)
+        self.assertEqual(reviewed["quote"]["reservation_ore"], amended_total)
+        submitted = run({**edit, "action": "change_submit", "review_id": reviewed["review_id"],
+                         "review_digest": reviewed["review_digest"], "approved_reservation_ore": amended_total}, edit_host)
+        self.assertEqual(submitted["merchant_dispatch"]["status"], "click_acknowledged")
+        sent = run({**edit, "action": "change_request_vipps", "approved_phone_amount_ore": increment,
+                    "amount_scope": "increase"}, edit_host)
+        self.assertEqual(sent["vipps_dispatch"]["status"], "click_acknowledged")
+        waiting = run({**edit, "action": "change_reconcile"}, edit_host)
+        self.assertEqual(waiting["status"], "edit_native_pending")
+        self.assertTrue(waiting["vipps_request_observed"])
+        self.assertEqual(self.state()["pending_checkout"]["native_meny_payment"], edit["edit_id"])
+        expect_guard(cancel_request, "resolve the original MENY cart, delivery, checkout or edit before cancellation", cancel_host)
+
+        edit_live["payment_phase"] = "confirmed"
+        original.update(items=[{key: line[key] for key in ("identity", "quantity")} for line in draft["items"]],
+                        item_count=2, reservation_ore=amended_total,
+                        product_subtotal_ore=original["product_subtotal_ore"] + increment)
+        edited = run({**edit, "action": "change_reconcile"}, edit_host)
+        self.assertEqual((edited["status"], edited["order_id"]), ("edit_observed", order_id))
+        self.assertTrue(edited["original_confirmation_seen"])
+        self.assertTrue(edited["observed"])
+        self.assertEqual(edited["receipt_product_subtotal_ore"], 3690)
+        self.assertIsNone(self.state()["pending_checkout"])
+
+        preview = run(cancel_request, cancel_host)
+        self.assertTrue(preview["confirmation_required"])
+        visible_order = preview["order"]
+        self.assertEqual(visible_order["order_number"], order_id)
+        self.assertEqual(visible_order["amount_displays"], {"Sum varer": "36,90 kr", "Reservert beløp": "85,90 kr"})
+        self.assertEqual(visible_order["products"], [{"name": "synthetic oats", "quantity": 1},
+                                                     {"name": "Synthetic pasta 500 g", "quantity": 1}])
+        cancel = {**cancel_request, "action": "cancel_confirm", "confirmation_id": preview["confirmation_id"]}
         cancelled = run(cancel, cancel_host)
         self.assertTrue(cancelled["cancelled"])
         self.assertEqual(cancelled["order_id"], order_id)
@@ -4728,14 +4748,26 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         self.assertEqual(observed["tracking"]["status"], "cancelled")
         for guard in ("pending_checkout", "order_change", "pending_cancellation"):
             self.assertIsNone(self.state()[guard])
-        effects = {"merchant_submission", "vipps_phone_request", "order_cancellation"}
-        self.assertEqual([frame["operation"] for frame in self.frames if frame["effect"] in effects],
-                         ["submit_meny_checkout", "send_meny_vipps_request", "submit_meny_edit",
-                          "send_meny_vipps_request", "confirm_meny_cancellation"])
+        expected = [("submit_meny_checkout", "merchant_submission"), ("send_meny_vipps_request", "vipps_phone_request"),
+                    ("submit_meny_edit", "merchant_submission"), ("send_meny_vipps_request", "vipps_phone_request"),
+                    ("confirm_meny_cancellation", "order_cancellation")]
+        operations = {operation for operation, _ in expected}
+        effects = {effect for _, effect in expected}
+        writes = [frame for frame in self.frames if frame["operation"] in operations or frame["effect"] in effects]
+        self.assertEqual([(frame["operation"], frame["effect"]) for frame in writes], expected)
+        purchase_frame, purchase_phone, edit_frame, edit_phone, cancel_frame = writes
+        self.assertEqual(purchase_frame["arguments"]["checkout_id"], checkout["checkout_id"])
+        self.assertEqual((purchase_phone["arguments"]["attempt_id"], purchase_phone["arguments"]["amount_ore"]),
+                         (checkout["checkout_id"], 6900))
+        self.assertEqual((edit_frame["arguments"]["edit_id"], edit_frame["arguments"]["original"]["order_id"]),
+                         (edit_id, order_id))
+        self.assertEqual((edit_phone["arguments"]["attempt_id"], edit_phone["arguments"]["amount_ore"]), (edit_id, increment))
+        self.assertEqual((cancel_frame["arguments"]["order"]["order_number"], cancel_frame["confirmation_id"]),
+                         (order_id, cancel["confirmation_id"]))
 
     def test_native_meny_edit_uses_increment_and_preserves_the_original_until_receipt(self):
         request, review, live, owner_host = self.begin_meny_edit()
-        host = self.native_meny_edit_payment_host(live, owner_host)
+        host = self.native_meny_edit_payment_host(request["edit_id"], live, owner_host)
         submit = {**request, "action": "change_submit", "review_id": review["review_id"], "review_digest": review["review_digest"],
                   "approved_reservation_ore": review["quote"]["reservation_ore"]}
         code, pending = self.call(submit, host=host)

@@ -1272,14 +1272,6 @@ configuration, state, recipe database and ownership files.
 
 ### Inspect an exact local MENY receipt
 
-The original journal lives in the native MENY root used when the command ran.
-`state/state.json` keeps the pending attempt and its checkout journal.
-`calls/<command UUID>/intent.json` and `result.json` hold that command's input
-and saved ending. Find the installed root in `native_meny.root`, or use the
-existing `native_meny.bound_household.root` for the connected household. For a
-standalone installation, use `--root` from the original command. Keep the raw
-journal private.
-
 When a reply is lost or the Dot reopens an older cloud workspace, look up
 the original command UUID with `receipt` before using any shopping command.
 For a checkout submit or edit, use the UUID of that command. A checkout ID
@@ -1301,6 +1293,19 @@ that provides the lookup with compatible Python:
 
 Read the terminal `core_result`. The lookup emits no browser request and
 leaves the household, program pin and original records in place.
+
+The original native MENY root is the `--root` used by the original standalone
+command. For an installed run, use its original `--home` and any explicit
+`--root`. Without `--root`, the installed launcher selects `<home>/native-meny`.
+The installed `tools` command reports `native_meny.root` and the connected
+sibling's `native_meny.bound_household.root` when it exists. Use the root from
+the original run.
+
+In that root, `state/state.json` keeps the household and checkout or edit
+journal. Its `pending_checkout` guard can protect either payment.
+`calls/<command UUID>/intent.json` keeps the original input, and `result.json`
+appears when the command saves an ending. Keep those files private and in
+place for read-only inspection and recovery.
 
 | Status | Meaning |
 | --- | --- |
@@ -1326,19 +1331,21 @@ cancellation.
 
 ### Rehearse one MENY order in an isolated fixture
 
-From a separate checkout of the build under review, run this as a single Dot
-task with compatible Python.
+Run this from the repository root of a separate Git checkout at the reviewed
+commit. Use Python 3.12 and keep the run in a single Dot task.
 
 ```sh
-python -I -B -m unittest discover -s tests -p test_dots_session.py -k test_native_meny_checkout_edit_and_cancel_share_one_order
+git rev-parse HEAD
+python -I -B tests/test_dots_session.py DotsSessionTests.test_native_meny_checkout_edit_and_cancel_share_one_order
 ```
 
-The test creates a temporary household and supplies synthetic merchant and
-Vipps observations to the real native runner. It exercises checkout and a
-paid item addition with simulated Vipps requests and merchant returns, then
-cancels the same synthetic order. Verifying the actual merchant buttons,
-phone approvals and final receipts requires an authorized live or retailer
-sandbox test.
+Check the reported commit and confirm that the output shows `Ran 1 test` and
+`OK`. The test creates a temporary household and supplies synthetic merchant
+and Vipps observations to the real native runner. It exercises checkout and
+a paid item addition with simulated Vipps requests and merchant confirmation
+pages, then cancels the same fixture order. Recover a real attempt through its
+original household. Verifying the actual merchant buttons, phone approvals
+and final receipts requires an authorized live or retailer sandbox test.
 
 ### Native browser requests over stdin/stdout
 
