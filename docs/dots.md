@@ -1272,6 +1272,14 @@ configuration, state, recipe database and ownership files.
 
 ### Inspect an exact local MENY receipt
 
+The original journal lives in the native MENY root used when the command ran.
+`state/state.json` keeps the pending attempt and its checkout journal.
+`calls/<command UUID>/intent.json` and `result.json` hold that command's input
+and saved ending. Find the installed root in `native_meny.root`, or use the
+existing `native_meny.bound_household.root` for the connected household. For a
+standalone installation, use `--root` from the original command. Keep the raw
+journal private.
+
 When a reply is lost or the Dot reopens an older cloud workspace, look up
 the original command UUID with `receipt` before using any shopping command.
 For a checkout submit or edit, use the UUID of that command. A checkout ID
@@ -1315,6 +1323,22 @@ inspecting again. If the effect remains uncertain, recover the original
 journal and follow its reconciliation. A fresh read-only reconciliation command
 uses a fresh command UUID and refers to the original checkout, edit or
 cancellation.
+
+### Rehearse one MENY order in an isolated fixture
+
+From a separate checkout of the build under review, run this as a single Dot
+task with compatible Python.
+
+```sh
+python -I -B -m unittest discover -s tests -p test_dots_session.py -k test_native_meny_checkout_edit_and_cancel_share_one_order
+```
+
+The test creates a temporary household and supplies synthetic merchant and
+Vipps observations to the real native runner. It exercises checkout and a
+paid item addition with simulated Vipps requests and merchant returns, then
+cancels the same synthetic order. Verifying the actual merchant buttons,
+phone approvals and final receipts requires an authorized live or retailer
+sandbox test.
 
 ### Native browser requests over stdin/stdout
 
