@@ -301,9 +301,9 @@ evidence. If the original account is unverified, keep the original operation.
 Oda’s app supplies account and cart observations through the host. Use the
 shop for checkout and payment. Oda’s published MCP contract at version
 `2.5.0` includes the catalog, cart, delivery and order tools used here.
-Products can now include an optional `thumbnailUrl`. The same product ID,
-package, quantity and price determine the shopping review whether that
-thumbnail is present, null or omitted.
+Products can now include an optional `thumbnailUrl`. A populated, null or
+omitted thumbnail leaves the product matches, quantities and cart price review
+unchanged.
 [Official Oda MCP specification](https://oda.com/mcp/manifest/) · [Oda changelog](https://oda.com/mcp/changelog/)
 
 ##### Oda checkout and order handoff

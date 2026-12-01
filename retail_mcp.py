@@ -447,10 +447,10 @@ class RetailMcpClient:
             return normalize_retail_delivery_slots(value, provider=self.provider)
         if tool == "product_search":
             queries = arguments.get("queries")
+            requested_size = arguments.get("size", 5 if self.provider == "oda" else None)
             if isinstance(queries, list) and len(queries) > 1:
-                return normalize_retail_product_search_batch(value, queries, size=arguments.get("size"), provider=self.provider)
+                return normalize_retail_product_search_batch(value, queries, size=requested_size, provider=self.provider)
             normalized = normalize_retail_product_search(value, provider=self.provider)
-            requested_size = arguments.get("size")
             if isinstance(requested_size, int) and not isinstance(requested_size, bool):
                 normalized["scope"]["requested_size"] = requested_size
             return normalized

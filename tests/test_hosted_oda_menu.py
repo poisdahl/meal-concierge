@@ -1,5 +1,6 @@
 """Saved-menu merchandising and reversible hosted cart application."""
 from contextlib import nullcontext
+from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 import sys
@@ -163,9 +164,9 @@ class HostedOdaMenuTests(unittest.TestCase):
         catalog = reads["catalog"]
         arguments = reads["catalog_arguments"]
         observed_at = reads["products_observed_at"]
-        original_search = hosted_oda.product_search_views(catalog, arguments, observed_at)
+        original_search = deepcopy(hosted_oda.product_search_views(catalog, arguments, observed_at))
         basket = cart_data({PASTA: 2})
-        original_cart = menu.cart_snapshot(basket)
+        original_cart = deepcopy(menu.cart_snapshot(basket))
         for thumbnail in (None, "https://example.invalid/pasta.jpg"):
             with self.subTest(thumbnail=thumbnail):
                 for batch in catalog["result"]:
