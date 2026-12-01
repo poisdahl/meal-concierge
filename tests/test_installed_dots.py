@@ -6,12 +6,14 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build_identity
 import install
 import installed_dots
 import runtime_retention
+import runtime_rollback
 from clients import dots, dots_session
 
 
@@ -28,9 +30,14 @@ class InstalledDotsTests(unittest.TestCase):
             "origin": "https://meny.no", "browser_id": "synthetic-browser", "tab_id": "synthetic-tab",
             "account_sha256": "a" * 64, "cart_context_sha256": "b" * 64}}
 
-    def stage(self):
+    def stage(self, *, has_receipt=True):
         with patch.object(install, "run"), patch.object(install, "executable", return_value="uv"):
             release = install.stage_release(self.code)
+        if not has_receipt:
+            runner = release / "clients/dots_session.py"
+            source = runner.read_text()
+            self.assertIn('"call", "receipt", "inspect-cart"', source)
+            runner.write_text(source.replace('"call", "receipt", "inspect-cart"', '"call", "inspect-cart"', 1))
         subprocess.run([sys.executable, "-I", "-B", "-m", "venv", "--without-pip", release / "venv"], check=True)
         install.configure_installed_bytecode(release)
         build = build_identity.create(install.SOURCE, release, install.PYTHON)
@@ -135,6 +142,66 @@ class InstalledDotsTests(unittest.TestCase):
         self.assertEqual(self.native_call("init", {"household": "Synthetic MENY"})[0], 1)
         self.assertFalse(self.native.exists())
 
+    def test_receipt_uses_current_reader_without_changing_the_original_ready_pin(self):
+        first, original = self.stage(has_receipt=False)
+        self.select(first, original)
+        self.assertEqual(self.native_call("init", self.config)[0], 0)
+        identifier = str(uuid.uuid4())
+        original_command = {"request_id": identifier, "request": {"operation": "setup", "action": "show"}}
+        self.assertEqual(self.native_call("call", original_command)[0], 0)
+        second, updated = self.stage()
+        self.select(second, updated)
+        state = self.home / "state"
+        state.mkdir()
+        install.write_json(state / runtime_rollback.GUARD, {"status": "never_started"})
+        (self.home / ".installer.lock").chmod(0o400)
+        registry = self.root / ".meal-concierge-dots-targets"
+
+        def installed_files():
+            return {p: p.read_bytes() for home in (self.home, registry) for p in home.rglob("*") if p.is_file()}
+
+        before = installed_files()
+        self.assertIn("receipt", installed_dots.discovery(self.home, install.bounded_json(self.home / "runtime.json"),
+                                                        second, updated)["actions"])
+        code, replies = self.native_call("receipt", {"request_id": identifier})
+        self.assertEqual(code, 0, replies)
+        self.assertEqual([reply["kind"] for reply in replies], ["core_ready", "core_result"])
+        self.assertEqual(replies[-1]["status"], "completed")
+        self.assertEqual(replies[-1]["observation_scope"], "historical")
+        self.assertFalse(replies[-1]["dispatch"])
+        self.assertEqual(installed_files(), before)
+        self.assertEqual(self.native_call("receipt", {"request_id": identifier},
+                                         root=self.home / "native-meny-connected")[0], 1)
+        self.assertEqual(installed_files(), before)
+        self.assertFalse((self.home / "native-meny-connected").exists())
+
+        pin_path = self.home / installed_dots.PIN
+        ready_pin = install.bounded_json(pin_path)
+        install.write_json(pin_path, {**ready_pin, "phase": "initializing"})
+        before = installed_files()
+        code, replies = self.native_call("receipt", {"request_id": identifier})
+        self.assertEqual(code, 1, replies)
+        self.assertEqual(replies[-1]["status"], "unavailable")
+        self.assertIn("ready MENY program pin", replies[-1]["error"])
+        self.assertEqual(installed_files(), before)
+
+        install.write_json(pin_path, ready_pin)
+        runtime_path = self.home / "runtime.json"
+        runtime = install.bounded_json(runtime_path)
+        install.write_json(runtime_path, {})
+        before = installed_files()
+        code, replies = self.native_call("receipt", {"request_id": identifier})
+        self.assertEqual((code, replies[-1]["status"]), (1, "unavailable"))
+        self.assertNotIn(str(self.home), json.dumps(replies))
+        self.assertEqual(installed_files(), before)
+
+        install.write_json(runtime_path, runtime)
+        install.write_json(self.home / "config.json", {})
+        before = installed_files()
+        code, replies = self.native_call("receipt", {"request_id": identifier})
+        self.assertEqual((code, replies[-1]["status"], replies[-1]["dispatch"]), (1, "unavailable", False))
+        self.assertEqual(installed_files(), before)
+
     def test_connected_sibling_keeps_old_unbound_household_and_pins_both_programs(self):
         first, original = self.stage()
         self.select(first, original)
@@ -157,6 +224,11 @@ class InstalledDotsTests(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in self.native.rglob("*") if p.is_file()}, old_files)
         third, latest = self.stage()
         self.select(third, latest)
+        sibling_pin = (self.home / installed_dots.BOUND_PIN).read_bytes()
+        code, receipt = self.native_call("receipt", {"request_id": str(uuid.uuid4())}, root=sibling)
+        self.assertEqual(code, 1, receipt)
+        self.assertEqual(receipt[-1]["status"], "not_found")
+        self.assertEqual((self.home / installed_dots.BOUND_PIN).read_bytes(), sibling_pin)
         for release in (first, second):
             os.utime(release, (1, 1))
         rows = runtime_retention.inventory(self.home, install.bounded_json(self.home / "runtime.json"), 1)["rows"]

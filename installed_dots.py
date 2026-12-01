@@ -11,7 +11,7 @@ from runtime_ownership import file_lock
 
 PIN = "native-meny-program.json"
 BOUND_PIN = "native-meny-connected-program.json"
-ACTIONS = ("init", "call", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab", "use-current",
+ACTIONS = ("init", "call", "receipt", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab", "use-current",
            "recover-expired-checkout", "recover-checkout-tab")
 
 
@@ -123,7 +123,7 @@ def launch(home, meta, current, build, action, root):
         pin_name = PIN
     elif root == home / "native-meny-connected":
         pin_name = BOUND_PIN
-        if not os.path.lexists(home / pin_name):
+        if action != "receipt" and not os.path.lexists(home / pin_name):
             _, original = verified_pin(home, code, current, build)
             if original["phase"] != "ready" or not original_unbound(home):
                 raise ValueError("the connected sibling requires the original unbound native MENY household")
@@ -137,6 +137,8 @@ def launch(home, meta, current, build, action, root):
         install.write_json(pin_path, {**selected, "phase": "initializing"})
     release, pin = verified_pin(home, code, current, build, pin_name)
     selected["format"] = pin["format"]
+    if action == "receipt" and pin["phase"] != "ready":
+        raise ValueError("receipt lookup requires the original ready native MENY program pin")
     if (pin["phase"] == "initializing" and os.path.lexists(root)
             and not (action == "init" and pin["format"] == 2)):
         from clients import dots, dots_session as native
@@ -164,8 +166,8 @@ def launch(home, meta, current, build, action, root):
         return {"ok": True, "status": "native_program_selected", "root": str(root), "build": build}, 0
     # Forward the existing bidirectional host protocol and let the child own stdout.
     child_action = "init-installed" if action == "init" and pin["format"] == 2 else action
-    if action in {"recover-expired-checkout", "recover-checkout-tab"}:
-        # Recovery uses current while leaving the original program pin intact.
+    if action in {"receipt", "recover-expired-checkout", "recover-checkout-tab"}:
+        # Inspection and recovery use current while leaving the original program pin intact.
         release = current
     result = subprocess.run([release / "venv/bin/python", "-I", "-B", release / "clients/dots_session.py",
                              child_action, "--root", root])

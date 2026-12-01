@@ -2229,6 +2229,13 @@ raise SystemExit(client.main())
         self.assertTrue(result["result"]["cancelled"])
         self.assertEqual(result["result"]["evidence_kind"], "host_attested_rendered_ui")
         self.assertEqual(result["result"]["payment_resolution"], {"authorization_release": "unknown", "refund": "unknown"})
+        before = len(self.frames)
+        code, receipt = self.run_session("receipt", {"request_id": command_id})
+        self.assertEqual(code, 0, receipt)
+        self.assertTrue(receipt["cancelled"])
+        self.assertNotIn("order_id", receipt)
+        self.assertNotIn("payment_resolution", receipt)
+        self.assertEqual(len(self.frames), before)
         self.assertIsNone(self.state()["pending_cancellation"])
         self.assertEqual(sum(f["effect"] == "order_cancellation" for f in self.frames), 1)
         self.frames.clear()
@@ -2414,6 +2421,23 @@ raise SystemExit(client.main())
         self.assertEqual(cached["merchant_confirmation"], historical_notice)
         stored = json.loads((self.root / "calls" / command_id / "result.json").read_text())
         self.assertEqual(stored["merchant_confirmation"], historical_notice)
+        code, receipt = self.run_session("receipt", {"request_id": command_id})
+        self.assertEqual((code, receipt["status"]), (1, "failed"))
+        self.assertEqual(receipt["merchant_confirmation"], {
+            "message": "Bestillingen er kansellert", "observation_scope": "historical"})
+        self.assertNotIn("cancelled", receipt)
+        self.assertNotIn("error", receipt)
+        result_path = self.root / "calls" / command_id / "result.json"
+        original = result_path.read_bytes()
+        saved_location = stored["merchant_confirmation"]["source_path"]
+        stored["merchant_confirmation"]["source_path"] = saved_location.rsplit("/", 1)[0] + "/222222"
+        result_path.write_text(json.dumps(stored))
+        self.assertEqual(self.run_session("receipt", {"request_id": command_id})[1]["status"], "unavailable")
+        stored["merchant_confirmation"]["source_path"] = saved_location
+        stored["merchant_confirmation"]["account_sha256"] = "f" * 64
+        result_path.write_text(json.dumps(stored))
+        self.assertEqual(self.run_session("receipt", {"request_id": command_id})[1]["status"], "unavailable")
+        result_path.write_bytes(original)
         self.assertEqual(len(self.frames), before)
         state["native_meny_cancellation_dispatch"]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
         (self.root / "state/state.json").write_text(json.dumps(state))
@@ -2663,6 +2687,10 @@ raise SystemExit(client.main())
         code, latest = self.run_session("rebind-tab", {**request, "tab_id": next_tab, "previous_tab_id": tab},
                                         lambda frame: self.replacement_observation_host(frame, tab_id=next_tab))
         self.assertEqual(code, 0, latest)
+        code, saved_read = self.run_session("receipt", {"request_id": identifier})
+        self.assertEqual(code, 0, saved_read)
+        self.assertEqual(saved_read["status"], "completed")
+        self.assertEqual(saved_read["operation"], "cart")
         self.assertEqual(self.call(read, identifier), (0, result))
         code, history = self.run_session("rebind-tab", request)
         self.assertEqual(code, 0, history)
@@ -2879,6 +2907,129 @@ raise SystemExit(client.main())
             return self.native_payment_reply(frame, result)
 
         return live, host
+
+    def test_native_receipt_distinguishes_missing_incomplete_and_corrupt_without_writing(self):
+        identifier = str(uuid.uuid4())
+        query = {"request_id": identifier}
+        run = self.root / "calls" / identifier
+        registry = self.home / ".meal-concierge-dots-targets"
+        owners = {p: p.read_bytes() for p in registry.iterdir()}
+        frames = list(self.frames)
+        before = self.files()
+        code, missing = self.run_session("receipt", query)
+        self.assertEqual((code, missing), (1, {"kind": "core_result", "ok": False, "dispatch": False,
+                                               "request_id": identifier, "status": "not_found"}))
+        self.assertEqual(self.files(), before)
+        self.assertFalse(run.exists())
+        run.mkdir(mode=0o700)
+        inaccessible = f"""
+from pathlib import Path
+import runpy
+original = Path.lstat
+def lstat(path):
+    if path == Path({str(run)!r}):
+        raise PermissionError('SYNTHETIC PRIVATE SENTINEL')
+    return original(path)
+Path.lstat = lstat
+runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
+"""
+        code, denied = self.run_session("receipt", query, launch_code=inaccessible)
+        self.assertEqual((code, denied["status"]), (1, "unavailable"))
+        self.assertNotIn("SYNTHETIC PRIVATE SENTINEL", json.dumps(denied))
+        self.assertEqual(self.run_session("receipt", query)[1]["status"], "incomplete")
+        config = self.state()["native_config_sha256"]
+        intent = run / "intent.json"
+        request = {"operation": "checkout", "action": "submit_native"}
+        intent.write_text(json.dumps({"config_sha256": config, "input": {**query, "request": request}}))
+        self.assertEqual(self.run_session("receipt", query)[1]["status"], "incomplete")
+        ending = run / "result.json"
+        ending.write_text("{\"ok\":true,\"result\":[]}")
+        self.assertEqual(self.run_session("receipt", query)[1]["status"], "unavailable")
+        ending.unlink()
+        ending.symlink_to(intent)
+        self.assertEqual(self.run_session("receipt", query)[1]["status"], "unavailable")
+        ending.unlink()
+        intent.write_text(intent.read_text().replace(config, "f" * 64))
+        self.assertEqual(self.run_session("receipt", query)[1]["status"], "unavailable")
+        noncanonical = {"request_id": "AAAAAAAA-1111-4111-8111-111111111111"}
+        self.assertIn("canonical UUID", self.run_session("receipt", noncanonical)[1]["error"])
+        lock = self.root / "command.lock"
+        lock.chmod(0o400)
+        self.assertEqual(self.run_session("receipt", {"request_id": str(uuid.uuid4())})[1]["status"], "not_found")
+        with lock.open("rb") as locked:
+            fcntl.flock(locked, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            blocked = self.run_session("receipt", query)[1]
+            self.assertEqual(blocked["status"], "unavailable")
+            self.assertNotIn(str(lock), json.dumps(blocked))
+        lock.unlink()
+        self.assertEqual(self.run_session("receipt", query)[1]["status"], "unavailable")
+        self.assertFalse(lock.exists())
+        self.assertEqual({p: p.read_bytes() for p in registry.iterdir()}, owners)
+        self.assertEqual(self.frames, frames)
+
+    def test_native_receipt_shows_only_the_evidence_stored_for_an_exact_payment_command(self):
+        prepare = {"operation": "checkout", "action": "prepare_native"}
+        empty_id = str(uuid.uuid4())
+        self.assertEqual(self.call(prepare, empty_id)[0], 0)
+        _, empty = self.run_session("receipt", {"request_id": empty_id})
+        self.assertEqual(empty["recorded_status"], "checkout_cart_empty")
+        self.assertNotIn("merchant_dispatch", empty)
+        self.assertNotIn("vipps_dispatch", empty)
+        live, host = self.native_checkout_host()
+        code, prepared = self.call(prepare, host=host)
+        self.assertEqual(code, 0, prepared)
+        review = prepared["result"]
+        submit = {"operation": "checkout", "action": "submit_native", "checkout_id": review["checkout_id"],
+                  "review_digest": review["review_digest"], "approved_reservation_ore": 6900}
+        live["reprice"] = True
+        failed_id = str(uuid.uuid4())
+        self.assertEqual(self.call(submit, failed_id, host=host)[0], 1)
+        live["reprice"] = False
+        submit_id = str(uuid.uuid4())
+        self.assertEqual(self.call(submit, submit_id, host=host)[0], 0)
+        frames = list(self.frames)
+        before = self.files()
+        code, stored = self.run_session("receipt", {"request_id": submit_id})
+        self.assertEqual((code, stored), (0, {"kind": "core_result", "ok": True, "dispatch": False,
+                                             "request_id": submit_id, "status": "completed",
+                                             "operation": "checkout", "action": "submit_native",
+                                             "observation_scope": "historical", "recorded_status": "checkout_pending",
+                                             "merchant_dispatch": {"status": "click_acknowledged", "reviewed_control": "Til betaling"},
+                                             "vipps_dispatch": {"status": "no_permit_recorded"},
+                                             "vipps_request_observed": False}))
+        code, failed = self.run_session("receipt", {"request_id": failed_id})
+        self.assertEqual((code, failed), (1, {"kind": "core_result", "ok": False, "dispatch": False,
+                                             "request_id": failed_id, "status": "failed",
+                                             "operation": "checkout", "action": "submit_native",
+                                             "observation_scope": "historical"}))
+        _, preparation = self.run_session("receipt", {"request_id": review["checkout_id"]})
+        self.assertEqual(preparation["recorded_status"], "checkout_review")
+        self.assertEqual(preparation["merchant_dispatch"], {"status": "no_permit_recorded"})
+        self.assertEqual(live["merchant_clicks"], 1)
+        self.assertEqual(live["phone_clicks"], 0)
+        self.assertEqual(self.frames, frames)
+        self.assertEqual(self.files(), before)
+
+        result_path = self.root / "calls" / submit_id / "result.json"
+        original_result = result_path.read_bytes()
+        preparation_path = self.root / "calls" / review["checkout_id"] / "result.json"
+        original_preparation = preparation_path.read_bytes()
+        preparation_path.write_bytes(original_result)
+        code, rejected = self.run_session("receipt", {"request_id": review["checkout_id"]})
+        self.assertEqual((code, rejected["status"]), (1, "unavailable"))
+        self.assertNotIn("merchant_dispatch", rejected)
+        result_path.write_bytes(original_preparation)
+        code, rejected = self.run_session("receipt", {"request_id": submit_id})
+        self.assertEqual((code, rejected["status"]), (1, "unavailable"))
+        self.assertNotIn("merchant_dispatch", rejected)
+        mismatched = json.loads(original_result)
+        mismatched["result"]["checkout_id"] = empty_id
+        result_path.write_text(json.dumps(mismatched))
+        code, rejected = self.run_session("receipt", {"request_id": submit_id})
+        self.assertEqual((code, rejected["status"]), (1, "unavailable"))
+        self.assertNotIn("merchant_dispatch", rejected)
+        self.assertNotIn(empty_id, json.dumps(rejected))
+        self.assertEqual(self.frames, frames)
 
     def test_native_meny_checkout_fences_lost_clicks_and_reads_the_exact_original(self):
         live, host = self.native_checkout_host()
@@ -5016,12 +5167,21 @@ raise SystemExit(client.main())
                                 edit_code_sha256=None,
                                 items=[{"identity": line["identity"], "quantity": line["quantity"]}
                                        for line in live["draft"]["items"]])
-        code, completed = self.call(reconcile, host=host)
+        reconcile_id = str(uuid.uuid4())
+        code, completed = self.call(reconcile, reconcile_id, host=host)
         self.assertEqual(code, 0, completed)
         self.assertEqual(completed["result"]["status"], "edit_observed")
         self.assertTrue(completed["result"]["original_confirmation_seen"])
         self.assertIsNone(completed["result"]["receipt_product_subtotal_ore"])
         self.assertFalse(completed["result"]["dispatch"])
+        frame_count = len(self.frames)
+        code, receipt = self.run_session("receipt", {"request_id": reconcile_id})
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(receipt["recorded_status"], "edit_observed")
+        self.assertTrue(receipt["original_confirmation_seen"])
+        self.assertFalse(receipt["dispatch"])
+        self.assertNotIn("edit_id", receipt)
+        self.assertEqual(len(self.frames), frame_count)
 
     def test_meny_edit_stale_original_and_wrong_draft_stop_and_terminal_cancel_releases_guard(self):
         request, review, live, host = self.begin_meny_edit()

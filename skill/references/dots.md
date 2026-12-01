@@ -55,6 +55,14 @@ read frames and read the first displayed receipt only if requested. Present
 the results as current rendered observations. Preserve the original pending
 operation and its disabled write policy.
 
+If the native MENY submit or edit reply is lost, use the discovered
+`native-meny receipt` action with `{"request_id":"the original command UUID"}`
+on stdin. Use the exact same installed `--home` and any discovered `--root`
+for that household. Read the exact local receipt without issuing any browser
+request. `completed` is the recorded command ending. `incomplete` or
+`not_found` leaves the store outcome unresolved. Restore the original journal
+and follow same-attempt recovery to resolve it.
+
 An ordinary native MENY `ensure` or `clear` frame can advertise a pre-click
 stop result. Return it only for the original live frame when no click has
 been issued and none remains queued or in flight. Send it before expiry.

@@ -337,7 +337,8 @@ def execute(options):
         reply = _json(data)
     home = options.home.expanduser().resolve(strict=True)
     original_path(home, directory=True)
-    with file_lock(home / ".installer.lock"):
+    inspecting_native_receipt = options.action == "native-meny" and options.native_action == "receipt"
+    with file_lock(home / ".installer.lock", read_only=inspecting_native_receipt):
         meta = install.completed_manifest(home)
         code_root = Path(meta["code_root"])
         if (meta["manager"] != "external" or meta["home"] != str(home)
@@ -365,8 +366,9 @@ def execute(options):
         if options.action == "native-meny":
             if plugin is not None:
                 raise ValueError("open the native MENY runner from the original planning home")
-            from runtime_rollback import note_runtime_open
-            note_runtime_open(Path(meta["paths"]["state"]))
+            if not inspecting_native_receipt:
+                from runtime_rollback import note_runtime_open
+                note_runtime_open(Path(meta["paths"]["state"]))
             return installed_dots.launch(home, meta, SOURCE, build, options.native_action, options.root)
         if options.action == "call" and plugin is None:
             validate_request(request)
@@ -468,10 +470,17 @@ def main():
     options = parser.parse_args()
     try:
         value, code = execute(options)
-    except SystemExit:
-        value, code = {"ok": False, "error": "installed household could not start; run install.sh doctor with the original home"}, 1
-    except (OSError, RuntimeError, ValueError, RecursionError, argparse.ArgumentTypeError) as exc:
-        value, code = {"ok": False, "error": str(exc)}, 1
+    except (SystemExit, OSError, RuntimeError, ValueError, argparse.ArgumentTypeError, KeyError, TypeError, AttributeError) as exc:
+        if options.action == "native-meny" and options.native_action == "receipt":
+            value = {"ok": False, "status": "unavailable", "dispatch": False,
+                     "error": "The original planning installation or ready MENY program pin could not be verified."}
+        elif isinstance(exc, (KeyError, TypeError, AttributeError)):
+            raise
+        elif isinstance(exc, SystemExit):
+            value = {"ok": False, "error": "installed household could not start; run install.sh doctor with the original home"}
+        else:
+            value = {"ok": False, "error": str(exc)}
+        code = 1
     if value is not None:
         print(json.dumps(value, ensure_ascii=False, allow_nan=False))
     return code

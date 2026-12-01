@@ -954,7 +954,7 @@ def sync_native_record(path):
 
 
 def native_ownership(stack, root, config, *, new, active_tab=None, observation_tab=None, reserving=False,
-                     before_claim=None):
+                     before_claim=None, read_only=False):
     binding = config.get("browser_binding")
     if binding is None:
         return
@@ -977,7 +977,7 @@ def native_ownership(stack, root, config, *, new, active_tab=None, observation_t
         lock = registry / (target + ".lock")
         if not new and target in targets:
             on_demand._read_file(lock, 0)
-        stack.enter_context(file_lock(lock))
+        stack.enter_context(file_lock(lock, read_only=read_only))
     for target in targets:
         path = registry / (target + ".json")
         if not (new and not os.path.lexists(path)) and on_demand._read_file(path, MAX_LINE) != dots.encoded(owner):
@@ -1738,6 +1738,183 @@ def with_cancellation_notice_scope(output, scope):
     return {**output, "result": scoped} if output["ok"] else scoped
 
 
+def historical_config_digests(config, saved):
+    tabs = [item["previous_tab"] for item in saved.get(TAB_HISTORY, [])]
+    if TAB_REBIND in saved:
+        tabs.append(saved[TAB_REBIND]["previous_tab"])
+    if "native_cart_legacy_reset" in saved:
+        tabs.append(saved["native_cart_legacy_reset"]["replacement_tab"])
+    return [saved["native_config_sha256"], *(dots.digest(dots.encoded(with_tab(config, tab))) for tab in tabs)]
+
+
+def receipt_evidence(request, outcome, identifier, binding):
+    payload = outcome["result"] if outcome["ok"] else outcome
+    evidence = {}
+    status = payload.get("status")
+    if dots_meny_cancellation.is_command(request):
+        order = request["order_id"]
+        action = request["action"]
+        token = request.get("confirmation_id")
+        account = binding.get("account_sha256")
+        if "order_id" in payload and payload["order_id"] != order:
+            raise ValueError("saved cancellation belongs to another order")
+        if action != "cancel_prepare" and "confirmation_id" in payload and payload["confirmation_id"] != token:
+            raise ValueError("saved cancellation belongs to another attempt")
+        if status in ("cancellation_outcome_unknown", "not_dispatched"):
+            evidence["recorded_status"] = status
+        if (outcome["ok"] and action != "cancel_prepare" and token and payload.get("confirmation_id") == token
+                and payload.get("order_id") == order and payload.get("cancelled") is True):
+            evidence["cancelled"] = True
+        confirmation = payload.get("merchant_confirmation")
+        if confirmation is not None:
+            if (action == "cancel_prepare" or not isinstance(confirmation, dict)
+                    or confirmation.get("message") != dots_meny_cancellation.CONFIRMATION_MESSAGE):
+                raise ValueError("saved cancellation notice contradicts its command")
+            # The native runner validates the account before saving the receipt path and observation time.
+            order_ui_location(binding.get("origin"), confirmation["source_path"], [], "", order, current=True)
+            dots.timestamp(confirmation["observed_at"])
+            if ("order_number" in confirmation and confirmation["order_number"] != order
+                    or "account_sha256" in confirmation and confirmation["account_sha256"] != account):
+                raise ValueError("saved cancellation notice belongs to another order or account")
+            evidence["merchant_confirmation"] = {"message": dots_meny_cancellation.CONFIRMATION_MESSAGE,
+                                                 "observation_scope": "historical"}
+        return evidence
+    action = request.get("action")
+    if not isinstance(action, str):
+        return evidence
+    preparing = action in {"prepare_native", "change_begin"}
+    if request["operation"] == "checkout" and action in dots_meny_checkout.ACTIONS:
+        identity = "checkout_id"
+        merchant_control = dots_meny_payment.CHECKOUT_CONTROL
+        if preparing:
+            statuses = {"checkout_review", "checkout_cart_empty", "checkout_delivery_required"}
+        elif action == "submit_native":
+            statuses = {"checkout_pending", "checkout_not_submitted"}
+        else:
+            statuses = dots_meny_checkout.PENDING | dots_meny_checkout.FINISHED
+        if preparing and status in ("checkout_cart_empty", "checkout_delivery_required"):
+            evidence["recorded_status"] = status
+    elif request["operation"] == "orders" and action in dots_meny_edit.ACTIONS:
+        identity = "edit_id"
+        merchant_control = dots_meny_payment.UPDATE_CONTROL
+        if preparing:
+            statuses = {"edit_draft"}
+        elif action == "change_submit":
+            statuses = {"edit_native_pending", "edit_review"}
+            if status == "edit_review" and (payload.get("review_id") != identifier or payload.get("quote_changed") is not True):
+                raise ValueError("saved edit review was not produced by this submit command")
+        else:
+            statuses = dots_meny_edit.ACTIVE | {"edit_acknowledged_with_drift", "edit_archived_unknown", "edit_observed",
+                                               "edit_discarded", "edit_original_order_cancelled", "edit_original_order_delivered"}
+        if "order_id" in request and "order_id" in payload and payload["order_id"] != request["order_id"]:
+            raise ValueError("saved edit belongs to another order")
+    else:
+        return evidence
+    if status is not None and status not in statuses:
+        raise ValueError("saved payment result contradicts its original command")
+    expected = identifier if preparing else request.get(identity)
+    if identity in payload and payload[identity] != expected:
+        raise ValueError("saved payment result belongs to another attempt")
+    if not expected or payload.get(identity) != expected:
+        return evidence
+    if status is not None:
+        evidence["recorded_status"] = status
+    if identity == "edit_id" and type(payload.get("original_confirmation_seen")) is bool:
+        if preparing and payload["original_confirmation_seen"]:
+            raise ValueError("saved edit creation cannot have a merchant confirmation")
+        evidence["original_confirmation_seen"] = payload["original_confirmation_seen"]
+    for field, controls in (("merchant_dispatch", (merchant_control,)), ("vipps_dispatch", dots_meny_payment.PHONE_LABELS)):
+        stage = payload.get(field)
+        if isinstance(stage, dict) and stage.get("status") in (
+            "no_permit_recorded", "click_acknowledged", "stopped_before_click", "outcome_unknown"
+        ):
+            if preparing and stage["status"] != "no_permit_recorded":
+                raise ValueError("saved preparation cannot have a payment permit")
+            evidence[field] = {"status": stage["status"]}
+            if stage.get("reviewed_control") in controls:
+                evidence[field]["reviewed_control"] = stage["reviewed_control"]
+    if type(payload.get("vipps_request_observed")) is bool:
+        if preparing and payload["vipps_request_observed"]:
+            raise ValueError("saved preparation cannot have a Vipps request")
+        evidence["vipps_request_observed"] = payload["vipps_request_observed"]
+    return evidence
+
+
+def command_receipt(root, value):
+    """Inspect the exact local command without opening a browser or issuing a permit."""
+    dots.object_fields(value, {"request_id"}, {"request_id"})
+    identifier = value["request_id"]
+    if not isinstance(identifier, str) or re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", identifier) is None:
+        raise ValueError("request_id must be a canonical UUID")
+    result = {"request_id": identifier, "dispatch": False}
+    try:
+        return {**result, **inspect_command_receipt(root, identifier)}
+    except (HouseholdError, OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError):
+        return {**result, "ok": False, "status": "unavailable",
+                "error": "The original MENY household or command records could not be verified."}
+
+
+def inspect_command_receipt(root, identifier):
+    root = dots.existing_root(root)
+    on_demand._read_file(root / "command.lock", 0)
+    with ExitStack() as stack:
+        stack.enter_context(file_lock(root / "command.lock", read_only=True))
+        data = on_demand._read_file(root / "config.json", MAX_LINE)
+        config = configuration(on_demand._json(data))
+        _, saved, active = load_bound_state(root, data, config, allow_reset_recovery=True)
+        binding = active.get("browser_binding") or {}
+        native_ownership(stack, root, config, new=False, active_tab=binding.get("tab_id"), read_only=True)
+        target = dots.existing_root(root / "calls") / identifier
+        try:
+            dots.existing_root(target)
+        except FileNotFoundError:
+            return {"ok": False, "status": "not_found"}
+        intent_path = target / "intent.json"
+        outcome_path = target / "result.json"
+        try:
+            intent_data = on_demand._read_file(intent_path, MAX_LINE)
+        except FileNotFoundError:
+            try:
+                outcome_path.lstat()
+            except FileNotFoundError:
+                return {"ok": False, "status": "incomplete"}
+            raise ValueError("saved result has no original command intent")
+        intent = on_demand._json(intent_data)
+        dots.object_fields(intent, {"input", "config_sha256"}, {"input", "config_sha256"})
+        original = intent["input"]
+        dots.object_fields(original, {"request_id", "request"}, {"request_id", "request"})
+        if (original["request_id"] != identifier or not isinstance(original["request"], dict)
+                or intent["config_sha256"] not in [dots.digest(data), *historical_config_digests(config, saved)]):
+            raise ValueError("original command receipt does not match its request and configuration")
+        request = original["request"]
+        operation = request.get("operation")
+        if not isinstance(operation, str) or operation not in CORE_OPERATIONS | {
+            "cart", "catalog", "checkout", "delivery", "native_cart_policy", "orders", "products"
+        }:
+            raise ValueError("original command receipt has no valid operation")
+        result = {"operation": operation}
+        action = request.get("action")
+        if isinstance(action, str) and (
+            (operation == "checkout" and action in dots_meny_checkout.ACTIONS | {"prepare"})
+            or (operation == "orders" and action in dots_meny_edit.ACTIONS | dots_meny_cancellation.ACTIONS
+                | {"change_handoff", "get", "list"})
+        ):
+            result["action"] = action
+        try:
+            outcome_data = on_demand._read_file(outcome_path, on_demand.MAX_MENU)
+        except FileNotFoundError:
+            return {**result, "ok": False, "status": "incomplete"}
+        outcome = on_demand._json(outcome_data)
+        if not isinstance(outcome, dict) or type(outcome.get("ok")) is not bool:
+            raise ValueError("invalid original command ending")
+        if outcome["ok"] and not isinstance(outcome.get("result"), dict):
+            raise ValueError("invalid original command result")
+        if not outcome["ok"] and not isinstance(outcome.get("error"), str):
+            raise ValueError("invalid original command failure")
+        return {**result, "ok": outcome["ok"], "status": "completed" if outcome["ok"] else "failed",
+                "observation_scope": "historical", **receipt_evidence(request, outcome, identifier, binding)}
+
+
 def command(root, value, reader, *, expired_checkout_only=False):
     dots.object_fields(value, {"request_id", "request"}, {"request_id", "request"})
     command_id = value["request_id"]
@@ -1830,14 +2007,8 @@ def command(root, value, reader, *, expired_checkout_only=False):
             intent = on_demand._read_file(target / "intent.json", MAX_LINE)
             if intent != dots.encoded(base_record):
                 _, saved, _ = load_bound_state(root, config_data, config)
-                bindings = [saved["native_config_sha256"]]
-                original_tabs = [item["previous_tab"] for item in saved.get(TAB_HISTORY, [])]
-                if TAB_REBIND in saved:
-                    original_tabs.append(saved[TAB_REBIND]["previous_tab"])
-                if "native_cart_legacy_reset" in saved:
-                    original_tabs.append(saved["native_cart_legacy_reset"]["replacement_tab"])
-                bindings.extend(dots.digest(dots.encoded(with_tab(config, tab))) for tab in original_tabs)
-                if not any(intent == dots.encoded({**base_record, "config_sha256": binding}) for binding in bindings):
+                if not any(intent == dots.encoded({**base_record, "config_sha256": binding})
+                           for binding in historical_config_digests(config, saved)):
                     raise ValueError("original command input/configuration conflicts; no replay")
             if not os.path.lexists(target / "result.json"):
                 return {"ok": False, "status": "incomplete", "message": "Original command has no ending; no replay."}
@@ -2009,7 +2180,7 @@ def command(root, value, reader, *, expired_checkout_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "init-installed", "call", "inspect-cart", "observe", "reset-legacy-cart",
+    parser.add_argument("action", choices=("init", "init-installed", "call", "receipt", "inspect-cart", "observe", "reset-legacy-cart",
                                            "rebind-tab", "recover-expired-checkout", "recover-checkout-tab"))
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
@@ -2028,6 +2199,8 @@ def execute(args, reader):
             value = reader.line(time.monotonic() + 60)
             if args.action in {"init", "init-installed"}:
                 result = {"ok": True, "result": init(args.root, value, reader, installed=args.action == "init-installed")}
+            elif args.action == "receipt":
+                result = command_receipt(args.root, value)
             elif args.action == "observe":
                 result = {"ok": True, "result": current_account_observation(args.root, value, reader)}
             elif args.action == "reset-legacy-cart":

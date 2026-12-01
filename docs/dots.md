@@ -1246,11 +1246,11 @@ preferences or contact the merchant. Then use `call` with one JSON line:
 "$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" native-meny call < command.jsonl
 ```
 
-Use the same launcher prefix and the discovered `observe`, `inspect-cart`,
-`rebind-tab` or `reset-legacy-cart` action instead of `call` for the recovery
+Use the same launcher prefix and the discovered `receipt`, `observe`,
+`inspect-cart`, `rebind-tab` or `reset-legacy-cart` action for the recovery
 protocols below. For a standalone root created before the installed command,
-keep invoking that root with its original retained `clients/dots_session.py`
-and compatible Python. A new `native-meny init` is a separate household.
+keep using its original retained `clients/dots_session.py` and compatible
+Python for shopping commands. A new `native-meny init` is a separate household.
 If an earlier installed test left an unbound root, keep it and use the separate
 `native_meny.bound_household.root` from discovery for a new signed-in MENY household. Pass its exact
 path as `--root` for initialization, subsequent calls, and release switches.
@@ -1265,6 +1265,44 @@ command remains incomplete. Inspect original state before any new operation;
 do not change UUIDs to repeat an uncertain effect. Later calls require the
 original private configuration, state, recipe database and ownership files.
 They do not initialize replacements when anything is missing.
+
+### Inspect an exact local MENY receipt
+
+When a reply is lost or the Dot reopens an older cloud workspace, look up
+the original command UUID with `receipt` before using any shopping command.
+For a checkout submit or edit, use the UUID of that command. A checkout ID
+from the earlier preparation identifies the preparation receipt. Send one
+line of JSON with only `request_id` on stdin.
+
+```sh
+"$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" native-meny receipt < receipt.jsonl
+```
+
+For `native-meny-connected`, also pass its discovered `--root`. This lookup
+uses the current verified planning program and leaves the native MENY program
+pin in place. For an existing standalone native root, use a verified release
+that provides the lookup with compatible Python:
+
+```sh
+"$python" -I -B "$release/clients/dots_session.py" receipt --root "$native_root" < receipt.jsonl
+```
+
+Read the terminal `core_result`. The lookup emits no browser request and
+leaves the household, program pin and original records in place.
+
+| Status | Meaning |
+| --- | --- |
+| `completed` | The exact local command saved a successful result. For example, `checkout_pending` means payment was still pending when that command ended. |
+| `failed` | The exact local command saved a failure. The retailer effect may still be unknown. |
+| `incomplete` | The exact local command directory exists but has no saved result. |
+| `not_found` | The command directory is absent from the verified local household. |
+| `unavailable` | The lookup could not verify the original household, installation, or command files. |
+
+Treat any returned merchant or Vipps evidence as historical. The lookup
+relies on the original command directory and checks the attempt identities
+available in its saved result. Restore the original journal and follow the
+same-attempt recovery below if the effect is uncertain. Absence from a local
+copy gives no permission to retry, clear a guard or report a payment outcome.
 
 ### Native browser requests over stdin/stdout
 
@@ -1916,9 +1954,10 @@ or a linked merchant order to resolve the checkout. An ordinary shop read
 after delivery cannot resolve those cases on its own.
 
 If the cloud computer shows an older installation and the original pending
-checkout is absent, recover the original household and its exact checkout
-journal before making another purchase. The absence of that record in the
-older copy leaves the original checkout outcome unknown.
+checkout is absent, use [the exact local receipt lookup](#inspect-an-exact-local-meny-receipt)
+with the submit command UUID. Recover the original household and its exact
+checkout journal before making another purchase. The absence of that record
+in the older copy leaves the original checkout outcome unknown.
 
 An older journal can retain the gateway fingerprint while missing the direct
 transition marker. Once the original
