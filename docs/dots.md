@@ -105,16 +105,16 @@ exact test order. MENY displayed **Bestillingen er kansellert** on the signed-in
 receipt, and the runner saved the terminal cancellation. A later independent
 receipt omitted the cancellation label. The order was absent from the active
 list and the ordinary cart was empty.
-In one test the Dot submitted checkout and sent a Vipps request that expired.
+In one test a Vipps request sent by the Dot expired.
 For a separate confirmed order, the test Dot traced its recorded Vipps click
-and sent request to the original MENY return. Independent signed-in reads
-confirmed the order reference from that return. The available records do not
-establish who pressed **Til betaling** for that order. In another test,
-automatic browser review stopped the instruction from Codex to start a real
-Vipps request. The available Dot records do not identify a refusal for an
-individual checkout button. Checkout with both clicks by the Dot on the same
-confirmed order, Dot-operated order updates, reductions and delivery moves
-have fixture coverage. An earlier interrupted cart operation
+and sent request to the original MENY return. Separate reads in the signed-in
+store confirmed the returned order reference. The available records do not
+establish who pressed **Til betaling** for that order. In another test, Codex
+reported that automatic browser review stopped its instruction to the Dot to
+start a real Vipps request. The available Dot records do not identify a
+refusal for an individual checkout button. Checkout with both clicks by the
+Dot on the same confirmed order, Dot-operated order updates, reductions and
+delivery moves have fixture coverage. An earlier interrupted cart operation
 kept its original journal through recovery.
 The pending cart guard still applies to native catalog and order `call` commands.
 If the original cloud browser tab is gone, use a [read-only observation](#current-meny-reads-while-a-write-is-pending)
@@ -1059,8 +1059,10 @@ quote you approved. For an update, also check the original order and the
 exact change. A changed quote needs your approval.
 
 - **Action approval.** Check which button and amount the request covers.
-  Approve it there if they match. A separate sign-in or connection request
-  needs its own response.
+  If they match, approve once after the Dot verifies that this step is
+  still unsent and no click is pending. If it may already have run, ask the
+  Dot to reconcile the original attempt. A separate sign-in or connection
+  request needs its own response.
 - **Private takeover.** Open the handoff offered for this step and select
   **Take over**. Verify the original MENY checkout, order update or unsent
   Vipps form and the amount. If you see an empty cart or a different page
