@@ -314,6 +314,10 @@ class RetailMcpClient:
         if timeout <= 0:
             raise RetailPreDispatchError(f"{self.label} operation deadline reached")
         provider_arguments = dict(arguments)
+        if self.provider == "oda" and tool in {"product_search", "recipe_search", "get_orders"} and "size" in provider_arguments:
+            size = provider_arguments["size"]
+            if type(size) is not int or not 1 <= size <= 20:
+                raise RetailPreDispatchError("Oda page size must be an integer from 1 to 20")
         translated_query = (
             self.provider == "mathem" and tool == "product_search"
             and provider_arguments.get("queries") == ["rapsolje"]

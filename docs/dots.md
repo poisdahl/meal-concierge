@@ -299,8 +299,12 @@ and can record the inactive window after the cutoff from fresh original-account
 evidence. If the original account is unverified, keep the original operation.
 
 Oda’s app supplies account and cart observations through the host. Use the
-shop for checkout and payment. The compatibility check used Oda’s published
-server contract for version `2.4.0`. [Official Oda MCP specification](https://oda.com/mcp/manifest/)
+shop for checkout and payment. Oda’s published MCP contract at version
+`2.5.0` includes the catalog, cart, delivery and order tools used here.
+Products can now include an optional `thumbnailUrl`. The same product ID,
+package, quantity and price determine the shopping review whether that
+thumbnail is present, null or omitted.
+[Official Oda MCP specification](https://oda.com/mcp/manifest/) · [Oda changelog](https://oda.com/mcp/changelog/)
 
 ##### Oda checkout and order handoff
 

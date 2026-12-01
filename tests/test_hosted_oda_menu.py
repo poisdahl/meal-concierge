@@ -158,6 +158,22 @@ class HostedOdaMenuTests(unittest.TestCase):
         self.assertEqual(applied["status"], "applied")
         return write, baseline, filled
 
+    def test_optional_product_thumbnail_preserves_search_and_cart_review(self):
+        reads = self.reads(self.begin())
+        catalog = reads["catalog"]
+        arguments = reads["catalog_arguments"]
+        observed_at = reads["products_observed_at"]
+        original_search = hosted_oda.product_search_views(catalog, arguments, observed_at)
+        basket = cart_data({PASTA: 2})
+        original_cart = menu.cart_snapshot(basket)
+        for thumbnail in (None, "https://example.invalid/pasta.jpg"):
+            with self.subTest(thumbnail=thumbnail):
+                for batch in catalog["result"]:
+                    batch["products"][0]["thumbnailUrl"] = thumbnail
+                basket["groups"][0]["items"][0]["product"]["thumbnailUrl"] = thumbnail
+                self.assertEqual(hosted_oda.product_search_views(catalog, arguments, observed_at), original_search)
+                self.assertEqual(menu.cart_snapshot(basket), original_cart)
+
     def test_verified_menu_cart_round_trip_preserves_prior_receipt_and_planning_state(self):
         saved = self.planning_file.read_bytes()
         menu_id, older_id = self.identifier, str(uuid.uuid4())

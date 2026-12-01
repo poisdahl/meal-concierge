@@ -99,6 +99,11 @@ shipped read-only preflight command; new imports use `retail_mcp`.
 The service checks the required tools through authenticated `initialize` and
 `tools/list` at startup. Missing tools or changed response shapes fail explicitly.
 
+Oda MCP version 2.5.0 accepts 1–20 results per page for product search,
+recipe search and order history. The direct client checks an explicit page
+size before contacting Oda. Checkout and payment take place in Oda's shop.
+[Oda MCP specification](https://oda.com/mcp/manifest/)
+
 Mathem prices are SEK; exact decimal prices and kronor displays are accepted,
 while estimated/from prices remain unavailable. Swedish `st` package counts
 normalize to the same package units used by the planner. Delivery references
