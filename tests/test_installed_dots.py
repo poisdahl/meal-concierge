@@ -168,7 +168,7 @@ class InstalledDotsTests(unittest.TestCase):
         self.assertEqual([reply["kind"] for reply in replies], ["core_ready", "core_result"])
         self.assertEqual(replies[-1]["status"], "completed")
         self.assertEqual(replies[-1]["observation_scope"], "historical")
-        self.assertFalse(replies[-1]["dispatch"])
+        self.assertNotIn("dispatch", replies[-1])
         self.assertEqual(installed_files(), before)
         self.assertEqual(self.native_call("receipt", {"request_id": identifier},
                                          root=self.home / "native-meny-connected")[0], 1)
@@ -199,7 +199,8 @@ class InstalledDotsTests(unittest.TestCase):
         install.write_json(self.home / "config.json", {})
         before = installed_files()
         code, replies = self.native_call("receipt", {"request_id": identifier})
-        self.assertEqual((code, replies[-1]["status"], replies[-1]["dispatch"]), (1, "unavailable", False))
+        self.assertEqual((code, replies[-1]["status"], replies[-1]["kind"]), (1, "unavailable", "core_result"))
+        self.assertNotIn("dispatch", replies[-1])
         self.assertEqual(installed_files(), before)
 
     def test_connected_sibling_keeps_old_unbound_household_and_pins_both_programs(self):

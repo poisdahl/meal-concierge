@@ -55,13 +55,16 @@ read frames and read the first displayed receipt only if requested. Present
 the results as current rendered observations. Preserve the original pending
 operation and its disabled write policy.
 
-If the native MENY submit or edit reply is lost, use the discovered
+If a native MENY checkout, edit or cancellation reply is lost, use the discovered
 `native-meny receipt` action with `{"request_id":"the original command UUID"}`
-on stdin. Use the exact same installed `--home` and any discovered `--root`
-for that household. Read the exact local receipt without issuing any browser
-request. `completed` is the recorded command ending. `incomplete` or
-`not_found` leaves the store outcome unresolved. Restore the original journal
-and follow same-attempt recovery to resolve it.
+on stdin. Use that household's original `--home` and any discovered `--root`.
+Use the UUID of the actual submission or cancellation command. A checkout ID
+from preparation points to the preparation receipt. `completed` and `failed`
+report the saved command ending. `checkout_pending` is historical, and omitted
+click or Vipps fields provide no evidence about those actions. `incomplete`,
+`not_found` and `unavailable` leave the merchant effect unresolved. A receipt
+grants no new submit or reset authority. If the effect may be uncertain, follow
+read-only reconciliation of the original attempt with its exact identity.
 
 An ordinary native MENY `ensure` or `clear` frame can advertise a pre-click
 stop result. Return it only for the original live frame when no click has

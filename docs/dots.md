@@ -1250,7 +1250,9 @@ Use the same launcher prefix and the discovered `receipt`, `observe`,
 `inspect-cart`, `rebind-tab` or `reset-legacy-cart` action for the recovery
 protocols below. For a standalone root created before the installed command,
 keep using its original retained `clients/dots_session.py` and compatible
-Python for shopping commands. A new `native-meny init` is a separate household.
+Python. Use the verified current release for `receipt`,
+`recover-expired-checkout` and `recover-checkout-tab` as described below.
+A new `native-meny init` is a separate household.
 If an earlier installed test left an unbound root, keep it and use the separate
 `native_meny.bound_household.root` from discovery for a new signed-in MENY household. Pass its exact
 path as `--root` for initialization, subsequent calls, and release switches.
@@ -1259,12 +1261,12 @@ request with its original JSON. Restore the original records for an older
 partial root whose configuration or state files are missing.
 
 The request uses the existing [core contracts](reference.md). A command's
-intent is saved before execution. Reusing its UUID and identical input returns
-the saved result without replay; changed input conflicts. An interrupted
-command remains incomplete. Inspect original state before any new operation;
-do not change UUIDs to repeat an uncertain effect. Later calls require the
-original private configuration, state, recipe database and ownership files.
-They do not initialize replacements when anything is missing.
+intent is saved before execution. When that intent is present, reusing its
+UUID and identical input returns a saved result without replay. A changed
+input conflicts, and an interrupted command remains incomplete. Without the
+original intent, `call` can start a new command. Use `receipt` first to inspect
+an uncertain action. Later calls require the original private configuration,
+state, recipe database and ownership files.
 
 ### Inspect an exact local MENY receipt
 
@@ -1296,13 +1298,18 @@ leaves the household, program pin and original records in place.
 | `failed` | The exact local command saved a failure. The retailer effect may still be unknown. |
 | `incomplete` | The exact local command directory exists but has no saved result. |
 | `not_found` | The command directory is absent from the verified local household. |
-| `unavailable` | The lookup could not verify the original household, installation, or command files. |
+| `unavailable` | The original household, installation, or command files could not be verified. A command still holding a lock also returns this status. |
 
 Treat any returned merchant or Vipps evidence as historical. The lookup
 relies on the original command directory and checks the attempt identities
-available in its saved result. Restore the original journal and follow the
-same-attempt recovery below if the effect is uncertain. Absence from a local
-copy gives no permission to retry, clear a guard or report a payment outcome.
+available in its saved result. Omitted click or Vipps fields leave that
+evidence unreported. A cancellation receipt records the merchant status.
+Refunds and authorization releases require separate evidence. If a command is
+running, wait for it to finish before inspecting again. If the effect remains
+uncertain, recover the original journal and follow the original attempt's
+reconciliation. A fresh read-only reconciliation command uses a fresh command
+UUID and refers to the original checkout, edit or cancellation. A receipt
+cannot authorize a repeat submission or a guard reset.
 
 ### Native browser requests over stdin/stdout
 

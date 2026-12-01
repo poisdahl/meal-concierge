@@ -2211,9 +2211,9 @@ raise SystemExit(client.main())
 
         return host
 
-    def prepare_native_meny_cancellation(self, host):
+    def prepare_native_meny_cancellation(self, host, command_id=None):
         request = {"operation": "orders", "action": "cancel_prepare", "order_id": "123456"}
-        code, review = self.call(request, host=host)
+        code, review = self.call(request, command_id, host)
         self.assertEqual(code, 0, review)
         self.assertTrue(review["result"]["confirmation_required"])
         self.assertFalse(review["result"]["dispatch"])
@@ -2222,7 +2222,8 @@ raise SystemExit(client.main())
 
     def test_native_meny_cancel_reuses_shared_journal_and_replays_only_exact_receipt(self):
         host = self.native_meny_cancellation_host(eventual="Bestillingen er kansellert")
-        request = self.prepare_native_meny_cancellation(host)
+        preview_id = str(uuid.uuid4())
+        request = self.prepare_native_meny_cancellation(host, preview_id)
         command_id = str(uuid.uuid4())
         code, result = self.call(request, command_id, host)
         self.assertEqual(code, 0, result)
@@ -2235,6 +2236,32 @@ raise SystemExit(client.main())
         self.assertTrue(receipt["cancelled"])
         self.assertNotIn("order_id", receipt)
         self.assertNotIn("payment_resolution", receipt)
+        self.assertEqual(len(self.frames), before)
+        preview_path = self.root / "calls" / preview_id / "result.json"
+        confirmation_path = self.root / "calls" / command_id / "result.json"
+        preview_result = preview_path.read_bytes()
+        confirmation_result = confirmation_path.read_bytes()
+        code, preview = self.run_session("receipt", {"request_id": preview_id})
+        self.assertEqual((code, preview["status"]), (0, "completed"))
+        self.assertNotIn("confirmation_id", preview)
+        for path, value, identifier in ((preview_path, confirmation_result, preview_id),
+                                        (confirmation_path, preview_result, command_id)):
+            original = path.read_bytes()
+            path.write_bytes(value)
+            code, mixed = self.run_session("receipt", {"request_id": identifier})
+            self.assertEqual((code, mixed["status"]), (1, "unavailable"))
+            self.assertNotIn("cancelled", mixed)
+            path.write_bytes(original)
+        stopped = {"ok": True, "result": {"status": "not_dispatched", "cancelled": False}}
+        confirmation_path.write_text(json.dumps(stopped))
+        code, unmatched = self.run_session("receipt", {"request_id": command_id})
+        self.assertEqual((code, unmatched["status"]), (1, "unavailable"))
+        self.assertNotIn("recorded_status", unmatched)
+        contradictory = json.loads(confirmation_result)
+        contradictory["result"]["status"] = "cancellation_outcome_unknown"
+        confirmation_path.write_text(json.dumps(contradictory))
+        self.assertEqual(self.run_session("receipt", {"request_id": command_id})[1]["status"], "unavailable")
+        confirmation_path.write_bytes(confirmation_result)
         self.assertEqual(len(self.frames), before)
         self.assertIsNone(self.state()["pending_cancellation"])
         self.assertEqual(sum(f["effect"] == "order_cancellation" for f in self.frames), 1)
@@ -2443,13 +2470,24 @@ raise SystemExit(client.main())
         (self.root / "state/state.json").write_text(json.dumps(state))
 
         self.frames.clear()
-        code, observed = self.call({**request, "action": "cancel_reconcile"}, host=self.canonical_order_layout_host)
+        observation_id = str(uuid.uuid4())
+        code, observed = self.call({**request, "action": "cancel_reconcile"}, observation_id, self.canonical_order_layout_host)
         self.assertEqual(code, 0, observed)
         self.assertEqual(observed["result"]["observation_scope"], "fresh")
         self.assertEqual(observed["result"]["merchant_confirmation"], historical_notice)
         self.assertEqual(observed["result"]["tracking"]["status"], "confirmed")
         self.assertIsNone(observed["result"]["cancelled"])
         self.assertFalse(observed["result"]["dispatch"])
+        self.assertEqual([frame["operation"] for frame in self.frames], ["get_order"])
+        code, ambiguous = self.run_session("receipt", {"request_id": observation_id})
+        self.assertEqual((code, ambiguous["recorded_status"]), (0, "cancellation_outcome_unknown"))
+        self.assertNotIn("cancelled", ambiguous)
+        self.assertEqual(ambiguous["merchant_confirmation"]["observation_scope"], "historical")
+        observation_path = self.root / "calls" / observation_id / "result.json"
+        wrong = json.loads(observation_path.read_bytes())
+        wrong["result"]["tracking"]["order_id"] = "222222"
+        observation_path.write_text(json.dumps(wrong))
+        self.assertEqual(self.run_session("receipt", {"request_id": observation_id})[1]["status"], "unavailable")
         self.assertEqual([frame["operation"] for frame in self.frames], ["get_order"])
 
         def cancelled(frame):
@@ -2909,6 +2947,8 @@ raise SystemExit(client.main())
         return live, host
 
     def test_native_receipt_distinguishes_missing_incomplete_and_corrupt_without_writing(self):
+        from clients import dots
+
         identifier = str(uuid.uuid4())
         query = {"request_id": identifier}
         run = self.root / "calls" / identifier
@@ -2917,7 +2957,7 @@ raise SystemExit(client.main())
         frames = list(self.frames)
         before = self.files()
         code, missing = self.run_session("receipt", query)
-        self.assertEqual((code, missing), (1, {"kind": "core_result", "ok": False, "dispatch": False,
+        self.assertEqual((code, missing), (1, {"kind": "core_result", "ok": False,
                                                "request_id": identifier, "status": "not_found"}))
         self.assertEqual(self.files(), before)
         self.assertFalse(run.exists())
@@ -2940,8 +2980,12 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         config = self.state()["native_config_sha256"]
         intent = run / "intent.json"
         request = {"operation": "checkout", "action": "submit_native"}
-        intent.write_text(json.dumps({"config_sha256": config, "input": {**query, "request": request}}))
+        intent_data = dots.encoded({"config_sha256": config, "input": {**query, "request": request}})
+        intent.write_bytes(intent_data)
         self.assertEqual(self.run_session("receipt", query)[1]["status"], "incomplete")
+        intent.write_bytes(intent_data + b"\n")
+        self.assertEqual(self.run_session("receipt", query)[1]["status"], "unavailable")
+        intent.write_bytes(intent_data)
         ending = run / "result.json"
         ending.write_text("{\"ok\":true,\"result\":[]}")
         self.assertEqual(self.run_session("receipt", query)[1]["status"], "unavailable")
@@ -2990,7 +3034,7 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         frames = list(self.frames)
         before = self.files()
         code, stored = self.run_session("receipt", {"request_id": submit_id})
-        self.assertEqual((code, stored), (0, {"kind": "core_result", "ok": True, "dispatch": False,
+        self.assertEqual((code, stored), (0, {"kind": "core_result", "ok": True,
                                              "request_id": submit_id, "status": "completed",
                                              "operation": "checkout", "action": "submit_native",
                                              "observation_scope": "historical", "recorded_status": "checkout_pending",
@@ -2998,13 +3042,15 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
                                              "vipps_dispatch": {"status": "no_permit_recorded"},
                                              "vipps_request_observed": False}))
         code, failed = self.run_session("receipt", {"request_id": failed_id})
-        self.assertEqual((code, failed), (1, {"kind": "core_result", "ok": False, "dispatch": False,
+        self.assertEqual((code, failed), (1, {"kind": "core_result", "ok": False,
                                              "request_id": failed_id, "status": "failed",
                                              "operation": "checkout", "action": "submit_native",
                                              "observation_scope": "historical"}))
         _, preparation = self.run_session("receipt", {"request_id": review["checkout_id"]})
         self.assertEqual(preparation["recorded_status"], "checkout_review")
-        self.assertEqual(preparation["merchant_dispatch"], {"status": "no_permit_recorded"})
+        stages = ("merchant_dispatch", "vipps_dispatch", "vipps_request_observed")
+        for stage in stages:
+            self.assertNotIn(stage, preparation)
         self.assertEqual(live["merchant_clicks"], 1)
         self.assertEqual(live["phone_clicks"], 0)
         self.assertEqual(self.frames, frames)
@@ -3029,6 +3075,23 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         self.assertEqual((code, rejected["status"]), (1, "unavailable"))
         self.assertNotIn("merchant_dispatch", rejected)
         self.assertNotIn(empty_id, json.dumps(rejected))
+        legacy = json.loads(original_result)
+        for stage in stages:
+            del legacy["result"][stage]
+        result_path.write_text(json.dumps(legacy))
+        code, unreported = self.run_session("receipt", {"request_id": submit_id})
+        self.assertEqual((code, unreported["recorded_status"]), (0, "checkout_pending"))
+        self.assertNotIn("merchant_dispatch", unreported)
+        for field, value in (("checkout_id", None), ("merchant_dispatch", {"status": "synthetic_unknown"})):
+            invalid = json.loads(original_result)
+            if value is None:
+                del invalid["result"][field]
+            else:
+                invalid["result"][field] = value
+            result_path.write_text(json.dumps(invalid))
+            code, rejected = self.run_session("receipt", {"request_id": submit_id})
+            self.assertEqual((code, rejected["status"]), (1, "unavailable"))
+            self.assertNotIn("merchant_dispatch", rejected)
         self.assertEqual(self.frames, frames)
 
     def test_native_meny_checkout_fences_lost_clicks_and_reads_the_exact_original(self):
@@ -5179,7 +5242,7 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         self.assertEqual(code, 0, receipt)
         self.assertEqual(receipt["recorded_status"], "edit_observed")
         self.assertTrue(receipt["original_confirmation_seen"])
-        self.assertFalse(receipt["dispatch"])
+        self.assertNotIn("dispatch", receipt)
         self.assertNotIn("edit_id", receipt)
         self.assertEqual(len(self.frames), frame_count)
 

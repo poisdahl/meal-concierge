@@ -1758,16 +1758,33 @@ def receipt_evidence(request, outcome, identifier, binding):
         account = binding.get("account_sha256")
         if "order_id" in payload and payload["order_id"] != order:
             raise ValueError("saved cancellation belongs to another order")
-        if action != "cancel_prepare" and "confirmation_id" in payload and payload["confirmation_id"] != token:
+        if action == "cancel_prepare":
+            if {"status", "cancelled", "merchant_confirmation"} & payload.keys():
+                raise ValueError("saved cancellation preparation contains a later outcome")
+            if outcome["ok"] and type(payload.get("available")) is not bool:
+                raise ValueError("saved cancellation preparation has no availability result")
+            return evidence
+        if {"available", "confirmation_required", "confirmation_policy"} & payload.keys():
+            raise ValueError("saved cancellation outcome belongs to preparation")
+        if "confirmation_id" in payload and payload["confirmation_id"] != token:
             raise ValueError("saved cancellation belongs to another attempt")
-        if status in ("cancellation_outcome_unknown", "not_dispatched"):
+        matches_attempt = token and payload.get("confirmation_id") == token and payload.get("order_id") == order
+        cancelled = payload.get("cancelled")
+        if status == "cancellation_outcome_unknown" and outcome["ok"] and cancelled is None:
+            tracking = payload.get("tracking")
+            if isinstance(tracking, dict) and "order_id" in tracking:
+                if tracking["order_id"] != order:
+                    raise ValueError("saved cancellation read belongs to another order")
+                evidence["recorded_status"] = status
+        elif status in ("not_dispatched", "delivered") and outcome["ok"] and matches_attempt and cancelled is False:
             evidence["recorded_status"] = status
-        if (outcome["ok"] and action != "cancel_prepare" and token and payload.get("confirmation_id") == token
-                and payload.get("order_id") == order and payload.get("cancelled") is True):
+        elif status is None and outcome["ok"] and matches_attempt and cancelled is True:
             evidence["cancelled"] = True
+        elif status is not None or cancelled is True or (cancelled is not None and type(cancelled) is not bool):
+            raise ValueError("saved cancellation ending contradicts its attempt or status")
         confirmation = payload.get("merchant_confirmation")
         if confirmation is not None:
-            if (action == "cancel_prepare" or not isinstance(confirmation, dict)
+            if (status == "not_dispatched" or not isinstance(confirmation, dict)
                     or confirmation.get("message") != dots_meny_cancellation.CONFIRMATION_MESSAGE):
                 raise ValueError("saved cancellation notice contradicts its command")
             # The native runner validates the account before saving the receipt path and observation time.
@@ -1815,28 +1832,36 @@ def receipt_evidence(request, outcome, identifier, binding):
     expected = identifier if preparing else request.get(identity)
     if identity in payload and payload[identity] != expected:
         raise ValueError("saved payment result belongs to another attempt")
+    stages = (("merchant_dispatch", (merchant_control,)), ("vipps_dispatch", dots_meny_payment.PHONE_LABELS))
+    observations = ("vipps_request_observed", "original_confirmation_seen") if identity == "edit_id" else ("vipps_request_observed",)
     if not expected or payload.get(identity) != expected:
+        if any(field in payload for field, _ in stages) or any(field in payload for field in observations):
+            raise ValueError("saved payment evidence lacks the original attempt identity")
         return evidence
     if status is not None:
         evidence["recorded_status"] = status
-    if identity == "edit_id" and type(payload.get("original_confirmation_seen")) is bool:
-        if preparing and payload["original_confirmation_seen"]:
-            raise ValueError("saved edit creation cannot have a merchant confirmation")
-        evidence["original_confirmation_seen"] = payload["original_confirmation_seen"]
-    for field, controls in (("merchant_dispatch", (merchant_control,)), ("vipps_dispatch", dots_meny_payment.PHONE_LABELS)):
-        stage = payload.get(field)
-        if isinstance(stage, dict) and stage.get("status") in (
+    for field, controls in stages:
+        if field not in payload:
+            continue
+        stage = payload[field]
+        if not isinstance(stage, dict) or stage.get("status") not in (
             "no_permit_recorded", "click_acknowledged", "stopped_before_click", "outcome_unknown"
         ):
-            if preparing and stage["status"] != "no_permit_recorded":
+            raise ValueError("unrecognized saved payment stage")
+        if "reviewed_control" in stage and stage["reviewed_control"] not in controls:
+            raise ValueError("saved payment stage refers to another control")
+        if preparing:
+            if stage["status"] != "no_permit_recorded" or "reviewed_control" in stage:
                 raise ValueError("saved preparation cannot have a payment permit")
-            evidence[field] = {"status": stage["status"]}
-            if stage.get("reviewed_control") in controls:
-                evidence[field]["reviewed_control"] = stage["reviewed_control"]
-    if type(payload.get("vipps_request_observed")) is bool:
-        if preparing and payload["vipps_request_observed"]:
-            raise ValueError("saved preparation cannot have a Vipps request")
-        evidence["vipps_request_observed"] = payload["vipps_request_observed"]
+        else:
+            evidence[field] = {key: stage[key] for key in ("status", "reviewed_control") if key in stage}
+    for field in observations:
+        if field not in payload:
+            continue
+        if type(payload[field]) is not bool or (preparing and payload[field]):
+            raise ValueError("saved payment observation contradicts its command")
+        if not preparing:
+            evidence[field] = payload[field]
     return evidence
 
 
@@ -1846,7 +1871,7 @@ def command_receipt(root, value):
     identifier = value["request_id"]
     if not isinstance(identifier, str) or re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", identifier) is None:
         raise ValueError("request_id must be a canonical UUID")
-    result = {"request_id": identifier, "dispatch": False}
+    result = {"request_id": identifier}
     try:
         return {**result, **inspect_command_receipt(root, identifier)}
     except (HouseholdError, OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError):
@@ -1881,6 +1906,8 @@ def inspect_command_receipt(root, identifier):
             raise ValueError("saved result has no original command intent")
         intent = on_demand._json(intent_data)
         dots.object_fields(intent, {"input", "config_sha256"}, {"input", "config_sha256"})
+        if intent_data != dots.encoded(intent):
+            raise ValueError("original command intent is not in its stored format")
         original = intent["input"]
         dots.object_fields(original, {"request_id", "request"}, {"request_id", "request"})
         if (original["request_id"] != identifier or not isinstance(original["request"], dict)

@@ -472,7 +472,7 @@ def main():
         value, code = execute(options)
     except (SystemExit, OSError, RuntimeError, ValueError, argparse.ArgumentTypeError, KeyError, TypeError, AttributeError) as exc:
         if options.action == "native-meny" and options.native_action == "receipt":
-            value = {"ok": False, "status": "unavailable", "dispatch": False,
+            value = {"kind": "core_result", "ok": False, "status": "unavailable",
                      "error": "The original planning installation or ready MENY program pin could not be verified."}
         elif isinstance(exc, (KeyError, TypeError, AttributeError)):
             raise
