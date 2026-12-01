@@ -1265,8 +1265,10 @@ intent is saved before execution. When that intent is present, reusing its
 UUID and identical input returns a saved result without replay. A changed
 input conflicts, and an interrupted command remains incomplete. Without the
 original intent, `call` can start a new command. Use `receipt` first to inspect
-an uncertain action. Later calls require the original private configuration,
-state, recipe database and ownership files.
+an uncertain action. If the intent or receipt is missing, preserve the guard
+and resolve the original attempt before repeating a checkout, edit or
+cancellation under any UUID. Later calls require the original private
+configuration, state, recipe database and ownership files.
 
 ### Inspect an exact local MENY receipt
 
@@ -1303,13 +1305,16 @@ leaves the household, program pin and original records in place.
 Treat any returned merchant or Vipps evidence as historical. The lookup
 relies on the original command directory and checks the attempt identities
 available in its saved result. Omitted click or Vipps fields leave that
-evidence unreported. A cancellation receipt records the merchant status.
-Refunds and authorization releases require separate evidence. If a command is
-running, wait for it to finish before inspecting again. If the effect remains
-uncertain, recover the original journal and follow the original attempt's
-reconciliation. A fresh read-only reconciliation command uses a fresh command
-UUID and refers to the original checkout, edit or cancellation. A receipt
-cannot authorize a repeat submission or a guard reset.
+evidence unreported. For cancellation, `cancelled:true` records affirmative
+merchant readback. The `recorded_status` values `delivered` and `not_dispatched`
+record a delivered order and a stop before the final cancellation click,
+respectively. A message from the merchant or a generic command ending leaves
+the cancellation outcome unresolved. Refunds and authorization releases need
+separate evidence. If a command is running, wait for it to finish before
+inspecting again. If the effect remains uncertain, recover the original
+journal and follow its reconciliation. A fresh read-only reconciliation command
+uses a fresh command UUID and refers to the original checkout, edit or
+cancellation.
 
 ### Native browser requests over stdin/stdout
 
