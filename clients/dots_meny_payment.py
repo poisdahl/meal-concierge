@@ -197,11 +197,24 @@ def phone(host, key, record, attempt_id, expected_ore, expires, *, resume_verifi
     }, min(deadline, observed + timedelta(seconds=45)))
 
 
+def dispatch_receipt(stage):
+    if "call_id" not in stage:
+        return {"status": "no_permit_recorded"}
+    endings = {"dispatched": "click_acknowledged", "not_dispatched": "stopped_before_click"}
+    receipt = {"status": endings.get(stage.get("ending"), "outcome_unknown")}
+    if "reviewed_control" in stage:
+        receipt["reviewed_control"] = stage["reviewed_control"]
+    return receipt
+
+
 def view(record):
-    merchant, phone_stage = record.get("merchant") or {}, record.get("phone") or {}
+    merchant = dispatch_receipt(record.get("merchant") or {})
+    phone_stage = record.get("phone") or {}
+    phone = dispatch_receipt(phone_stage)
     return {**delivery.EVIDENCE, "dispatch": False,
-            "merchant_click_acknowledged": merchant.get("ending") == "dispatched",
-            "vipps_click_acknowledged": phone_stage.get("ending") == "dispatched",
+            "merchant_dispatch": merchant, "vipps_dispatch": phone,
+            "merchant_click_acknowledged": merchant["status"] == "click_acknowledged",
+            "vipps_click_acknowledged": phone["status"] == "click_acknowledged",
             "vipps_request_observed": "request_observed_at" in phone_stage}
 
 

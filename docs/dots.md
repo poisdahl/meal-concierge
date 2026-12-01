@@ -1702,11 +1702,12 @@ takeover, use its private handoff on the original verified tab.
 3. The fresh `submit_meny_checkout` frame authorizes one native click before
    `expires_at`. Recheck the original account, tab, active hold, complete quote,
    and unique control on the reviewed shop page immediately before clicking.
-   Start a native checkout report when supported. Return `{"dispatched":true}`
-   only after the click, or the frame's exact stop-before-click result with
-   affirmative evidence no delayed click can still happen. If that reply is
-   lost, a report ID alone cannot establish who pressed the button. Use the
-   original browser evidence and reconcile the same attempt.
+   If the browser provides a native action report, keep the original click
+   event linked to this frame in the private household. Reply promptly with
+   `{"dispatched":true}` only after the Dot clicked. Use the frame's exact
+   stop-before-click result when the host verifies no click was issued or
+   could still happen. If the reply is lost, reconcile the same attempt.
+   A report ID alone cannot establish who pressed the button.
 4. Use `checkout.request_vipps` with the original `checkout_id` when the
    merchant directly opened the official MENY Vipps form in the same tab.
    For `observe_meny_vipps_form`, supply the observed official `origin` and
@@ -1760,6 +1761,26 @@ authorizes just the increase. Pass `edit_id`, `approved_phone_amount_ore` and
 control. Reconcile the exact existing order afterward. For a merchant update
 confirmation also require `visible_update_ack: true` on the original
 confirmation or receipt page.
+
+Checkout, edit and pending-checkout inspection report the merchant button in
+`merchant_dispatch` and the Vipps button in `vipps_dispatch`. Each describes
+the original Dot attempt saved in the private household:
+
+| Status | What the runner recorded |
+| --- | --- |
+| `no_permit_recorded` | It has no one-use permit for this stage. The owner may still have acted in a private handoff. |
+| `stopped_before_click` | The host confirmed the Dot stopped before clicking and had no click queued. |
+| `outcome_unknown` | A permit was recorded and its ending is missing or unknown. Reconcile the original attempt. |
+| `click_acknowledged` | The host acknowledged the Dot's click on the original frame. |
+
+`reviewed_control` is the exact button label the runner checked before issuing
+that permit. Older journals can lack the label. A confirmed order or an
+observed Vipps request can coexist with an unknown click outcome. On an edit,
+`original_confirmation_seen` reports whether the original merchant update
+acknowledgement was observed. After restart, reconciling the current terminal
+edit reads that flag from its journal. For a completed edit that a later edit
+has replaced, reopen the original reconciliation command's receipt. Older
+command receipts can predate these fields.
 
 If the runner reports that the MENY payment permit expired before native
 dispatch, it retained the prior checkout or edit state and any earlier

@@ -378,8 +378,8 @@ def output(record, **extra):
     return {"status": record["status"], "edit_id": record["edit_id"], "order_id": original["order_id"],
             "slot_ref": original["slot_ref"], "cutoff_at": original["cutoff_at"],
             "original_reservation_ore": original["reservation_ore"],
-            "original_product_subtotal_ore": original["product_subtotal_ore"], "dispatch": False,
-            **payment.view(record), **stopped,
+            "original_product_subtotal_ore": original["product_subtotal_ore"],
+            **payment.view(record), **stopped, "original_confirmation_seen": has_update_ack(record),
             **{key: record[key] for key in ("quote", "review_id", "review_digest", "expires_at",
                                                                 "receipt_product_subtotal_ore", "discrepancy",
                                                                 "reduction_target_verified", "archive_review")
@@ -633,7 +633,6 @@ def reconcile_discrepancy(store, record, observed, accepted, *, items_match, amo
         updated["status"] = "edit_original_order_delivered" if delivered else "edit_acknowledged_with_drift"
         replace(store, record, updated)
         return output(updated, observed=False, discrepancy_current=True, discrepancy_accepted=True,
-                      original_confirmation_seen=has_update_ack(updated),
                       items_match=items_match, amounts_match=amounts_match)
     if previous != discrepancy:
         replace(store, record, updated)
@@ -724,5 +723,4 @@ def reconcile(host, store, record, action, accepted):
     if ending == "edit_observed":
         updated["receipt_product_subtotal_ore"] = subtotal
     replace(store, record, updated)
-    return output(updated, observed=ending == "edit_observed",
-                  original_confirmation_seen=has_update_ack(updated))
+    return output(updated, observed=ending == "edit_observed")

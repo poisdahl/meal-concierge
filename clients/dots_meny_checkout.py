@@ -169,14 +169,13 @@ def inspect_pending(host, record, request):
     added = len(orders) - len(original_orders)
     anchor_intact = added >= 0 and orders[added:] == original_orders
     phone = record.get("phone") or {}
-    return {"status": "checkout_pending", "checkout_id": record["checkout_id"], "observation_scope": "fresh",
-            "observed_at": observed.isoformat(), "dispatch": False,
+    return {**payment.view(record), "status": "checkout_pending", "checkout_id": record["checkout_id"],
+            "observation_scope": "fresh", "observed_at": observed.isoformat(),
             "history_anchor_intact": anchor_intact, "complete_history_unchanged": orders == original_orders,
             "candidate_count": added if anchor_intact else None,
             "original_cart_unchanged": cart_digest(cart) == merchant["original_cart_sha256"],
             "original_address_unchanged": address["address_sha256"] == record["quote"]["address_sha256"],
-            "merchant_click_acknowledged": merchant.get("ending") == "dispatched", "phone_permit_issued": "call_id" in phone,
-            "vipps_request_observed": "request_observed_at" in phone,
+            "phone_permit_issued": "call_id" in phone,
             "unattributed_vipps_waiting_recorded": "unattributed_waiting_observed_at" in phone,
             "gateway_location_recorded": (edit.fingerprint(record.get("gateway_location_sha256"))
                                           or edit.fingerprint(phone.get("location_sha256"))),

@@ -172,6 +172,9 @@ exact calendar window and obtain reservation approval before
 installed MENY Vipps protocol. When Dots requires owner takeover, use the
 private handoff for the same verified checkout. Check the fresh exact merchant
 receipt after control returns and reconcile the original native attempt.
+When reporting who clicked, read `merchant_dispatch` and `vipps_dispatch` for
+that attempt. An unknown ending stays unknown even if MENY confirms the order.
+Report a sent Vipps request and the merchant's confirmation separately.
 For one eligible order edit, use `orders.change_begin`, `change_review`,
 `change_submit` and `change_reconcile`. Bind the original product before a
 reduction and obtain approval for the exact slot before moving delivery. Use

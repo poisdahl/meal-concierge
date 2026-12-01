@@ -2734,6 +2734,8 @@ raise SystemExit(client.main())
         code, prepared = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)
         self.assertEqual(code, 0, prepared)
         review = prepared["result"]
+        self.assertEqual(review["merchant_dispatch"], {"status": "no_permit_recorded"})
+        self.assertEqual(review["vipps_dispatch"], {"status": "no_permit_recorded"})
         ref = {"operation": "checkout", "checkout_id": review["checkout_id"]}
         submit = {**ref, "action": "submit_native", "review_digest": review["review_digest"],
                   "approved_reservation_ore": 6900}
@@ -2769,6 +2771,10 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, waiting)
         self.assertTrue(waiting["result"]["vipps_request_observed"])
         self.assertFalse(waiting["result"]["vipps_click_acknowledged"])
+        self.assertEqual(waiting["result"]["merchant_dispatch"],
+                         {"status": "outcome_unknown", "reviewed_control": "Til betaling"})
+        self.assertEqual(waiting["result"]["vipps_dispatch"],
+                         {"status": "outcome_unknown", "reviewed_control": "Continue to pay with Vipps"})
         live.update(phase="merchant_confirmed", order_id="123456")
         self.assertEqual(self.call(reconcile, host=host)[0], 1)
         self.assertNotIn("order_id", self.state()["native_meny_checkout"])
@@ -2781,6 +2787,13 @@ raise SystemExit(client.main())
         self.assertEqual(confirmed["result"]["status"], "checkout_confirmed")
         self.assertFalse(confirmed["result"]["dispatch"])
         self.assertIsNone(self.state()["pending_checkout"])
+        before = len(self.frames)
+        code, historical = self.call(reconcile, host=host)
+        self.assertEqual(code, 0, historical)
+        self.assertEqual(historical["result"]["observation_scope"], "historical")
+        for stage in ("merchant_dispatch", "vipps_dispatch"):
+            self.assertEqual(historical["result"][stage], waiting["result"][stage])
+        self.assertEqual(len(self.frames), before)
 
     def test_native_meny_checkout_owner_can_finish_original_form_after_phone_stop(self):
         live, ordinary = self.native_checkout_host()
@@ -2814,6 +2827,10 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, confirmed)
         self.assertEqual(confirmed["result"]["status"], "checkout_confirmed")
         self.assertFalse(confirmed["result"]["vipps_click_acknowledged"])
+        self.assertEqual(confirmed["result"]["merchant_dispatch"],
+                         {"status": "click_acknowledged", "reviewed_control": "Til betaling"})
+        self.assertEqual(confirmed["result"]["vipps_dispatch"],
+                         {"status": "stopped_before_click", "reviewed_control": "Continue to pay with Vipps"})
         self.assertEqual([frame["operation"] for frame in self.frames[len(before):]],
                          ["observe_meny_payment_outcome", "read_meny_checkout_receipt"])
         self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 0))
@@ -3188,6 +3205,8 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, historical)
         self.assertEqual(historical["result"]["observation_scope"], "historical")
         self.assertEqual(historical["result"]["payment_outcome"], "unknown")
+        for stage in ("merchant_dispatch", "vipps_dispatch"):
+            self.assertEqual(historical["result"][stage], closed["result"][stage])
         self.assertEqual(len(self.frames), before)
 
     def test_native_meny_checkout_inspect_pending_preserves_original_guard(self):
@@ -3249,6 +3268,9 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, reply)
         expected = {"status": "checkout_pending", "checkout_id": ref["checkout_id"], "observation_scope": "fresh",
                     "observed_at": live["last_cart_observed"],
+                    "evidence_kind": "host_attested_rendered_ui", "backend_freshness": "unverified",
+                    "merchant_dispatch": {"status": "outcome_unknown", "reviewed_control": "Til betaling"},
+                    "vipps_dispatch": {"status": "no_permit_recorded"}, "vipps_click_acknowledged": False,
                     "dispatch": False, "history_anchor_intact": True, "complete_history_unchanged": True, "candidate_count": 0,
                     "original_cart_unchanged": True, "original_address_unchanged": True, "merchant_click_acknowledged": False,
                     "phone_permit_issued": False, "vipps_request_observed": False, "unattributed_vipps_waiting_recorded": False,
@@ -4264,6 +4286,29 @@ raise SystemExit(client.main())
         self.assertTrue(confirmed["result"]["original_confirmation_seen"])
         self.assertIsNone(self.state()["pending_checkout"])
         self.assertEqual(actions, ["submit_meny_edit", "send_meny_vipps_request"])
+        before = len(self.frames)
+        code, historical = self.call(read, host=host)
+        self.assertEqual(code, 0, historical)
+        result = historical["result"]
+        self.assertEqual(result["observation_scope"], "historical")
+        self.assertTrue(result["original_confirmation_seen"])
+        self.assertEqual(result["merchant_dispatch"], {"status": "click_acknowledged", "reviewed_control": "Send oppdatering"})
+        self.assertEqual(result["vipps_dispatch"], {"status": "click_acknowledged", "reviewed_control": "Next"})
+
+        # Older journals may retain a timestamp without the explicit update acknowledgement or control names.
+        legacy = self.state()
+        edit = legacy["native_meny_edit"]
+        self.assertIn("confirmation_observed_at", edit)
+        del edit["confirmation_visible_update"]
+        del edit["merchant"]["reviewed_control"]
+        del edit["phone"]["reviewed_control"]
+        (self.root / "state/state.json").write_text(json.dumps(legacy))
+        code, historical = self.call(read, host=host)
+        self.assertEqual(code, 0, historical)
+        self.assertFalse(historical["result"]["original_confirmation_seen"])
+        for stage in ("merchant_dispatch", "vipps_dispatch"):
+            self.assertEqual(historical["result"][stage], {"status": "click_acknowledged"})
+        self.assertEqual(len(self.frames), before)
 
     def test_native_meny_edit_merchant_stop_can_hand_off_only_the_same_unexpired_review(self):
         request, review, live, read_host = self.begin_meny_edit()
@@ -4359,6 +4404,9 @@ raise SystemExit(client.main())
         self.assertNotIn("merchant_stopped_before_click", completed["result"])
         self.assertFalse(completed["result"]["merchant_click_acknowledged"])
         self.assertFalse(completed["result"]["vipps_click_acknowledged"])
+        self.assertEqual(completed["result"]["merchant_dispatch"],
+                         {"status": "stopped_before_click", "reviewed_control": "Send oppdatering"})
+        self.assertEqual(completed["result"]["vipps_dispatch"], {"status": "no_permit_recorded"})
         self.assertEqual([frame["effect"] for frame in self.frames if frame["effect"] != "read"], ["merchant_submission"])
 
     def test_native_meny_edit_archives_only_an_accepted_fresh_unchanged_original(self):
@@ -4447,6 +4495,9 @@ raise SystemExit(client.main())
         self.assertEqual(code, 0, history)
         self.assertEqual(history["result"]["status"], "edit_archived_unknown")
         self.assertEqual(history["result"]["observation_scope"], "historical")
+        self.assertFalse(history["result"]["original_confirmation_seen"])
+        for stage in ("merchant_dispatch", "vipps_dispatch"):
+            self.assertEqual(history["result"][stage], finished["result"][stage])
         self.assertEqual(len(self.frames), before)
 
     def test_native_meny_edit_waiting_read_fences_an_independent_phone_request(self):
@@ -4492,7 +4543,7 @@ raise SystemExit(client.main())
                     state = self.state()
                     edit = state["native_meny_edit"]
                     edit["phone"] = {**edit["merchant"], "call_id": str(uuid.uuid4()), "ending": "not_dispatched",
-                                     "amount_ore": 1690, "location_sha256": "e" * 64}
+                                     "reviewed_control": "Next", "amount_ore": 1690, "location_sha256": "e" * 64}
                     state_path.write_text(json.dumps(state))
                 code, observed = self.call(read, host=host)
                 self.assertEqual(code, 0 if linked else 1, observed)
@@ -4503,6 +4554,9 @@ raise SystemExit(client.main())
                 else:
                     self.assertTrue(observed["result"]["vipps_request_observed"])
                     self.assertFalse(observed["result"]["vipps_click_acknowledged"])
+                    expected = ({"status": "stopped_before_click", "reviewed_control": "Next"}
+                                if source == "stopped_phone" else {"status": "no_permit_recorded"})
+                    self.assertEqual(observed["result"]["vipps_dispatch"], expected)
                     self.assertEqual(phone["location_sha256"], screen["location_sha256"])
                     self.assertEqual(phone["amount_ore"], screen["amount_ore"])
                 self.assertEqual("call_id" in phone, source == "stopped_phone")

@@ -660,6 +660,7 @@ class NativeHost:
         frame.update(effect="vipps_phone_request" if stage == "phone" else "merchant_submission",
                      stop_before_first_click_result=PRE_CLICK_STOP)
         evidence = {field: frame[field] for field in ("command_id", "call_id", "emitted_at", "expires_at")}
+        evidence["reviewed_control"] = arguments["control"]
         if stage == "phone":
             evidence.update(location_sha256=arguments["location_sha256"], amount_ore=arguments["amount_ore"])
         if operation == "submit_meny_checkout":
