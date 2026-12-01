@@ -105,13 +105,16 @@ exact test order. MENY displayed **Bestillingen er kansellert** on the signed-in
 receipt, and the runner saved the terminal cancellation. A later independent
 receipt omitted the cancellation label. The order was absent from the active
 list and the ordinary cart was empty.
-The Dot also submitted checkout and sent one Vipps request. The gateway showed
-the phone request pending and later expired. A live confirmed order from that
-Dot-operated path is still outstanding. During a later test, automatic browser
-review stopped the instruction from Codex to start a real Vipps request. The
-available Dot records do not identify a refusal for an individual checkout
-button. Dot-operated order updates, reductions and delivery moves have
-fixture coverage. An earlier interrupted cart operation
+In one test the Dot submitted checkout and sent a Vipps request that expired.
+For a separate confirmed order, the test Dot traced its recorded Vipps click
+and sent request to the original MENY return. Independent signed-in reads
+confirmed the order reference from that return. The available records do not
+establish who pressed **Til betaling** for that order. In another test,
+automatic browser review stopped the instruction from Codex to start a real
+Vipps request. The available Dot records do not identify a refusal for an
+individual checkout button. Checkout with both clicks by the Dot on the same
+confirmed order, Dot-operated order updates, reductions and delivery moves
+have fixture coverage. An earlier interrupted cart operation
 kept its original journal through recovery.
 The pending cart guard still applies to native catalog and order `call` commands.
 If the original cloud browser tab is gone, use a [read-only observation](#current-meny-reads-while-a-write-is-pending)
@@ -1062,13 +1065,14 @@ exact change. A changed quote needs your approval.
   **Take over**. Verify the original MENY checkout, order update or unsent
   Vipps form and the amount. If you see an empty cart or a different page
   or quote, return control without pressing a payment or order button.
-  Otherwise, perform the requested step and select **Return control**.
-  Confirm a matching payment in the Vipps app on your phone.
-- **No approval visible.** There is no request to answer here. An empty
-  view does not tell you whether payment was sent or which check stopped
-  the action. Ask the Dot to reconcile the original attempt without
-  resubmitting. Repeating an approval already given in chat does not
-  create an approval request.
+  Otherwise, perform the requested step. Confirm any matching payment in
+  the Vipps app on your phone. Select **Return control** when your part is
+  complete. [Cloud computer handoff](https://learn.chatgpt.com/docs/dots/computers-and-apps#use-the-cloud-computer)
+- **No approval visible.** There is no request to answer here. The action
+  may already have run, or it may have stopped before submission. If the
+  outcome is unclear, ask the Dot to reconcile the original attempt without
+  resubmitting. Repeating an approval already given in chat does not create
+  an approval request.
 
 You can tell your Dot to handle approved store steps and leave the phone
 confirmation to you. Where **Custom rules** is available, check whether you
@@ -1695,7 +1699,9 @@ takeover, use its private handoff on the original verified tab.
    and unique control on the reviewed shop page immediately before clicking.
    Start a native checkout report when supported. Return `{"dispatched":true}`
    only after the click, or the frame's exact stop-before-click result with
-   affirmative evidence no delayed click can still happen.
+   affirmative evidence no delayed click can still happen. If that reply is
+   lost, a report ID alone cannot establish who pressed the button. Use the
+   original browser evidence and reconcile the same attempt.
 4. Use `checkout.request_vipps` with the original `checkout_id` when the
    merchant directly opened the official MENY Vipps form in the same tab.
    For `observe_meny_vipps_form`, supply the observed official `origin` and

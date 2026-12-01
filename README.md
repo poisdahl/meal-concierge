@@ -43,7 +43,7 @@ or a ChatGPT Dot's cloud computer**.
 | [Codex and ChatGPT Work Local](docs/client-install.md) | Same local package; Codex desktop/CLI or Work Local on the service host. |
 | [Claude Code](docs/client-install.md) | CLI or Claude Desktop **Code → Local**, on the service host. |
 | [Grok Bot](docs/grok.md) | Grok's cloud computer. |
-| [ChatGPT Dots](docs/dots.md) | Cloud meal planning and shopping with separate Oda and MENY households. Oda checkout and order changes were verified live. MENY checkout and order changes were verified live with private browser takeover. Dot-operated MENY checkout through a confirmed merchant order has fixture coverage. See [store availability](docs/dots.md#store-availability) for details. |
+| [ChatGPT Dots](docs/dots.md) | Cloud meal planning with separate Oda and MENY households. Oda checkout and order changes were verified live. MENY checkout and edits were verified with private browser takeover. The Dot sent the Vipps request for one confirmed MENY order. Who pressed **Til betaling** for that order remains unverified. See [store availability](docs/dots.md#store-availability). |
 
 ### Requirements
 
