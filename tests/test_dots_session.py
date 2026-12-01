@@ -1309,19 +1309,24 @@ raise SystemExit(dots_session.main())
     def test_idle_order_observation_rejects_other_requests_targets_and_active_guards(self):
         tab = "synthetic-observation-tab"
         observe = {"operation": "orders", "observation_tab_id": tab}
-        for request in ({"operation": "health"}, self.ensure(),
-                        {"operation": "native_cart_policy", "action": "set", "enabled": True, "browser_binding": self.binding},
-                        {"operation": "orders", "action": "cancel_prepare", "order_id": "123456"},
-                        {"operation": "checkout", "action": "prepare_native"},
-                        {"operation": "orders", "action": "change_handoff", "order_id": "123456"}):
+        route_error = "requires an order read or a supported recovery action"
+        fields_error = "unsupported or missing observation fields"
+        for request, reason in (
+                ({"operation": "health"}, route_error), (self.ensure(), route_error),
+                ({"operation": "native_cart_policy", "action": "set", "enabled": True, "browser_binding": self.binding},
+                 route_error),
+                ({"operation": "orders", "action": "cancel_prepare", "order_id": "123456"}, fields_error),
+                ({"operation": "checkout", "action": "prepare_native"}, fields_error),
+                ({"operation": "orders", "action": "change_handoff", "order_id": "123456"}, route_error)):
             with self.subTest(request=request):
                 code, refused = self.call({**request, "observation_tab_id": tab})
                 self.assertEqual(code, 1, refused)
-                self.assertIn("observation", refused["error"])
-        for bad_tab in (self.binding["tab_id"], "", None):
+                self.assertIn(reason, refused["error"])
+        for bad_tab, reason in ((self.binding["tab_id"], "requires a separate tab"),
+                                ("", "distinct native cloud observation tab"), (None, "distinct native cloud observation tab")):
             code, refused = self.call({**observe, "observation_tab_id": bad_tab})
             self.assertEqual(code, 1, refused)
-            self.assertIn("tab", refused["error"])
+            self.assertIn(reason, refused["error"])
         original = self.root
         self.root = original.with_name("other-household")
         other = {**self.binding, "tab_id": "another-households-tab", "account_sha256": "c" * 64}
@@ -3219,6 +3224,7 @@ raise SystemExit(client.main())
                       self.assertRaisesRegex(HouseholdError, "expired before native dispatch")):
                     host.dispatch_payment(key, record, attempt, pending_status, stage, operation, arguments, expires,
                                           payment_expires=payment_expires)
+                self.assertFalse(first_write)
                 emit.assert_not_called()
                 reader.line.assert_not_called()
                 self.assertEqual(store.read()[key], record)
@@ -4490,9 +4496,10 @@ raise SystemExit(client.main())
                 self.assertEqual(result["vipps_dispatch"], {"status": "outcome_unknown"})
                 self.assertFalse(result["vipps_request_observed"])
         seen = datetime.now(timezone.utc).isoformat()
-        waiting = {"unattributed_waiting_observed_at": seen, "unattributed_waiting_location_sha256": "a" * 64}
+        waiting_time = {"unattributed_waiting_observed_at": seen}
+        waiting = {**waiting_time, "unattributed_waiting_location_sha256": "a" * 64}
         sent = {"location_sha256": "a" * 64, "amount_ore": 6900, "request_observed_at": seen}
-        for observation in (waiting, sent, {**waiting, **sent}):
+        for observation in (waiting_time, waiting, sent, {**waiting_time, **sent}, {**waiting, **sent}):
             with self.subTest(observation=observation):
                 result = dots_meny_payment.view({"merchant": observation, "phone": observation})
                 self.assertEqual(result["merchant_dispatch"], {"status": "outcome_unknown"})
@@ -4500,6 +4507,7 @@ raise SystemExit(client.main())
                 self.assertEqual(result["vipps_request_observed"], "request_observed_at" in observation)
         for invalid in ({key: None for key in sent}, {**sent, "amount_ore": True}, {**sent, "amount_ore": 0},
                         {**sent, "location_sha256": "truncated"}, {**sent, "request_observed_at": "invalid"},
+                        {**sent, "request_observed_at": "2026-01-01T12:00:00"},
                         {**waiting, "unattributed_waiting_observed_at": None},
                         {**waiting, "unattributed_waiting_location_sha256": None}):
             with self.subTest(invalid=invalid):
