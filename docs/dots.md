@@ -1065,18 +1065,21 @@ exact change. A changed quote needs your approval.
   **Take over**. Verify the original MENY checkout, order update or unsent
   Vipps form and the amount. If you see an empty cart or a different page
   or quote, return control without pressing a payment or order button.
-  Otherwise, perform the requested step. Confirm any matching payment in
-  the Vipps app on your phone. Select **Return control** when your part is
-  complete. [Cloud computer handoff](https://learn.chatgpt.com/docs/dots/computers-and-apps#use-the-cloud-computer)
-- **No approval visible.** There is no request to answer here. The action
-  may already have run, or it may have stopped before submission. If the
-  outcome is unclear, ask the Dot to reconcile the original attempt without
-  resubmitting. Repeating an approval already given in chat does not create
-  an approval request.
+  Press the requested button once only if the Dot verified that this step
+  is still unsent and no click is pending. If a phone request has already
+  been sent, check that request in Vipps. Approve it only if it belongs
+  to this checkout or edit and the merchant and amount match. Select
+  **Return control** when your part is complete.
+  [Cloud computer handoff](https://learn.chatgpt.com/docs/dots/computers-and-apps#use-the-cloud-computer)
+- **No approval visible.** Check for any separate sign-in or connection
+  request in this task. If the Dot already has your approval for the
+  current quote, you do not need to repeat it in chat. A payment may
+  already have been sent. Ask the Dot to reconcile an unclear outcome
+  without resubmitting.
 
 You can tell your Dot to handle approved store steps and leave the phone
 confirmation to you. Where **Custom rules** is available, check whether you
-set a rule requiring handoff. Dots still reviews the action before it runs.
+set a rule requiring handoff. Dots can still require takeover or block an action.
 [Dots controls](https://learn.chatgpt.com/docs/dots/controls) ·
 [Troubleshoot a blocked action](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot)
 
