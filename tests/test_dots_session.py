@@ -1315,9 +1315,13 @@ raise SystemExit(dots_session.main())
                         {"operation": "checkout", "action": "prepare_native"},
                         {"operation": "orders", "action": "change_handoff", "order_id": "123456"}):
             with self.subTest(request=request):
-                self.assertEqual(self.call({**request, "observation_tab_id": tab})[0], 1)
+                code, refused = self.call({**request, "observation_tab_id": tab})
+                self.assertEqual(code, 1, refused)
+                self.assertIn("observation", refused["error"])
         for bad_tab in (self.binding["tab_id"], "", None):
-            self.assertEqual(self.call({**observe, "observation_tab_id": bad_tab})[0], 1)
+            code, refused = self.call({**observe, "observation_tab_id": bad_tab})
+            self.assertEqual(code, 1, refused)
+            self.assertIn("tab", refused["error"])
         original = self.root
         self.root = original.with_name("other-household")
         other = {**self.binding, "tab_id": "another-households-tab", "account_sha256": "c" * 64}
@@ -1341,20 +1345,27 @@ raise SystemExit(dots_session.main())
                 self.assertFalse((original / "calls" / command_id).exists())
                 self.assertEqual(self.files(), old_files)
         expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
-        for key, value in (("native_meny_edit", {"status": "edit_draft"}),
-                           ("native_delivery_selection", {"status": "dispatching"}),
-                           ("native_delivery_selection", {"status": "delivery_review", "expires_at": expires}),
-                           ("native_meny_checkout", {"status": "checkout_review", "expires_at": expires}),
-                           ("native_meny_checkout", {"status": "checkout_pending"}),
-                           ("pending_checkout", {"status": "awaiting_confirmation"}),
-                           ("pending_checkout", {"status": "uncertain", "native_meny_payment": "synthetic"}),
-                           ("pending_cancellation", {"status": "awaiting_confirmation"}),
-                           ("pending_cart_change", {"provider": "meny"}), ("order_change", {"status": "active"}),
-                           ("managed_product_apply_fence", {"started_at": expires})):
+        idle_guard = "resolve the original MENY operation"
+        for key, value, reason in (
+                ("native_meny_edit", {"status": "edit_draft"}, "keep the original MENY edit tab"),
+                ("native_delivery_selection", {"status": "dispatching"}, idle_guard),
+                ("native_delivery_selection", {"status": "delivery_review", "expires_at": expires}, idle_guard),
+                ("native_meny_checkout", {"status": "checkout_review", "expires_at": expires}, idle_guard),
+                ("native_meny_checkout", {"status": "checkout_pending"}, idle_guard),
+                ("pending_checkout", {"status": "awaiting_confirmation"}, idle_guard),
+                ("pending_checkout", {"status": "uncertain", "native_meny_payment": "synthetic"},
+                 "reconcile the original MENY payment"),
+                ("pending_cancellation", {"status": "awaiting_confirmation"}, idle_guard),
+                ("pending_cancellation", {"status": "uncertain"}, "reconcile the original MENY cancellation"),
+                ("pending_cart_change", {"provider": "meny"}, idle_guard),
+                ("order_change", {"status": "active"}, idle_guard),
+                ("managed_product_apply_fence", {"started_at": expires}, idle_guard)):
             with self.subTest(key=key, value=value):
                 before = json.dumps({**idle, key: value})
                 state_file.write_text(before)
-                self.assertEqual(self.call(observe)[0], 1)
+                code, refused = self.call(observe)
+                self.assertEqual(code, 1, refused)
+                self.assertIn(reason, refused["error"])
                 self.assertEqual(state_file.read_text(), before)
         self.assertEqual(self.frames, [])
         self.assertEqual(self.writes, 0)
@@ -3146,10 +3157,10 @@ raise SystemExit(client.main())
         pending_guard = session.dots_meny_payment.guard_for(attempt)
         for stage, action, operation, arguments in (
             ("merchant", "submit_native", "submit_meny_checkout",
-             {"before_orders": [], "original_cart_sha256": "a" * 64}),
+             {"control": "Til betaling", "before_orders": [], "original_cart_sha256": "a" * 64}),
             ("phone", "request_vipps", "send_meny_vipps_request",
-             {"location_sha256": "b" * 64, "amount_ore": 6900}),
-            ("merchant", "change_submit", "submit_meny_edit", {}),
+             {"control": "Next", "location_sha256": "b" * 64, "amount_ore": 6900}),
+            ("merchant", "change_submit", "submit_meny_edit", {"control": "Send oppdatering"}),
         ):
             with self.subTest(operation=operation):
                 now = datetime.now(timezone.utc)
@@ -3189,7 +3200,7 @@ raise SystemExit(client.main())
                     if not readonly and first_write:
                         first_write = False
                         saved = store.read()
-                        self.assertIn(stage, saved[key])
+                        self.assertEqual(saved[key][stage]["reviewed_control"], arguments["control"])
                         self.assertEqual(saved["pending_checkout"], pending_guard)
                         if payment_expires is not None:
                             self.assertEqual(saved[key]["expires_at"], payment_expires.isoformat())
@@ -4470,6 +4481,22 @@ raise SystemExit(client.main())
         for incomplete in ({"ending": "dispatched"}, {"call_id": "incomplete", "ending": "dispatched"}):
             with self.subTest(incomplete=incomplete):
                 self.assertEqual(dots_meny_payment.dispatch_receipt(incomplete, ()), {"status": "outcome_unknown"})
+
+        for partial in (None, [], False, "request_observed_at", {"unrecognized": True},
+                        {"emitted_at": "synthetic"}, {"reviewed_control": "Next"}, {"request_observed_at": "synthetic"}):
+            with self.subTest(partial=partial):
+                result = dots_meny_payment.view({"merchant": partial, "phone": partial})
+                self.assertEqual(result["merchant_dispatch"], {"status": "outcome_unknown"})
+                self.assertEqual(result["vipps_dispatch"], {"status": "outcome_unknown"})
+                self.assertFalse(result["vipps_request_observed"])
+        waiting = {"unattributed_waiting_observed_at": "synthetic", "unattributed_waiting_location_sha256": "a" * 64}
+        sent = {"location_sha256": "a" * 64, "amount_ore": 6900, "request_observed_at": "synthetic"}
+        for observation in (waiting, sent, {**waiting, **sent}):
+            with self.subTest(observation=observation):
+                result = dots_meny_payment.view({"merchant": observation, "phone": observation})
+                self.assertEqual(result["merchant_dispatch"], {"status": "outcome_unknown"})
+                self.assertEqual(result["vipps_dispatch"], {"status": "no_permit_recorded"})
+                self.assertEqual(result["vipps_request_observed"], "request_observed_at" in observation)
 
     def test_native_meny_edit_merchant_stop_can_hand_off_only_the_same_unexpired_review(self):
         request, review, live, read_host = self.begin_meny_edit()

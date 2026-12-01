@@ -1773,13 +1773,14 @@ Read each status as a record of the Dot's part in the original attempt.
 | --- | --- |
 | `no_permit_recorded` | The runner has no one-use permit on record for this stage. |
 | `stopped_before_click` | The host confirmed the Dot stopped before clicking and had no click queued. |
-| `outcome_unknown` | The runner has no verified ending for the recorded permit. Reconcile the original attempt if it is still pending. |
+| `outcome_unknown` | The stage record is unrecognized or the permit has no verified ending. Reconcile the original attempt if it is still pending. |
 | `click_acknowledged` | The host acknowledged the Dot's click on the original frame. |
 
 `reviewed_control` is the exact button label the runner checked before issuing
 that permit. Older journals can lack the label. A private handoff can complete
-an order after the Dot stopped. Use the handoff evidence to identify an owner
-click. Verify a sent Vipps request and the exact merchant receipt separately.
+an order after the Dot stopped. Attribute a click to the owner only when the
+owner or the handoff record explicitly confirms that click. Otherwise keep the
+actor unknown. Verify a sent Vipps request and the exact merchant receipt separately.
 On an edit, `original_confirmation_seen: false`
 means the journal has no explicit update acknowledgement. This also applies
 to older records with only a confirmation timestamp.

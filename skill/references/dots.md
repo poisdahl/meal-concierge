@@ -177,7 +177,8 @@ installed MENY Vipps protocol. When Dots requires owner takeover, use the
 private handoff for the same verified checkout. Check the fresh exact merchant
 receipt after control returns and reconcile the original native attempt.
 Use `merchant_dispatch` and `vipps_dispatch` to report the Dot's recorded
-clicks. Report any owner's click from the handoff evidence. Treat missing
+clicks. Attribute a click to the owner only when the owner or the handoff
+record explicitly confirms that click. Treat missing
 dispatch fields in older receipts as unreported. Keep an uncertain actor
 unknown even when MENY confirms the order. Verify an observed Vipps request
 separately.
