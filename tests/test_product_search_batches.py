@@ -37,6 +37,22 @@ class ProductBatchTests(unittest.TestCase):
                     self.assertEqual(page["scope"]["requested_size"], 5)
                     self.assertEqual(page["scope"]["returned"], 0)
 
+    def test_single_oda_page_binds_the_query_and_limits_raw_rows_before_deduplication(self):
+        client = RetailMcpClient("/unused")
+        arguments = {"queries": ["fresh  spinach"]}
+        original = batch("fresh  spinach", 1)
+        for size in (None, 2):
+            with self.subTest(size=size):
+                request = arguments if size is None else {**arguments, "size": size}
+                limit = 5 if size is None else size
+                page = {**original, "products": original["products"] * limit}
+                accepted = client._normalize_result("product_search", request, {"result": [page]})
+                self.assertEqual(accepted["scope"]["requested_size"], limit)
+                for invalid in ({**page, "products": page["products"] + original["products"]},
+                                {**page, "query": "different"}):
+                    with self.assertRaises(HouseholdError):
+                        client._normalize_result("product_search", request, {"result": [invalid]})
+
     def test_query_mapping_does_not_depend_on_response_order(self):
         value = normalize_retail_product_search_batch({"result": [batch("beans", 2), batch("spinach", 1)]},
                                                     ["spinach", "beans"], size=5)

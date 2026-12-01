@@ -692,12 +692,13 @@ def normalize_meny_product_search(
     return result
 
 
-def normalize_retail_product_search(value: Any, *, observed_at: str | None = None, provider: str = "oda") -> dict[str, Any]:
+def normalize_retail_product_search(value: Any, *, observed_at: str | None = None, provider: str = "oda",
+                                    requested_size: int | None = None) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise HouseholdError("Product search result changed")
     timestamp = _observed_at(observed_at)
     query, products, has_more = _retail_items(value)
-    if len(products) > MAX_PRODUCTS:
+    if len(products) > MAX_PRODUCTS or (requested_size is not None and len(products) > requested_size):
         raise HouseholdError("Product search returned too many products")
     normalized = _deduplicate([_normalize_retail_product(product, timestamp, provider=provider) for product in products])
     return {
