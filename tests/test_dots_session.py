@@ -4489,14 +4489,23 @@ raise SystemExit(client.main())
                 self.assertEqual(result["merchant_dispatch"], {"status": "outcome_unknown"})
                 self.assertEqual(result["vipps_dispatch"], {"status": "outcome_unknown"})
                 self.assertFalse(result["vipps_request_observed"])
-        waiting = {"unattributed_waiting_observed_at": "synthetic", "unattributed_waiting_location_sha256": "a" * 64}
-        sent = {"location_sha256": "a" * 64, "amount_ore": 6900, "request_observed_at": "synthetic"}
+        seen = datetime.now(timezone.utc).isoformat()
+        waiting = {"unattributed_waiting_observed_at": seen, "unattributed_waiting_location_sha256": "a" * 64}
+        sent = {"location_sha256": "a" * 64, "amount_ore": 6900, "request_observed_at": seen}
         for observation in (waiting, sent, {**waiting, **sent}):
             with self.subTest(observation=observation):
                 result = dots_meny_payment.view({"merchant": observation, "phone": observation})
                 self.assertEqual(result["merchant_dispatch"], {"status": "outcome_unknown"})
                 self.assertEqual(result["vipps_dispatch"], {"status": "no_permit_recorded"})
                 self.assertEqual(result["vipps_request_observed"], "request_observed_at" in observation)
+        for invalid in ({key: None for key in sent}, {**sent, "amount_ore": True}, {**sent, "amount_ore": 0},
+                        {**sent, "location_sha256": "truncated"}, {**sent, "request_observed_at": "invalid"},
+                        {**waiting, "unattributed_waiting_observed_at": None},
+                        {**waiting, "unattributed_waiting_location_sha256": None}):
+            with self.subTest(invalid=invalid):
+                result = dots_meny_payment.view({"phone": invalid})
+                self.assertEqual(result["vipps_dispatch"], {"status": "outcome_unknown"})
+                self.assertFalse(result["vipps_request_observed"])
 
     def test_native_meny_edit_merchant_stop_can_hand_off_only_the_same_unexpired_review(self):
         request, review, live, read_host = self.begin_meny_edit()

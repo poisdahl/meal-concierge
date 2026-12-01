@@ -199,6 +199,23 @@ def phone(host, key, record, attempt_id, expected_ore, expires, *, resume_verifi
     }, min(deadline, observed + timedelta(seconds=45)))
 
 
+def recorded_time(value):
+    try:
+        dots.timestamp(value)
+    except (ValueError, OverflowError):
+        return False
+    return True
+
+
+def recorded_location(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def observed_phone_request(stage):
+    return (isinstance(stage, dict) and type(stage.get("amount_ore")) is int and stage["amount_ore"] > 0
+            and recorded_location(stage.get("location_sha256")) and recorded_time(stage.get("request_observed_at")))
+
+
 def dispatch_receipt(stage, allowed_controls, *, phone=False):
     if not isinstance(stage, dict):
         return {"status": "outcome_unknown"}
@@ -207,9 +224,12 @@ def dispatch_receipt(stage, allowed_controls, *, phone=False):
     if phone:
         # A gateway observation can exist before the runner issues a phone permit.
         fields = set(stage)
-        if "unattributed_waiting_observed_at" in fields:
+        if ("unattributed_waiting_observed_at" in fields and recorded_time(stage["unattributed_waiting_observed_at"])
+                and ("unattributed_waiting_location_sha256" not in fields
+                     or recorded_location(stage["unattributed_waiting_location_sha256"]))):
             fields.difference_update(("unattributed_waiting_observed_at", "unattributed_waiting_location_sha256"))
-        if not fields or fields == {"location_sha256", "amount_ore", "request_observed_at"}:
+        if not fields or (fields == {"location_sha256", "amount_ore", "request_observed_at"}
+                          and observed_phone_request(stage)):
             return {"status": "no_permit_recorded"}
     status = "outcome_unknown"
     call_id = stage.get("call_id")
@@ -234,8 +254,7 @@ def view(record):
             "merchant_dispatch": merchant, "vipps_dispatch": phone,
             "merchant_click_acknowledged": merchant["status"] == "click_acknowledged",
             "vipps_click_acknowledged": phone["status"] == "click_acknowledged",
-            "vipps_request_observed": isinstance(phone_stage, dict)
-            and {"location_sha256", "amount_ore", "request_observed_at"}.issubset(phone_stage)}
+            "vipps_request_observed": observed_phone_request(phone_stage)}
 
 
 def observe(host, key, record, attempt_id, amounts, *, existing_order=None):
