@@ -194,10 +194,12 @@ Run the exact attached plugin’s emitted `get_cart` with the given arguments
 once. Complete that same request within its expiry with `complete-hosted
 REQUEST_UUID`, passing one JSON object on stdin. Supply `read_id`, `plugin_id`,
 `tool` from the request, and `observed_at` as the actual UTC observation time.
-Put only `groups`, `productQuantityCount`, `totalGrossAmount`, `totalBreakdown`,
-and `url` from the structured tool response into `cart`. Pass these fields as
-received. Keep account and delivery details out of the handoff. On an unavailable
-tool or authorization failure, use `error:"unavailable"` instead of `cart`.
+Copy only the fields listed in the frame's `reply_projection.cart` into `cart`.
+From the structured tool response on an older build, copy `groups`,
+`productQuantityCount`, `totalGrossAmount`, `totalBreakdown` and `url`.
+Pass their original values to the build that issued the read. Omit account and
+delivery details from this handoff. On an unavailable tool or authorization
+failure, use `error:"unavailable"` instead of `cart`.
 For a successful cart read, `arguments` may be omitted or set to `{}`.
 
 The runtime checks the original request, installed program and environment,

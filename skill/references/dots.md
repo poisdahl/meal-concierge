@@ -96,11 +96,14 @@ this installation to its reported official Oda plugin. Use the discovered
 cart, catalog, delivery and order read actions in `guides.dots`. Start with
 `call` and the exact read request.
 Invoke only the emitted tool in the attached plugin. Run `complete-hosted
-REQUEST_UUID` with the structured reply on stdin. Treat the response and its
-observation time as host-reported. The runtime checks the plugin entry and the
-request binding. The owner confirms the underlying Oda account when authorizing
-it. Backend freshness remains unverified. A receipt is historical. Use a new ID
-for a fresh read after expiry. If the plugin is unavailable, use the private
+REQUEST_UUID` with the structured reply on stdin. For a `cart.get` read in
+`awaiting_hosted_read`, copy only the fields listed in `reply_projection.cart`
+into `cart`. For older frames, use the five fields from the installed guide.
+Complete the read on the build that issued it. The response and observation time
+are host-reported. The runtime checks the plugin entry and request binding. The
+owner confirms the Oda account when authorizing it. Backend freshness remains
+unverified. A receipt is historical. Use a new ID for a fresh read after expiry.
+If the plugin is unavailable, use the private
 ChatGPT authorization for that original entry. Checkout uses the Dot's
 signed-in Oda cloud browser.
 

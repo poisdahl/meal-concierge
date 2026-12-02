@@ -601,13 +601,22 @@ class HostedOdaForegroundTests(unittest.TestCase):
                 execute("call", b'{"operation":"cart","action":"ensure"}')
             self.assertEqual(execute("receipt")[0]["status"], "not_found")
             frame = execute("call", b'{"operation":"cart","action":"get"}')[0]["hosted_request"]
+            self.assertEqual(frame["reply_projection"], {"cart": [
+                "groups", "productQuantityCount", "totalBreakdown", "totalGrossAmount", "url"]})
+            self.assertEqual(frame["arguments"], {})
             with self.assertRaisesRegex(ValueError, "size limit"):
                 execute("complete-hosted", b" " * (foreground.cli.MAX_INPUT + 1))
             reply = {key: frame[key] for key in ("read_id", "plugin_id", "tool")}
-            reply.update(observed_at=datetime.now(timezone.utc).isoformat(),
-                         cart={"groups": [], "productQuantityCount": 0, "totalGrossAmount": "0.00",
-                               "totalBreakdown": dict.fromkeys(hosted_oda.BREAKDOWN_FIELDS, "0.00"),
-                               "url": "https://oda.com/no/cart/"})
+            provider_cart = {"groups": [], "productQuantityCount": 0, "totalGrossAmount": "0.00",
+                             "totalBreakdown": dict.fromkeys(hosted_oda.BREAKDOWN_FIELDS, "0.00"),
+                             "url": "https://oda.com/no/cart/", "validationMessages": ["Private fixture warning"],
+                             "deliverySlot": None, "deliveryAddress": "Private fixture address",
+                             "isUnattendedDelivery": False}
+            reply["observed_at"] = datetime.now(timezone.utc).isoformat()
+            with self.assertRaisesRegex(ValueError, "incomplete hosted Oda cart result"):
+                execute("complete-hosted", json.dumps({**reply, "cart": provider_cart}).encode())
+            self.assertEqual(execute("receipt")[0]["status"], "incomplete")
+            reply["cart"] = {field: provider_cart[field] for field in frame["reply_projection"]["cart"]}
             with self.assertRaisesRegex(ValueError, "takes no arguments"):
                 execute("complete-hosted", json.dumps({**reply, "arguments": {"override": True}}).encode())
             reply["arguments"] = frame["arguments"]
@@ -615,6 +624,10 @@ class HostedOdaForegroundTests(unittest.TestCase):
             historical, code = execute("receipt")
             self.assertEqual((code, historical["status"]), (0, "historical_cart_read"))
             self.assertNotIn("result", historical)
+            receipt_path = foreground.receipt_directory(state) / f"{self.identifier}.json"
+            stored_receipt = receipt_path.read_text()
+            self.assertNotIn("Private fixture", stored_receipt)
+            self.assertNotIn("reply_projection", stored_receipt)
             begun, code = execute("hosted-cart", b'{"action":"begin","product_id":515,"isolated_new_cart":true,'
                                   b'"authorized_addresses":[{"id":7,"isSelected":true}]}')
             self.assertEqual((code, begun["status"], begun["dispatch"]), (0, "reading_baseline", False))
