@@ -1097,14 +1097,30 @@ store-free home, create a backup between foreground calls using a new private
 destination. If that home is unavailable, use an existing trusted backup of that
 household.
 
+To continue work on a saved menu across tasks, run `menu.get` with a fresh
+request UUID after `menu.save` succeeds. Wait for both receipts before creating
+the backup.
+
 ```sh
 ./install.sh backup --home "$original_home" --backup "$new_backup"
 ```
 
 If you transfer the backup as an archive between tasks, use an owner-only
 destination. Include hidden files and preserve owner-only permissions when
-extracting under the Dot’s user. Compare the downloaded archive’s SHA-256 with
-the original before extraction. Keep the original household and backup.
+extracting under the Dot’s user. Keep the original household and backup.
+
+If you want a private backup in the Dot chat, ask the Dot to attach it in that
+same conversation. Keep the archive name, byte length and
+SHA-256 with the exact menu reference, save and read request UUIDs, and issuing
+build. When continuing from an earlier archive, record its SHA-256 as well.
+
+In the next task, look up the expected receipts in the original home. Confirm
+`ok:true`, `replayed:true`, the exact request IDs and the expected menu in the
+saved read result. Then read the current menu separately. If the original home
+or receipts are unavailable, use the attachment you last confirmed in the
+private conversation. Verify its byte length and SHA-256 against that record
+before extraction. If two copies have independent changes, preserve both and
+confirm which one to continue before writing.
 
 From the verified program checkout, use a previously nonexistent home and a
 separate program directory. Set the paths below to absolute paths. `backup`
@@ -1118,11 +1134,15 @@ is the extracted installer backup directory.
 ```
 
 In a fresh process, check the household, `provider` and `build.source_commit`
-in the `tools` response. Open a known saved menu and look up a prior command
-with `receipt` and its original request ID. If you switch to the restored
-home for future planning, keep the original idle. Before sending recipe
-deliveries from the restored home, reconcile deliveries attempted after the
-backup using the original receipt and destination.
+in the `tools` response. When restoring a saved menu, open the same expected
+save and read receipts you recorded before backup. Check each `receipt_build`
+against its recorded issuing build. Compare a fresh `menu.get` with the
+expected menu reference, recipe revisions and portions. If the backup only
+reaches an earlier state, report what is missing and preserve the copies while
+you confirm which state to continue. If you switch to the restored home for
+future planning, keep the original idle, including any task or schedule bound
+to it. Before sending recipe deliveries from the restored home, reconcile
+deliveries attempted after the backup using the original receipt and destination.
 For a connected store, recover the original household and browser or app
 binding. Resolve any pending merchant action in the original journal.
 

@@ -23,6 +23,13 @@ arguments as instructed by the shared skill. Generate a canonical UUID and
 retain it before calling. A new UUID is for a new command, not for repeating
 an uncertain one. Treat errors and incomplete receipts as recovery steps.
 
+When continuing a previously saved menu in a later task, open the last confirmed
+menu save and read receipts in the original home, then read the current menu
+before making changes. If the home or receipts are missing, follow **Recover a
+store-free planning household** in `guides.dots` or the verified checkout for
+that household. Use the exact owner-confirmed archive and keep one planning copy
+active. For connected stores, recover the original operation journal and binding.
+
 When discovery lists the public MENY catalog, use `catalog.products` or
 `catalog.recipes` with `provider:"meny"` and a search query. Use
 `catalog.recipe_get` with the exact `recipe_id` from search. Present prices as
