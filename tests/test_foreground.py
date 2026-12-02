@@ -597,6 +597,17 @@ class HostedOdaForegroundTests(unittest.TestCase):
             self.assertEqual(discovered["cart_write_command"], "hosted-cart")
             self.assertEqual(discovered["menu_shopping_start"], "begin_menu")
             self.assertEqual(discovered["menu_shopping_restore"], "restore_menu")
+            with patch.object(hosted_oda_cart, "DOT_WORKSPACE", root / "other-workspace"):
+                readonly, code = execute("tools")
+                self.assertEqual(code, 0)
+                self.assertEqual(readonly["cart_actions"], ["get"])
+                self.assertEqual(readonly["orders_actions"], ["get", "list", "track"])
+                self.assertIn("/workspace/shared", readonly["cart_write_unavailable"])
+                self.assertNotIn("cart_write_command", readonly)
+                self.assertNotIn("checkout_vipps_start", readonly)
+                self.assertNotIn("menu_shopping_start", readonly)
+                with self.assertRaisesRegex(ValueError, "retained Dot workspace"):
+                    execute("hosted-cart", b'{"action":"abort"}')
             with self.assertRaisesRegex(ValueError, "read-only actions"):
                 execute("call", b'{"operation":"cart","action":"ensure"}')
             self.assertEqual(execute("receipt")[0]["status"], "not_found")

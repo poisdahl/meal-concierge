@@ -23,6 +23,9 @@ Use food you already have and shop through **Oda, Mathem or MENY**.
 Meal Concierge keeps your recipes and household preferences between conversations.
 It runs on the computer hosting your agent. ChatGPT Dots can run meal planning
 and shopping lists on their own cloud computer through the foreground runner.
+For a new Dot, verify the saved menu and its receipt in a later task. If the
+Dot has only task-local storage, keep a private planning backup in its chat.
+[Continue a saved menu](docs/dots.md#recover-a-store-free-planning-household)
 
 [Install](#installation) · [First use](#first-use) ·
 [Update](#update-meal-concierge) · [Recipe collection](#add-or-update-the-recipe-collection) ·

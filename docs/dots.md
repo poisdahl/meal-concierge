@@ -27,13 +27,25 @@ If no published release has these commands, ask for an exact candidate commit.
 A separate test installation can start with planning and tool discovery. For
 an independent live MENY test, use a separate authorized account and cart
 signed in on an unused tab in a supported separate browser session. Keep the
-original signed-in session and the shared target registry. Setup refuses to
-bind the existing account and cart to the new household, including from a
-different browser or program home. See [MENY target ownership](#native-browser-requests-over-stdinstdout).
+original signed-in session and the shared target registry. Households using
+that registry cannot bind the same account and cart twice. A new Dot can
+have an empty registry. Before binding its browser, confirm privately which
+retailer account and ordinary cart the owner designated and whether an earlier
+operation there still needs reconciliation. An empty cart and an owner report
+of no order or payment describe the current account. To reconcile a previous
+submit, use its original journal and the evidence for that attempt. See [MENY target ownership](#native-browser-requests-over-stdinstdout).
+
+Select the Dot’s registered cloud computer when the platform offers a choice.
+Check which workspace is actually mounted in that task. A task can expose
+only its private scratch directory. Store-free planning can run there. Save
+and deliver a verified private planning backup before ending a scratch-only
+task if the household should be used again.
 
 Use a private owned directory in a cloud workspace that the Dot can reopen,
 such as `/workspace/shared/meal-concierge`, with separate directories for the
-source checkout, program and household. Use an explicit home on every command.
+source checkout, program and household. For later Oda saved-menu shopping,
+place both the planning home and its program under the canonical
+`/workspace/shared`. Use an explicit home on every command.
 Avoid `/tmp` for anything needed between turns. Check the intended home and established
 Dot installation locations before creating one. If the existing home has the
 foreground runner, discover its tools and reuse it. For a requested update of
@@ -162,13 +174,21 @@ signed-in read or a pending cart operation.
 
 Connect [Oda’s official MCP endpoint](https://oda.com/mcp?lang=en) through
 ChatGPT Plugins and approve the account privately. Attach that exact installed
-plugin in the Dot’s conversation. A plugin appearing in the picker does not
+plugin in the Dot’s conversation. If the entry is missing, check installed
+plugins first, then follow Oda’s ChatGPT instructions to add its official
+`https://oda.com/mcp` server with OAuth and complete the private connection.
+A plugin appearing in the picker does not
 establish that the Dot can invoke it. A successful call is required on each
 fresh read. The Dot uses the connection ChatGPT holds for this plugin.
 
 Install a **separate** external Oda home and program. Use the plugin ID from the
 connected entry’s ChatGPT `/plugins/<plugin_id>` page. The ID identifies the
-entry. Keep the original planning installation.
+entry. Keep the original planning installation. Oda cart, checkout, delivery
+reservation and order changes require the Oda state under the canonical
+`/workspace/shared` on the Dot. Elsewhere, discovery reports
+`cart_write_unavailable` and lists the available MCP reads. Before a transaction,
+match the selected address ID from the attached app to the address edit link in
+the signed-in cloud browser and verify the approved ordinary cart or exact order.
 
 ```sh
 ./install.sh install --manager external --provider oda --oda-plugin ACTUAL_PLUGIN_ID \

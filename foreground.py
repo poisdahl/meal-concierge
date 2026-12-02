@@ -387,10 +387,14 @@ def execute(options):
                           "maintenance": str(SOURCE / "docs/maintenance.md"), "runtime": str(SOURCE / "docs/runtime.md")}
                 if plugin is not None:
                     from hosted_oda import TOOLS as ODA_TOOLS
+                    from hosted_oda_cart import in_dot_workspace
 
-                    return {"ok": True, "provider": "oda", "household": settings["household"], "build": build,
-                            "transport": "hosted_mcp", "plugin_id": plugin, "operations": sorted(ODA_TOOLS),
-                            **{f"{operation}_actions": sorted(actions) for operation, actions in ODA_TOOLS.items()},
+                    discovered = {"ok": True, "provider": "oda", "household": settings["household"], "build": build,
+                                  "transport": "hosted_mcp", "plugin_id": plugin, "operations": sorted(ODA_TOOLS),
+                                  **{f"{op}_actions": sorted(actions) for op, actions in ODA_TOOLS.items()},
+                                  "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}
+                    if in_dot_workspace(state):
+                        discovered.update({
                             "cart_write_command": "hosted-cart",
                             "delivery_reservation_command": "hosted-cart",
                             "delivery_reservation_start": "begin_delivery",
@@ -404,7 +408,11 @@ def execute(options):
                             "menu_shopping_command": "hosted-cart",
                             "menu_shopping_start": "begin_menu",
                             "menu_shopping_restore": "restore_menu",
-                            "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}, 0
+                        })
+                    else:
+                        discovered["orders_actions"].remove("change_handoff")
+                        discovered["cart_write_unavailable"] = "Hosted Oda writes require state under /workspace/shared"
+                    return discovered, 0
                 from meny_public import ACTIONS as MENY_CATALOG_ACTIONS
 
                 return {"ok": True, "provider": "none", "household": settings["household"], "build": build,

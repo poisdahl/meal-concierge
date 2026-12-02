@@ -36,6 +36,12 @@ When discovery lists the public MENY catalog, use `catalog.products` or
 public catalog figures. Use a separately verified signed-in store connection
 for stock, cart actions and checkout.
 
+Before binding MENY on a new Dot, verify the designated retailer account and
+cart privately. The target registry protects households that share it. An
+empty registry on another computer cannot identify an earlier attempt.
+Reconcile a previous uncertain submission on that account from its original
+journal before starting a merchant action.
+
 Use native MENY `orders.get` with the exact order number for a current or
 archived receipt. For a current receipt, use the signed-in canonical path and
 the displayed `Ordrenummer`. Read the dedicated status and the expanded
@@ -113,6 +119,10 @@ unverified. A receipt is historical. Use a new ID for a fresh read after expiry.
 If the plugin is unavailable, use the private
 ChatGPT authorization for that original entry. Checkout uses the Dot's
 signed-in Oda cloud browser.
+
+If discovery returns `cart_write_unavailable`, use the listed Oda reads.
+For new shopping installations, keep the Oda state and the source planning
+home and program beneath the canonical `/workspace/shared` on the Dot.
 
 For delivery selection, follow the Oda reservation workflow in the installed
 guide. Review one exact date, window and listed fee. Wait

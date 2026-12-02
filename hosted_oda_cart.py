@@ -67,8 +67,13 @@ def read_private(path, maximum=16384):
     return bounded_json(path, maximum)
 
 
+def in_dot_workspace(state):
+    return (state.is_relative_to(DOT_WORKSPACE) and DOT_WORKSPACE.is_dir()
+            and DOT_WORKSPACE.resolve(strict=True) == DOT_WORKSPACE)
+
+
 def workspace_registry(state):
-    if DOT_WORKSPACE.resolve(strict=True) != DOT_WORKSPACE or not state.is_relative_to(DOT_WORKSPACE):
+    if not in_dot_workspace(state):
         raise ValueError("hosted Oda cart writes require a household in the retained Dot workspace")
     return DOT_WORKSPACE / REGISTRY_NAME
 
