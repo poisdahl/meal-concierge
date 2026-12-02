@@ -102,7 +102,7 @@ def create(source, release, python_version):
         if Path(git('rev-parse', '--show-toplevel')).resolve() == source.resolve():
             commit = git('rev-parse', 'HEAD')
             dirty = bool(git('status', '--porcelain', '--untracked-files=all', '--',
-                             '*.py', 'runtime-requirements.txt', 'skill',
+                             '*.py', 'runtime-requirements.txt', 'skill', 'wheels',
                              *(f'docs/{name}' for name in DOT_FILES['docs'])))
             # Only exact stable program tags identify a release base. An untagged
             # checkout may simply lack tags; never infer that it is newer.

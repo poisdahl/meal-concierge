@@ -31,7 +31,7 @@ environment with the exact Python and dependencies used by the synthetic tests:
 
 ```sh
 uv venv --python 3.12.12 /tmp/meal-concierge-tests
-uv pip sync --require-hashes --only-binary :all: --python /tmp/meal-concierge-tests/bin/python runtime-requirements.txt
+uv pip sync --require-hashes --only-binary :all: --find-links wheels --python /tmp/meal-concierge-tests/bin/python runtime-requirements.txt
 /tmp/meal-concierge-tests/bin/python -I -B -m unittest discover -s tests -p 'test_*.py'
 /tmp/meal-concierge-tests/bin/python -I -B tests/test_mcp_runtime.py
 ```
@@ -40,6 +40,8 @@ Choose a new environment path if that directory already exists. Keep it outside
 the checkout. Do not seed it with pip or setuptools: the MCP probe checks the
 exact installed distributions. The final command runs the real SDK/stdio/Unix
 socket path with a synthetic store; unittest discovery does not run that probe.
+The repository's [Intel macOS wheel](wheels/README.md) supplies the pinned
+`cryptography` version for this test environment.
 
 These checks require no store login, payment, real recipient or installed agent.
 Standalone native-client and installer integration modes require separate setup
@@ -62,6 +64,8 @@ launchd lifecycle commands with mocks; they do not install a persistent launchd
 service. This smoke job does not establish live browser login, a working desktop
 agent, or retailer/payment behavior. It does not change branch protection;
 maintainers can evaluate its results before making it a required check.
+A separate `Meal Concierge Intel macOS wheel` check verifies installation
+from the same hash lock and runs the synthetic MCP probe on native Intel.
 
 ## Behavioral boundaries
 

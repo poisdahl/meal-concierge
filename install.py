@@ -799,8 +799,10 @@ def stage_release(code_root, uv_binary=None):
                 raise RuntimeError('stage the original regular Dot package files from the selected checkout')
             shutil.copyfile(source, release / name / filename)
     run(uv, '--no-config', 'venv', '--python', PYTHON, release / 'venv')
+    wheelhouse = SOURCE / 'wheels'
+    wheel_links = ('--find-links', wheelhouse) if wheelhouse.is_dir() else ()
     run(uv, '--no-config', 'pip', 'sync', '--link-mode', 'copy', '--require-hashes', '--only-binary', ':all:',
-        '--python', release / 'venv/bin/python', release / 'runtime-requirements.txt')
+        *wheel_links, '--python', release / 'venv/bin/python', release / 'runtime-requirements.txt')
     configure_installed_bytecode(release)
     # Check both versions AND the actual loaded modules inside this private venv.
     run(release / 'venv/bin/python', '-I', '-B', '-c', "import sys,importlib.metadata as m,pathlib,mcp,mcp.types; assert sys.version_info[:3]==(3,12,12); assert m.version('mcp')==m.version('mcp-types')=='2.2.0'; assert all(pathlib.Path(x.__file__).is_relative_to(sys.prefix) for x in [mcp,mcp.types]); print('runtime:',sys.version.split()[0],m.version('mcp'),m.version('mcp-types'),mcp.__file__,mcp.types.__file__)")

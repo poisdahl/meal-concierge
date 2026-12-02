@@ -1,13 +1,19 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from base64 import urlsafe_b64encode
+import csv
+import hashlib
+from io import StringIO
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 import build_identity as identity
 import install
 
@@ -93,6 +99,30 @@ class BuildIdentityTests(unittest.TestCase):
                     self.assertRegex(digest, r'^--hash=sha256:[0-9a-f]{64}$')
                 locked[package] = hashes
         self.assertEqual(set(locked), pinned)
+        wheels = list((root / 'wheels').glob('cryptography-*.whl'))
+        self.assertEqual(len(wheels), 1)
+        wheel = wheels[0]
+        self.assertRegex(wheel.name, r'^cryptography-[0-9.]+-cp[0-9]+-abi3-macosx_[0-9]+_[0-9]+_x86_64\.whl$')
+        version = wheel.name.split('-')[1]
+        with wheel.open('rb') as artifact:
+            digest = hashlib.file_digest(artifact, 'sha256').hexdigest()
+        self.assertIn(f'--hash=sha256:{digest}', locked[f'cryptography=={version}'])
+        with ZipFile(wheel) as package:
+            sbom, = (name for name in package.namelist() if name.endswith('/cryptography-rust.cyclonedx.json'))
+            references = package.read(sbom).decode()
+            record, = (name for name in package.namelist() if name.endswith('.dist-info/RECORD'))
+            rows = list(csv.reader(StringIO(package.read(record).decode(), newline='')))
+            self.assertCountEqual([row[0] for row in rows], package.namelist())
+            for name, content_hash, size in rows:
+                if name == record:
+                    self.assertEqual((content_hash, size), ('', ''))
+                    continue
+                data = package.read(name)
+                checksum = urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
+                self.assertEqual((content_hash, size), (f'sha256={checksum}', str(len(data))), name)
+        self.assertIn('file:///build/meal-concierge-intel/', references)
+        self.assertIsNone(re.search(r'file:///(?!build/meal-concierge-intel/)', references),
+                          'the SBOM contains a non-portable absolute file URI')
 
     def test_qualified_bytecode_and_regular_installed_imports(self):
         with tempfile.TemporaryDirectory() as temp:

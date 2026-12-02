@@ -894,7 +894,7 @@ household data in separate directories. Prepare the standard dependencies with
 
 ```sh
 uv venv --python 3.12.12 /absolute/muse-venv
-uv pip sync --python /absolute/muse-venv/bin/python runtime-requirements.txt
+uv pip sync --require-hashes --only-binary :all: --find-links wheels --python /absolute/muse-venv/bin/python runtime-requirements.txt
 ```
 
 The host must support Python, private files, Unix sockets, and a native
