@@ -1089,6 +1089,40 @@ If uv reports `UnknownIssuer` while downloading Python, use the cloud computer�
 trusted system certificate store with `UV_SYSTEM_CERTS=true` and retry the same
 paths. Keep normal certificate verification enabled. [uv certificate settings](https://docs.astral.sh/uv/concepts/authentication/certificates/)
 
+#### Recover a store-free planning household
+
+If a later task opens an older workspace, look for the original task and its
+files in your Dot’s **Activity**. In a task that can open the verified original
+store-free home, create a backup between foreground calls using a new private
+destination. If that home is unavailable, use an existing trusted backup of that
+household.
+
+```sh
+./install.sh backup --home "$original_home" --backup "$new_backup"
+```
+
+If you transfer the backup as an archive between tasks, use an owner-only destination.
+Compare the downloaded archive’s SHA-256 with the original before extracting it
+in a private directory. Keep the original household and backup.
+
+From the verified program checkout, use a previously nonexistent home and a
+separate program directory. Set the paths below to absolute paths. `backup`
+is the extracted installer backup directory.
+
+```sh
+./install.sh restore --backup "$backup" --home "$restored_home"
+./install.sh install --manager external --adopt --legacy-unit none --provider none \
+  --home "$restored_home" --code-root "$restored_program" \
+  --config "$restored_home/config.json" --state "$restored_home/state"
+```
+
+In a fresh process, check the household, `provider` and `build.source_commit`
+in the `tools` response. Open a known saved menu and look up a prior command
+with `receipt` and its original request ID. If you switch to the restored
+home for future planning, keep the original idle.
+For a connected store, recover the original household and browser or app
+binding. Resolve any pending merchant action in the original journal.
+
 #### Where do I approve a MENY checkout or order update?
 
 Open your Dot’s profile in the desktop app, select **Activity**, and open the
