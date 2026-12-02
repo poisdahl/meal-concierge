@@ -491,16 +491,21 @@ REST quota or token is required. Download and phase progress goes to stderr;
 the result remains JSON. A failed preparation never requires service downtime.
 Report failures promptly and honor any HTTP retry/reset time without polling.
 
-When idle, stop through the current owner and apply the exact prepared archive:
+When idle, apply the exact prepared archive. Stop a persistent service through
+its current owner first.
 
 ```sh
 ./install.sh import-recipes --home /absolute/data-home --prepared PREPARED_ID
 ```
 
+For a nonzero `withdrawals.count`, read the withdrawal preview. When the
+owner's approval covers those deletions, add `--withdrawal-review` with the
+exact `withdrawals.review` from the same preparation.
+
 This command performs no network requests. It rechecks the archive's size, SHA,
 format and compatibility, retains the existing exclusive ownership locks and
-reports periodic processed/total counts on stderr. Start through the same owner
-after the command exits, including failed/partial imports when recovery permits.
+reports periodic processed/total counts on stderr. Restart a persistent service
+through the same owner after the command exits, when recovery permits.
 For Grok/external hosts retain the original execution ID and inspect it if the
 host disconnects; do not start a second import or leave an idle service stopped.
 Native installations use `./install.sh stop` and `start` with the same home.

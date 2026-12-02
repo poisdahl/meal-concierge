@@ -73,6 +73,7 @@ class PreparationTests(unittest.TestCase):
         # Real ownership locks are held as they would be by a running service.
         with install.data_ownership(self.meta):
             result = self.prepare(archive, expected)
+            self.assertNotIn('--withdrawal-review', result['next'])
             self.assertFalse((self.home / 'state/recipes.sqlite3').exists())
             with self.assertRaises(RuntimeError):
                 self.apply(result['prepared'])

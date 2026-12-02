@@ -23,6 +23,9 @@ class CollectionReviewTests(unittest.TestCase):
             "ingredients": ["2 carrots"], "source": {"kind": "user", "relationship": "user_supplied"}, "rights": {"storage": "full"}},
             pack_id=expected["pack_id"], recipe_id="old", version="0")["recipe"]
         before = withdrawal_preview(path, store.path.parent, store.household, expected)
+        preparation = fixture.prepare(path, expected)
+        self.assertEqual(preparation["withdrawals"]["review"], before["review"])
+        self.assertIn("--withdrawal-review with withdrawals.review", preparation["next"])
         store.set_favorite(entry["library_recipe_ref"], True, idempotency_key="star")
         after = withdrawal_preview(path, store.path.parent, store.household, expected)
         import install

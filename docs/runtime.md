@@ -370,6 +370,13 @@ exact ID and restart. Native-manager example:
 ./install.sh start --home /absolute/data-home
 ```
 
+If preparation reports a nonzero `withdrawals.count`, review the withdrawal
+preview, which can contain a sample of the affected entries. When the owner's
+approval covers those deletions, add `--withdrawal-review` with the exact
+`withdrawals.review` from that preparation to the import command.
+Foreground installations can import between calls. Stop and restart a
+persistent service through its existing owner.
+
 Preparation reads the publisher-maintained collection descriptor, then verifies
 checksum, size, format and installed-runtime compatibility. Ordinary updates
 make no GitHub REST API request. Grok and other external hosts retain their

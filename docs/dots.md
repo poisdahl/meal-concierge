@@ -1056,9 +1056,19 @@ MENY cart change, reconcile in the original household as described below.
 Keep its target registry and operation receipt available through recovery.
 
 Use the existing [Optional Recipe Collection procedure](runtime.md#versioned-recipe-package-integration)
-in the planning home. Between foreground calls no service needs stopping.
-Collection installation, withdrawals and removal remain separate from program
-updates. For a failed dependency install use the original installation paths
+in the planning home. Between foreground calls, run `install.sh prepare-recipes`
+and `install.sh import-recipes --prepared` with the returned preparation ID.
+Pass the same explicit `--home` to both commands. If the preparation reports
+withdrawals, read the preview and pass `--withdrawal-review` with its digest
+when the owner's approval covers those deletions. Confirm a complete import
+and the expected collection version from the installer report. In a new
+foreground call, use `recipes` with action `search`, `library_id` set to
+`builtin` and `entry_origin` set to `bundled` to check that recipes are available.
+To remove the collection, run `install.sh remove-recipe-collection` with the
+same `--home` between foreground calls.
+
+Collection changes are separate from program updates. For a failed dependency
+install, use the original installation paths
 and [installer recovery](runtime.md#recover-an-interrupted-attempt).
 If uv reports `UnknownIssuer` while downloading Python, use the cloud computer’s
 trusted system certificate store with `UV_SYSTEM_CERTS=true` and retry the same
@@ -1276,6 +1286,16 @@ an uncertain action. If the intent or receipt is missing, preserve the guard
 and resolve the original attempt before repeating a checkout, edit or
 cancellation under any UUID. Later calls require the original private
 configuration, state, recipe database and ownership files.
+
+For a new native household, check that the Dot can reopen its records before
+using browser writes. Run the harmless `setup.show` above with a new UUID.
+Keep that UUID and the exact cloud paths in the private setup context. After
+the task ends, use `receipt` from a later turn and a new process with the same
+household root and registry. It should return `completed` for `setup`. An
+existing standalone household uses its original `--root` and registry for
+the same check. This checks retention for that command. A missing test receipt
+calls for locating the original files before relying on the workspace for
+shopping. Recovery of a lost merchant action still requires its own records.
 
 ### Inspect an exact local MENY receipt
 

@@ -809,7 +809,9 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                     "checkout_payment": deepcopy(state["checkout_payment"]),
                     "confirmation_policy": self.confirmation_policy,
                     "guide": self._user_guide(),
-                    "details": "For configured email timing and pending sends, read email_sender status and recipe_delivery status; for installed collections, recipe_pack list and recipes libraries."}
+                    "details": "Read email_sender status and recipe_delivery status for email timing and pending sends. "
+                               "Use recipes search with library_id=builtin and entry_origin=bundled for the Optional Recipe Collection, "
+                               "and recipes libraries for available recipe libraries."}
         if action == "review_pantry":
             changes = request.get("changes") or {}
             if not isinstance(changes, Mapping) or set(changes) - {"assume", "assumptions_accepted"}:
