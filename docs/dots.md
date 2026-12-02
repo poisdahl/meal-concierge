@@ -23,6 +23,13 @@ stable release. For a normal install use the
 [published program release selection](runtime.md#choose-a-program-release).
 If no published release has these commands, ask for an exact candidate commit.
 
+A separate test installation can start with planning and tool discovery. For
+an independent live MENY test, use a separate authorized account and cart
+signed in on an unused tab in a supported separate browser session. Keep the
+original signed-in session and the shared target registry. The existing
+account and cart keep their original household even in a new browser or
+program home. See [MENY target ownership](#native-browser-requests-over-stdinstdout).
+
 Use a private owned directory in the Dot’s retained cloud workspace, such as
 `/workspace/shared/meal-concierge`, with separate directories for the source
 checkout, program and household. Use an explicit home on every command. Avoid

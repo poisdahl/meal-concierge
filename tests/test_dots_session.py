@@ -5680,7 +5680,9 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         self.assertEqual(owner_files, {p.name: p.read_bytes() for p in registry.glob("*.json")})
         original_root = self.root
         self.root = original_root.parent / "second-shared-core"
-        code, result = self.run_session("init", config)
+        other_tab = {**self.binding, "browser_id": "synthetic-second-browser",
+                     "tab_id": "synthetic-second-tab"}
+        code, result = self.run_session("init", {**config, "browser_binding": other_tab})
         self.assertEqual(code, 1, result)
         self.assertIn("another original core household", result["error"])
         self.assertFalse((self.root / "state").exists())
