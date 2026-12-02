@@ -1101,9 +1101,10 @@ household.
 ./install.sh backup --home "$original_home" --backup "$new_backup"
 ```
 
-If you transfer the backup as an archive between tasks, use an owner-only destination.
-Compare the downloaded archive’s SHA-256 with the original before extracting it
-in a private directory. Keep the original household and backup.
+If you transfer the backup as an archive between tasks, use an owner-only
+destination. Include hidden files and preserve owner-only permissions when
+extracting under the Dot’s user. Compare the downloaded archive’s SHA-256 with
+the original before extraction. Keep the original household and backup.
 
 From the verified program checkout, use a previously nonexistent home and a
 separate program directory. Set the paths below to absolute paths. `backup`
@@ -1119,7 +1120,9 @@ is the extracted installer backup directory.
 In a fresh process, check the household, `provider` and `build.source_commit`
 in the `tools` response. Open a known saved menu and look up a prior command
 with `receipt` and its original request ID. If you switch to the restored
-home for future planning, keep the original idle.
+home for future planning, keep the original idle. Before sending recipe
+deliveries from the restored home, reconcile deliveries attempted after the
+backup using the original receipt and destination.
 For a connected store, recover the original household and browser or app
 binding. Resolve any pending merchant action in the original journal.
 
