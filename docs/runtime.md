@@ -358,24 +358,37 @@ to installations that received the old `2026-09-06.5` collection automatically:
 a code update leaves that collection unchanged until you request an import.
 
 From current source, prepare first while the service stays running. Keep the
-`prepared` ID from the JSON output. Only after successful preparation, and when
-no active work will be interrupted, stop through the existing owner, import that
-exact ID and restart. Native-manager example:
+`prepared` ID from the JSON output.
 
 ```sh
 ./install.sh prepare-recipes --home /absolute/data-home
-# Use the returned prepared ID below; do not stop if preparation failed.
-./install.sh stop --home /absolute/data-home
-./install.sh import-recipes --home /absolute/data-home --prepared PREPARED_ID
-./install.sh start --home /absolute/data-home
 ```
 
 If preparation reports a nonzero `withdrawals.count`, review the withdrawal
-preview, which can contain a sample of the affected entries. When the owner's
-approval covers those deletions, add `--withdrawal-review` with the exact
-`withdrawals.review` from that preparation to the import command.
-Foreground installations can import between calls. Stop and restart a
-persistent service through its existing owner.
+preview's counts and sample of affected entries. Leave the current collection
+in place until the owner's approval covers that preview. Confirm the prepared
+version and wait for active work to finish before applying the import. Stop a
+persistent service through its existing owner, or apply between foreground calls.
+
+Use the returned ID for a preparation without withdrawals.
+
+```sh
+./install.sh import-recipes --home /absolute/data-home --prepared PREPARED_ID
+```
+
+For approved withdrawals, pass the exact `withdrawals.review` from the
+preparation as `WITHDRAWAL_REVIEW`.
+
+```sh
+./install.sh import-recipes --home /absolute/data-home --prepared PREPARED_ID --withdrawal-review WITHDRAWAL_REVIEW
+```
+
+The installer rejects a missing or stale review digest before applying changes.
+If the digest becomes stale, prepare again and check whether the owner's approval
+covers the new preview. After a partial import or a lost reply, inspect the
+original result before preparing the same intended archive again. Use the new
+preview's count and review when retrying. Restart a persistent service through
+its existing owner after import exits, when recovery permits.
 
 Preparation reads the publisher-maintained collection descriptor, then verifies
 checksum, size, format and installed-runtime compatibility. Ordinary updates

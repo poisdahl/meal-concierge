@@ -2,8 +2,9 @@
 
 Use Meal Concierge on your Dot’s cloud computer. Its foreground runner opens
 the same private household for each command. Planning needs only the foreground
-runner. Oda shopping uses the official Oda app attached to the Dot. Your recipes,
-menus, shopping lists and command receipts live in that household between turns.
+runner. Oda shopping uses the official Oda app attached to the Dot. The household
+stores your recipes, menus, shopping lists and command receipts on the cloud
+computer. Verify that the Dot can reopen the same household in a later task.
 
 ## Install with your Dot
 
@@ -30,10 +31,10 @@ original signed-in session and the shared target registry. Setup refuses to
 bind the existing account and cart to the new household, including from a
 different browser or program home. See [MENY target ownership](#native-browser-requests-over-stdinstdout).
 
-Use a private owned directory in the Dot’s retained cloud workspace, such as
-`/workspace/shared/meal-concierge`, with separate directories for the source
-checkout, program and household. Use an explicit home on every command. Avoid
-`/tmp` for anything needed between turns. Check the intended home and established
+Use a private owned directory in a cloud workspace that the Dot can reopen,
+such as `/workspace/shared/meal-concierge`, with separate directories for the
+source checkout, program and household. Use an explicit home on every command.
+Avoid `/tmp` for anything needed between turns. Check the intended home and established
 Dot installation locations before creating one. If the existing home has the
 foreground runner, discover its tools and reuse it. For a requested update of
 an older store-free external installation, use the update procedure below. A legacy `dots_session.py`
@@ -78,6 +79,9 @@ Read `status` with a new UUID for a fresh build or household check. Use
 Identical input with that UUID returns the historical receipt. Different input
 conflicts. A recovered receipt grants no new native send authority and checks
 whether an exported file still matches its original bytes.
+In a later Dot task, reopen the same planning home and the original `setup.show`
+receipt before relying on the workspace across tasks. Check the actual household
+and receipt. The shared directory can be mounted while an earlier home is absent.
 
 ### Store availability
 
@@ -1056,16 +1060,25 @@ MENY cart change, reconcile in the original household as described below.
 Keep its target registry and operation receipt available through recovery.
 
 Use the existing [Optional Recipe Collection procedure](runtime.md#versioned-recipe-package-integration)
-in the planning home. Between foreground calls, run `install.sh prepare-recipes`
-and `install.sh import-recipes --prepared` with the returned preparation ID.
-Pass the same explicit `--home` to both commands. If the preparation reports
-withdrawals, read the preview and pass `--withdrawal-review` with its digest
-when the owner's approval covers those deletions. Confirm a complete import
-and the expected collection version from the installer report. In a new
-foreground call, use `recipes` with action `search`, `library_id` set to
-`builtin` and `entry_origin` set to `bundled` to check that recipes are available.
-To remove the collection, run `install.sh remove-recipe-collection` with the
-same `--home` between foreground calls.
+in the planning home. Run `install.sh prepare-recipes` with its explicit
+`--home` and confirm the prepared version and digest match the intended archive.
+If `withdrawals.count` is positive, check the deletion count, favorite
+and edit counts, and sample entries. Leave the collection in place until the
+owner's approval covers the current preview. Between foreground calls, run
+`install.sh import-recipes --prepared ID` with the same `--home` and the returned
+ID. For approved withdrawals, add `--withdrawal-review` with `withdrawals.review`.
+Check `status=complete`, the prepared `pack_version` and `sha256` against the
+report's `pack_version` and `archive_sha256`, and `processed` against the
+prepared `records_count`. To verify a recipe is available, use a fresh
+`recipes` search in `library_id=builtin` with `entry_origin=bundled`,
+`include_ineligible=true`, `include_archived=true` and `limit=1`, then read the
+returned recipe.
+
+For an explicit [request to remove the collection](runtime.md#remove-the-recipe-collection),
+run `install.sh remove-recipe-collection` with the same `--home` between
+foreground calls. It deletes the collection's entries, including their local
+edits and favorites. Independent recipes and favorites remain. Confirm
+`status=complete` and the `deleted` count in the removal report.
 
 Collection changes are separate from program updates. For a failed dependency
 install, use the original installation paths
@@ -1289,13 +1302,14 @@ configuration, state, recipe database and ownership files.
 
 For a new native household, check that the Dot can reopen its records before
 using browser writes. Run the harmless `setup.show` above with a new UUID.
-Keep that UUID and the exact cloud paths in the private setup context. After
-the task ends, use `receipt` from a later turn and a new process with the same
-household root and registry. It should return `completed` for `setup`. An
-existing standalone household uses its original `--root` and registry for
-the same check. This checks retention for that command. A missing test receipt
+Keep that UUID and the exact cloud paths in the private setup context. In a
+separate Dot task after the first finishes, use `receipt` in a new process
+with the same household root and registry. It should return `completed` for
+`setup`. An existing standalone household uses its original `--root` and registry
+for the same check. This checks retention for that command. A missing test receipt
 calls for locating the original files before relying on the workspace for
-shopping. Recovery of a lost merchant action still requires its own records.
+shopping. Before starting a new merchant action, resolve any earlier uncertain
+attempt on the same account in its original household.
 
 ### Inspect an exact local MENY receipt
 

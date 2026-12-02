@@ -25,13 +25,17 @@ class CollectionReviewTests(unittest.TestCase):
         before = withdrawal_preview(path, store.path.parent, store.household, expected)
         preparation = fixture.prepare(path, expected)
         self.assertEqual(preparation["withdrawals"]["review"], before["review"])
+        self.assertTrue(preparation["next"].startswith("Review the withdrawals with the owner"))
         self.assertIn("--withdrawal-review with withdrawals.review", preparation["next"])
         store.set_favorite(entry["library_recipe_ref"], True, idempotency_key="star")
         after = withdrawal_preview(path, store.path.parent, store.household, expected)
         import install
         with self.assertRaisesRegex(RuntimeError, "withdrawals require"):
+            install.apply_recipe_pack(path, fixture.meta, expected)
+        with self.assertRaisesRegex(RuntimeError, "withdrawals require"):
             install.apply_recipe_pack(path, fixture.meta, expected, preparation={
                 "withdrawal_consent": before["review"], "withdrawal_review": before["review"], "baseline": None})
+        self.assertIsNone(install.collection_generation(fixture.meta))
         self.assertTrue(store.get(entry["id"])["is_favorite"])
         self.assertNotEqual(before["review"], after["review"])
         self.assertEqual((after["count"], after["favorites"], after["items"][0]["name"]), (1, 1, entry["name"]))

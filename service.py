@@ -810,8 +810,9 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                     "confirmation_policy": self.confirmation_policy,
                     "guide": self._user_guide(),
                     "details": "Read email_sender status and recipe_delivery status for email timing and pending sends. "
-                               "Use recipes search with library_id=builtin and entry_origin=bundled for the Optional Recipe Collection, "
-                               "and recipes libraries for available recipe libraries."}
+                               "To find recipes in the Optional Recipe Collection, use recipes search with library_id=builtin, "
+                               "entry_origin=bundled, include_ineligible=true and include_archived=true. "
+                               "Use recipes libraries for available recipe libraries."}
         if action == "review_pantry":
             changes = request.get("changes") or {}
             if not isinstance(changes, Mapping) or set(changes) - {"assume", "assumptions_accepted"}:

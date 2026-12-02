@@ -488,7 +488,8 @@ Keep the returned `prepared` ID, version and timestamp. Preparation obtains a
 small publisher-controlled descriptor, downloads or reuses its exact archive,
 and verifies the full pack against the installed runtime. No GitHub account,
 REST quota or token is required. Download and phase progress goes to stderr;
-the result remains JSON. A failed preparation never requires service downtime.
+the result remains JSON. The result's `service_stop_required` field applies to
+preparation. A failed preparation never requires service downtime.
 Report failures promptly and honor any HTTP retry/reset time without polling.
 
 When idle, apply the exact prepared archive. Stop a persistent service through
@@ -498,14 +499,14 @@ its current owner first.
 ./install.sh import-recipes --home /absolute/data-home --prepared PREPARED_ID
 ```
 
-For a nonzero `withdrawals.count`, read the withdrawal preview. When the
-owner's approval covers those deletions, add `--withdrawal-review` with the
-exact `withdrawals.review` from the same preparation.
+For a nonzero `withdrawals.count`, follow the [withdrawal review](runtime.md#add-or-update-the-recipe-collection)
+before import, using the exact `withdrawals.review` from the prepared preview.
 
 This command performs no network requests. It rechecks the archive's size, SHA,
 format and compatibility, retains the existing exclusive ownership locks and
 reports periodic processed/total counts on stderr. Restart a persistent service
-through the same owner after the command exits, when recovery permits.
+through the same owner after the command exits, including after a failed or
+partial import when recovery permits.
 For Grok/external hosts retain the original execution ID and inspect it if the
 host disconnects; do not start a second import or leave an idle service stopped.
 Native installations use `./install.sh stop` and `start` with the same home.

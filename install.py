@@ -323,9 +323,11 @@ def prepare_recipes(home, meta, source=None):
         os.replace(archive, cached)
         write_json(destination / 'receipt.json', receipt)
     withdrawals = report['withdrawals']
-    next_step = 'When idle, run import-recipes --prepared with this ID.'
     if withdrawals['count']:
-        next_step += ' Review the withdrawals and, with approval, pass --withdrawal-review with withdrawals.review.'
+        next_step = ('Review the withdrawals with the owner before importing. When approved and idle, run '
+                     'import-recipes --prepared with this ID and --withdrawal-review with withdrawals.review.')
+    else:
+        next_step = 'When idle, run import-recipes --prepared with this ID.'
     next_step += ' If a persistent service owns the household, stop it before import and restart it through the same owner afterward.'
     return {'status': 'prepared', 'prepared': expected['sha256'], 'pack_version': expected['pack_version'],
             'sha256': expected['sha256'], 'records_count': report['records_count'],
