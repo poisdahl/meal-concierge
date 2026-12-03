@@ -130,6 +130,14 @@ receipt and in official tracking. Its final cart was empty with no selected
 window. A later clean installation reopened both the confirmed purchase and
 the aborted reduction from the private register.
 
+On a second live order using the same file and issuing build, the Dot
+verified the purchase after a private checkout handoff. It reduced one
+product from two packages to one and verified the merchant credit and
+revised order total. It then cancelled that order and checked the signed-in
+receipt, official tracking and empty cart with no delivery window selected.
+The longer initial review window in the subsequent build was tested with
+synthetic orders on the Dot.
+
 The separate [MENY native-browser interface](#native-browser-requests-over-stdinstdout)
 supports native-browser reads and guarded cart changes where an operator can
 verify the owner-approved account and tab. It covers catalog search, cart,
