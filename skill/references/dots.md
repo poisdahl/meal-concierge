@@ -200,6 +200,11 @@ order and current tracking before reporting an update.
 Use the discovered `order_reduction_start` or `order_delivery_move_start` for
 one eligible existing-order change. Follow the installed Oda guide for the
 exact original order, price adjustment, owner approvals and one-time frames.
+Prepare the receipt and form navigation before starting a reduction.
+Allow time for Library to publish the frame and read the reply. For an expired
+initial read, dismiss any unsubmitted preview and use `retry_read` on the same
+UUID with fresh address, receipt and form observations. Honor the expiry
+printed on each frame. An approved reduction requires a fresh preflight.
 Read the exact changed order independently. An unresolved read stays pending.
 
 For saved-menu Oda shopping, use the discovered `menu_shopping_command`

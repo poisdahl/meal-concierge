@@ -121,6 +121,15 @@ A cloud test also wrote a synthetic order eligibility result to a real
 private Library file. A second, clean installation reopened that exact
 operation using the original private key and its latest verified checkpoint.
 
+In a live test, a Dot transferred its restored one-product register to
+ordinary shopping in the same file, shopped a saved menu, reserved delivery
+and verified a Vipps purchase after a private owner handoff. The initial
+quantity-reduction read expired before the program issued a submission.
+The Dot cancelled the same order and verified cancellation on the signed-in
+receipt and in official tracking. Its final cart was empty with no selected
+window. A later clean installation reopened both the confirmed purchase and
+the aborted reduction from the private register.
+
 The separate [MENY native-browser interface](#native-browser-requests-over-stdinstdout)
 supports native-browser reads and guarded cart changes where an operator can
 verify the owner-approved account and tab. It covers catalog search, cart,
@@ -1041,7 +1050,15 @@ receipt itself. The official app supplies the separate `order` observation.
   its action labels. Check the previewed credit separately on the removal form.
   If the merchant reports a modification deadline, include it exactly as
   observed. Otherwise eligibility depends on the current order status and
-  its enabled removal control. After owner approval pass `review_digest` and
+  its enabled removal control. The initial review frame allows three minutes
+  for private storage and observation. Fetch the official addresses after
+  receiving the frame. The runner must validate the complete observation
+  within two minutes of that address read and before the frame expires.
+  On older builds follow the earlier expiry printed in the frame. Prepare
+  the receipt and form navigation before requesting a frame. If a read
+  expires before submission, dismiss the unsubmitted preview, use
+  `retry_read` on the original UUID and collect fresh observations for the
+  replacement frame. After owner approval pass `review_digest` and
   `approved_credit_ore` in `approve_order_reduction`. Re-read the original
   order and form. Use a fresh final permit once and recheck its complete
   dialog and quantities at the actual click. After the permit expires use

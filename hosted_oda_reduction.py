@@ -23,6 +23,8 @@ ACTIONS = {START, "observe_order_reduction", "approve_order_reduction", "recheck
            "review_order_reduction_archive", "archive_order_reduction_unknown"}
 MAX_PURCHASE_ROWS = 32
 MAX_CREDIT_ROWS = 32
+READ_WINDOW = timedelta(minutes=2)
+INITIAL_REVIEW_WINDOW = timedelta(minutes=3)
 TERMINAL_LABELS = {"cancelled": "Kansellert", "delivered": "Levert"}
 
 
@@ -68,8 +70,9 @@ def frame(record):
     order_id = target["order_id"]
     stamp = now()
     readback = record["status"] == "reduction_readback"
+    window = INITIAL_REVIEW_WINDOW if record["status"] == "reduction_read" else READ_WINDOW
     return {"frame_id": uuid.uuid4().hex, "plugin_id": record["plugin_id"], "issued_at": stamp.isoformat(),
-            "expires_at": (stamp + timedelta(minutes=2)).isoformat(),
+            "expires_at": (stamp + window).isoformat(),
             "tools": [{"tool": "get_delivery_addresses", "arguments": {}},
                       *({"tool": tool, "arguments": {"order_number": order_id}} for tool in ("get_order", "order_tracking"))],
             "native_browser": {"action": "read_order_reduction_receipt" if readback else "read_order_reduction_form",
@@ -551,6 +554,8 @@ def observe(record, value, key):
         fields += ("effective_form",)
     require_fields(value, fields if status == "reduction_readback" else (*fields, "form"))
     first, observed = bound_times(record, record["frame"], value, key, "observed_at")
+    if status == "reduction_read" and now() >= first + READ_WINDOW:
+        raise ValueError("retry the initial Oda reduction read with fresh address, order and form observations")
     ledger, binding, total, tracking = receipt(record, value, key)
     target = record["reduction"]
     if status == "reduction_readback":

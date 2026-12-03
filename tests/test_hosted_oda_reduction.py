@@ -65,6 +65,41 @@ class HostedOrderReductionTests(unittest.TestCase):
     def call(self, value):
         return reduction.advance(self.record, value, self.key)
 
+    def test_library_round_trip_can_finish_initial_review_after_two_minutes(self):
+        issued = self.clock.return_value
+        self.clock.return_value = issued + timedelta(seconds=104)
+        value = self.observation()
+        value["address_observed_at"] = (issued + timedelta(seconds=29)).isoformat()
+        value["form"]["initial_observed_at"] = (issued + timedelta(seconds=100)).isoformat()
+        self.clock.return_value = issued + timedelta(seconds=123)
+        self.assertFalse(self.call(value))
+        self.assertEqual(self.record["status"], "reduction_review")
+        review = self.record["reduction"]
+        self.assertFalse(self.call({"action": "approve_order_reduction", "review_digest": review["review_digest"],
+                                    "approved_credit_ore": 1050}))
+        preflight = self.record["frame"]
+        self.assertEqual(preflight["expires_at"], (self.clock.return_value + timedelta(minutes=2)).isoformat())
+        self.clock.return_value += timedelta(minutes=2)
+        with self.assertRaisesRegex(ValueError, "times or read frame"):
+            self.call(self.observation())
+        self.assertEqual(self.record["status"], "reduction_preflight")
+
+    def test_initial_review_rejects_stale_facts_and_expired_issued_frames(self):
+        issued = self.clock.return_value
+        self.assertEqual(self.record["frame"]["expires_at"], (issued + timedelta(seconds=180)).isoformat())
+        self.clock.return_value += timedelta(seconds=120)
+        value = self.observation()
+        value["address_observed_at"] = issued.isoformat()
+        with self.assertRaisesRegex(ValueError, "fresh address"):
+            self.call(value)
+        for window in (180, 120):
+            with self.subTest(frame_seconds=window):
+                self.record["frame"]["expires_at"] = (issued + timedelta(seconds=window)).isoformat()
+                self.clock.return_value = issued + timedelta(seconds=window)
+                with self.assertRaisesRegex(ValueError, "times or read frame"):
+                    self.call(self.observation())
+                self.assertEqual(self.record["status"], "reduction_read")
+
     def review(self):
         self.assertFalse(self.call(self.observation()))
         self.assertEqual(self.record["status"], "reduction_review")
