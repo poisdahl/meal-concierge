@@ -42,10 +42,10 @@ conversation to start a separate cloud task. Its initial shell can belong to
 a different environment. Inside that task, discover and connect to the Dot’s
 registered computer as above before checking paths or installing. If the
 registered computer still cannot execute the shell check, report that setup is
-waiting for access to it. Resume at the selected commit when connected. If an
-earlier installation started, check its original paths and
-[recover the interrupted attempt](runtime.md#recover-an-interrupted-attempt)
-before rerunning the installer.
+waiting for access to it. If an earlier installation started, identify the
+computer where that attempt ran. On that computer, check its original paths
+and [recover the interrupted attempt](runtime.md#recover-an-interrupted-attempt)
+before retrying it.
 
 Check which workspace is actually mounted on the attached computer.
 The registered computer can lack `/workspace/shared` even when a delegated
@@ -70,19 +70,26 @@ commands and registry. Never open it as an installer-managed household.
 
 ### First use
 
-Run these commands on the Dot from the selected, clean Git checkout, with Python
-3.10+ and `uv` available. The installer stages its own hash-pinned Python runtime.
+On the attached computer, open the selected Git checkout. Run
+`git rev-parse HEAD` there and compare its full output with the selected commit.
+Check that `git status --porcelain` is empty before installing. Run the commands
+below from that checkout with Python 3.10+ and `uv` available. The installer stages its own hash-pinned Python runtime.
 If the Dot’s HOME is read-only, put `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR`
 under the private writable workspace when invoking the installer.
 
-For a new store-free household, set `planning_root` to an absolute private
-directory owned by the Dot. The example uses shared storage. If only scratch
-is available, replace the first line with the actual private scratch path for
-this installation and follow the [planning backup steps](#recover-a-store-free-planning-household)
-before the task ends.
+For a new store-free household, choose an existing writable workspace on
+the attached computer. The example uses shared storage. For scratch, replace
+`/workspace/shared` on the first line with the absolute path of the existing
+private scratch directory. Follow the [planning backup steps](#recover-a-store-free-planning-household)
+before a scratch-only task ends.
 
 ```sh
-planning_root=/workspace/shared/meal-concierge
+planning_workspace=/workspace/shared
+if [ ! -d "$planning_workspace" ] || [ ! -w "$planning_workspace" ]; then
+  echo "Choose an existing writable workspace on the attached computer." >&2
+  exit 1
+fi
+planning_root="$planning_workspace/meal-concierge"
 household="$planning_root/household"
 program="$planning_root/program/current"
 
