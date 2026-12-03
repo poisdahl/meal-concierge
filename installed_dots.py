@@ -12,7 +12,8 @@ from runtime_ownership import file_lock
 PIN = "native-meny-program.json"
 BOUND_PIN = "native-meny-connected-program.json"
 ACTIONS = ("init", "call", "receipt", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab", "use-current",
-           "recover-expired-checkout", "recover-checkout-tab")
+           "recover-expired-checkout", "recover-checkout-tab", "library-bind", "library-call", "library-inspect",
+           "library-finish", "library-reconcile")
 
 
 def pinned_release(home, code_root, pin_name=PIN):
@@ -63,6 +64,8 @@ def describe(home, meta, current, build, pin_name):
                       build=pin["build"], current_program=release == current)
     else:
         result["status"] = "uninitialized"
+    if not (release / "clients/dots_meny_library.py").is_file():
+        result["actions"] = [action for action in ACTIONS if not action.startswith("library-")]
     if (release / "clients/dots_meny_cancellation.py").is_file():
         result["order_cancellation_actions"] = ["cancel_prepare", "cancel_confirm", "cancel_reconcile"]
     return {**result, "guide": str(release / "docs/dots.md")}
@@ -110,6 +113,8 @@ def switch_program(root, pin_path, pin):
     from clients.dots_session import native_household_idle
 
     with native_root_lock(root):
+        if os.path.lexists(root / "native-meny-library.json"):
+            raise ValueError("keep the issuing native MENY build with its private Library journal")
         state = verify_native_root(root)
         if not native_household_idle(state):
             raise ValueError("resolve the original native MENY operation before switching its installed program")

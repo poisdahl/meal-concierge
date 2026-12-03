@@ -124,8 +124,9 @@ exact test order. MENY displayed **Bestillingen er kansellert** on the signed-in
 receipt, and the runner saved the terminal cancellation. A later independent
 receipt omitted the cancellation label. The order was absent from the active
 list and the ordinary cart was empty.
-A Dot sent a Vipps request for a confirmed order. An end-to-end purchase,
-amendment and cancellation of the same order also has native fixture coverage.
+A Dot sent a Vipps request for a confirmed order. Its involvement in the
+preceding merchant step was unverified. Native fixtures exercised a fully
+Dot-operated purchase, amendment and cancellation on a single synthetic order.
 Follow the [Dot-operated checkout steps](#dot-operated-meny-vipps-checkout-and-order-updates)
 for the merchant and phone stages.
 The pending cart guard still applies to native catalog and order `call` commands.
@@ -1460,7 +1461,18 @@ recovery procedure. Keep store writes off during setup. Read the current
 cart and order overview. Verify
 the ordinary cart is empty, no order is being edited, and no active order or
 delivery hold belongs to the test. Reopen the new setup receipt in a later
-task before relying on this computer for store changes.
+task. Have the owner reserve the cart for this test through cleanup.
+For a separately authorized cart-only probe, add one identified package to
+the empty cart, verify the exact change with a fresh read, remove that
+package and independently check the original empty, unreserved cart.
+
+After a task or worker changes, compare the latest consequential command
+UUID and phase saved independently of the workspace with the original
+program's receipt and guard. A workspace can contain the setup receipt yet
+predate a later purchase or cart change. If an expected record is missing
+or differs, locate the original before making another change. A purchase
+on rollback-prone storage requires a durable copy of its current journal
+and a single writer for the merchant and wallet stages.
 
 When an abandoned test installation is unavailable, the owner can commission
 a separate test on the same account if the following evidence closes the risk of
@@ -1483,8 +1495,7 @@ request was sent. Leave the historical merchant result unknown.
    cancellation. Use fresh command IDs. Retain the issuing program, household,
    registry, setup and consequential command UUIDs in the private setup
    context before dispatch. Actual account and payment details belong in the
-   trusted store or wallet. For a reversible cart test, add one package and
-   remove the same package, with an independent read after each action.
+   trusted store or wallet.
 4. Use the new merchant quote, tab, direct Vipps transition, recipient and
    exact amount. Only the matching, newly issued request may be approved
    on the phone. If two requests cannot be distinguished, pause. Link the
@@ -1493,9 +1504,84 @@ request was sent. Leave the historical merchant result unknown.
    then verify cancellation and the ordinary cart. Inspect the original
    command receipt before any retry after interruption.
 
-If the operator, account or wallet checks cannot establish these conditions,
-keep the new flow at read-only preparation. A new root or UUID cannot clear
-a guard. The new test's receipts begin with its own setup.
+Unresolved wallet or spending terms stop checkout. An uncertain operator,
+ownership claim or cart change also stops the cart probe. Recover the
+original command before further store changes. The new test's receipts
+begin with its own setup.
+
+### Private Library journal for a MENY test
+
+A Dot whose private filesystem can roll back can use its own Library to
+retain the current shopping journal. This mode covers one exclusive test
+cart and one purchase, amendment and cancellation. The normal native MENY
+runner still owns the account, cart and browser tab. The host needs native
+Library read, conditional replacement and independent download in the same
+cloud task as the native browser. Test competing finalizations on a separate
+synthetic file first. Only one may succeed against the same current version.
+
+1. Set up a dedicated native shopping household on the approved cloud computer.
+   Use the original canonical registry shared by all its native roots. A
+   private directory on temporary storage can serve this role when native
+   processes share its locks and a later task opens the original bound
+   `setup.show` receipt. Keep writes disabled for enrollment. On an idle
+   existing bound household, update the planning installation and select
+   the published release through `native-meny use-current` before enrollment.
+2. Create one unshared, private Library text file with the exact seed
+   `Meal Concierge native MENY journal v1`. Generate a registration with
+   Python's `secrets.token_hex(32)`. Keep its original file ID, registration,
+   root, build and setup UUID in the private setup context. Use only that
+   file for this account and test, including after a task switch. A missing
+   local marker or a working older launcher cannot authorize an ordinary
+   native write. Keep any earlier registered household and permits intact.
+3. Start the installed foreground runner with `native-meny library-bind`
+   and the original `--root`. After `core_ready`, send
+   `{"library_file_id":"…","registration":"…","setup_request_id":"…"}`.
+   Service its `read_current_library_file` and `replace_library_file` frames
+   using the [native Library protocol](#one-product-cart-in-chatgpt-library).
+   Use the supplied private staging paths. Finalize against the requested
+   current version and independently download the latest bytes. The program
+   verifies the file identity, version and bytes before continuing.
+4. Use `native-meny library-call` on this root for each ordinary shopping
+   command. Send the same file ID and registration plus
+   `"command":{"request_id":"…","request":{…}}`. The original live process
+   gates each store-changing browser frame on successful private publication.
+   The frame's original deadline still applies. Enforce the usual account, tab,
+   cart, store and wallet approvals even after a publication succeeds.
+   A verified independent receipt identifies the order for edit and cancellation.
+   If the edit cannot start, go straight to cancellation of that verified order.
+   If the edit has started, settle or discard that exact draft first.
+5. Keep the original process and tab through each store step. The journal
+   records the native protocol's permits and receipts. The operator must
+   separately track manual edit staging and any platform-required private
+   handoff. Before touching the draft, preserve its exact edit ID and initial
+   quantities. After interruption, read the draft and original order before
+   taking another action. Record who performed any merchant or wallet step.
+
+`library-inspect` reads the current phase with the same two identifiers.
+`library-finish` verifies a locally sealed ending after a lost publication
+reply. It can also close an unchanged initial claim that never created a
+native intent. After a stopped worker and expired permit, `library-reconcile`
+accepts the two identifiers, `original_request_id`,
+`original_executor_stopped:true` and a fresh native `command` for the
+same pending cart, delivery, checkout, edit or cancellation. Only read frames
+can leave that recovery process. A divergent local history or a missing
+original attempt stops the operation. The native read-only `observe` action
+can still check the current store on a verified separate tab. This test mode
+keeps the original program and tab pinned for changes.
+
+If the original workspace is gone, use a verified store-free installation's
+`foreground.py --home HOME meny-library-receipt FILE REGISTRATION REQUEST_UUID`.
+It reads the current private file and reports historical evidence for that
+UUID. A directly linked order awaiting independent verification is identified
+separately from a confirmed receipt. Use the exact signed-in merchant receipt
+for any private cleanup. An undiscovered order number or uncertain payment
+stays pending. Cold lookup grants no merchant action.
+
+The private file holds current native transaction records, cart dispatch
+acknowledgements, bounded historical evidence and hashes of the original
+configuration, state and command files. The recipe database, unrelated
+planning data, browser session and raw transcript stay out of this journal.
+Preserve the original native household for continued shopping.
 
 ### Inspect an exact local MENY receipt
 

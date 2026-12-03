@@ -199,10 +199,15 @@ def remember(state, binding, journal, data):
 def publish(state, binding, journal, version, stdin, stdout):
     journal.update(version=version + 1, attempt=secrets.token_hex(32))
     candidate = json.dumps(journal, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    replace_current(state, binding["file"], version, candidate, stdin, stdout)
+    remember(state, binding, journal, candidate)
+
+
+def replace_current(state, file_id, version, candidate, stdin, stdout):
+    """Conditionally publish on the private file, then verify the actual latest bytes."""
     if len(candidate) > LIMIT:
         raise ValueError("the Library checkpoint exceeds the file limit")
-    file_id = binding["file"]
-    with tempfile.TemporaryDirectory(prefix=".oda-library-write-", dir=state) as staging:
+    with tempfile.TemporaryDirectory(prefix=".library-write-", dir=state) as staging:
         path = Path(staging) / "checkpoint.txt"
         path.write_bytes(candidate)
         reply = exchange({"kind": "replace_library_file", "library_file_id": file_id,
@@ -215,7 +220,6 @@ def publish(state, binding, journal, version, stdin, stdout):
         published, actual = read_current(state, file_id, stdin, stdout)
         if published != version + 1 or actual != candidate:
             raise ValueError("the latest Library read did not match this process's publication")
-    remember(state, binding, journal, candidate)
 
 
 def bind(state, file_id, registration, plugin, stdin, stdout):

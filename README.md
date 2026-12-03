@@ -48,7 +48,7 @@ or a ChatGPT Dot's cloud computer**.
 | [Codex and ChatGPT Work Local](docs/client-install.md) | Same local package; Codex desktop/CLI or Work Local on the service host. |
 | [Claude Code](docs/client-install.md) | CLI or Claude Desktop **Code → Local**, on the service host. |
 | [Grok Bot](docs/grok.md) | Grok's cloud computer. |
-| [ChatGPT Dots](docs/dots.md) | Cloud meal planning with separate Oda and MENY households. Oda checkout and order changes were verified live. MENY checkout and edits were verified with private browser takeover. A Dot sent a Vipps request for a confirmed MENY order. Follow the [new MENY test workflow](docs/dots.md#starting-a-new-meny-test) to set up an owner-approved cart. See [store availability](docs/dots.md#store-availability). |
+| [ChatGPT Dots](docs/dots.md) | Cloud meal planning with separate Oda and MENY households. Oda checkout and order changes were verified live. MENY checkout and edits were verified with private browser takeover. The [MENY test workflow](docs/dots.md#starting-a-new-meny-test) supports a [private Library journal](docs/dots.md#private-library-journal-for-a-meny-test) on cloud computers with temporary storage. See [store availability](docs/dots.md#store-availability). |
 
 ### Requirements
 

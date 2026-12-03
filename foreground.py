@@ -373,6 +373,11 @@ def execute(options):
                 from runtime_rollback import note_runtime_open
                 note_runtime_open(Path(meta["paths"]["state"]))
             return installed_dots.launch(home, meta, SOURCE, build, options.native_action, options.root)
+        if options.action == "meny-library-receipt":
+            from clients.dots_meny_library import cold_receipt
+            if plugin is not None:
+                raise ValueError("read a native MENY receipt from a verified store-free installation")
+            return cold_receipt(home, options.library_file_id, options.registration, options.request_id), 0
         if options.action == "call" and plugin is None:
             validate_request(request)
         state = Path(meta["paths"]["state"])
@@ -509,6 +514,10 @@ def main():
     library.add_argument("request_id", type=request_id)
     library.add_argument("--input", required=True, type=Path, help="private JSON file containing the cart action")
     native = subparsers.add_parser("native-meny", help="run the pinned MENY native-browser protocol")
+    lookup = subparsers.add_parser("meny-library-receipt", help="read a private witnessed native command without opening a merchant")
+    lookup.add_argument("library_file_id")
+    lookup.add_argument("registration")
+    lookup.add_argument("request_id", type=request_id)
     native.add_argument("native_action", choices=installed_dots.ACTIONS)
     native.add_argument("--root", type=Path, help="the separate native MENY root returned by tools")
     options = parser.parse_args()

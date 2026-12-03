@@ -39,10 +39,21 @@ for stock, cart actions and checkout.
 For a new MENY test, follow **Starting a new MENY test** in the installed
 guide. Reuse the designated account's original binding and canonical registry
 where they exist. Start with writes disabled and verify the setup receipt in
-a later task. Check the current ordinary cart and order history. A new test
-after a lost installation requires the owner's first-hand wallet check, an
-ended operator and the new purchase terms. Keep the new command UUIDs private
-before store dispatch. Recover any existing guard from its issuing household.
+a later task. Check the ordinary cart and order history and arrange exclusive
+cart use through cleanup. On a task change, compare the latest witnessed
+store command and phase with the original program's receipt and guard. An
+older copy can contain the correct setup. A separately authorized cart probe
+requires a verified return to its original baseline. A new purchase after
+a lost installation also requires the owner's direct wallet check, an ended
+operator, new purchase terms and a durable current journal.
+
+On a scratch-only computer, use **Private Library journal for a MENY test**
+in the installed guide. Enroll the verified original idle native root once
+with `native-meny library-bind`. Use its `library-call` for shopping, including
+after task switches. Keep the original private file and registration. On a
+lost reply, inspect the journal and original receipt before any new action.
+A fresh store-free installation can read the exact historical command with
+`meny-library-receipt`. Keep all account and payment evidence private.
 
 Use native MENY `orders.get` with the exact order number for a current or
 archived receipt. For a current receipt, use the signed-in canonical path and

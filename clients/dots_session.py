@@ -21,7 +21,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from clients import (dots, dots_meny_cancellation, dots_meny_checkout, dots_meny_delivery,
-                     dots_meny_edit, dots_meny_handoff, dots_meny_payment)
+                     dots_meny_edit, dots_meny_handoff, dots_meny_library, dots_meny_payment)
 from core import CancellationPreconditionError, HouseholdError, STATE_VERSION, StateStore, _flush_drive_cache, cart_summary
 from menu_planning import digest as planning_digest
 from meny import (MenyCartStoppedError, meny_order_card_status, normalize_cart_snapshot,
@@ -293,6 +293,9 @@ def native_frame(command_id, operation, arguments, binding, deadline, *, write=F
 
 
 def native_reply(reader, frame, deadline):
+    journal = getattr(reader, "journal", None)
+    if journal is not None:
+        journal.before_frame(frame, deadline)
     emit(frame)
     reply = reader.line(deadline)
     dots.object_fields(reply, {"reply_to", "browser_binding", "observed_at", "result", "error"},
@@ -1441,6 +1444,8 @@ def rebind_tab(root, value, reader, *, checkout_only=False):
     on_demand._read_file(root / "command.lock", 0)
     with ExitStack() as stack:
         stack.enter_context(file_lock(root / "command.lock"))
+        if os.path.lexists(root / dots_meny_library.MARKER):
+            raise ValueError("keep the original tab and private Library journal for this MENY test")
         data = on_demand._read_file(root / "config.json", MAX_LINE)
         config = configuration(on_demand._json(data))
         directory, saved, active = load_bound_state(root, data, config)
@@ -1563,6 +1568,8 @@ def reset_legacy_cart(root, value, reader):
     on_demand._read_file(root / "command.lock", 0)
     with ExitStack() as stack:
         stack.enter_context(file_lock(root / "command.lock"))
+        if os.path.lexists(root / dots_meny_library.MARKER):
+            raise ValueError("a private Library registration cannot be reset into another household")
         dots.existing_root(root / "calls")
         data = on_demand._read_file(root / "config.json", MAX_LINE)
         config = configuration(on_demand._json(data))
@@ -2024,6 +2031,9 @@ def command(root, value, reader, *, expired_checkout_only=False):
     root = dots.existing_root(root)
     on_demand._read_file(root / "command.lock", 0)
     with file_lock(root / "command.lock"):
+        journal = getattr(reader, "journal", None)
+        if journal is None and os.path.lexists(root / dots_meny_library.MARKER):
+            raise ValueError("this registered MENY household requires its private Library journal")
         config_data = on_demand._read_file(root / "config.json", MAX_LINE)
         config = configuration(on_demand._json(config_data))
         base_record = {"input": value, "config_sha256": dots.digest(config_data)}
@@ -2102,6 +2112,8 @@ def command(root, value, reader, *, expired_checkout_only=False):
             raise ValueError("reconcile the original MENY delivery selection before changing the cart")
         if write and not cart_writes_enabled(active, saved):
             raise ValueError("native cart writes are disabled; no intent or browser operation started")
+        if journal is not None:
+            journal.start(value)
         target.mkdir(mode=0o700)
         on_demand._sync_directory(calls)
         record = {**base_record, "config_sha256": saved["native_config_sha256"]}
@@ -2201,6 +2213,9 @@ def command(root, value, reader, *, expired_checkout_only=False):
                 receipt = {"ok": True, "result": {**result, "observation_scope": "historical"}}
             elif result.get("terminal_observation_scope") == "fresh":
                 receipt = {**receipt, "result": {**receipt["result"], "terminal_observation_scope": "historical"}}
+        if journal is not None:
+            # Publish the ending proof atomically with the original native receipt.
+            receipt = {**receipt, "native_library_ending": journal.seal(receipt)}
         dots.exclusive_json(target / "result.json", receipt, on_demand.MAX_MENU)
         return output
 
@@ -2208,7 +2223,8 @@ def command(root, value, reader, *, expired_checkout_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("init", "init-installed", "call", "receipt", "inspect-cart", "observe", "reset-legacy-cart",
-                                           "rebind-tab", "recover-expired-checkout", "recover-checkout-tab"))
+                                           "rebind-tab", "recover-expired-checkout", "recover-checkout-tab",
+                                           *sorted(dots_meny_library.ACTIONS)))
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "inspect-cart":
@@ -2220,11 +2236,16 @@ def main():
 
 def execute(args, reader):
     try:
+        if (os.path.lexists(args.root / dots_meny_library.MARKER)
+                and args.action not in dots_meny_library.ACTIONS | {"receipt", "inspect-cart", "observe"}):
+            raise ValueError("this registered MENY household requires its private Library journal")
         if args.action == "inspect-cart":
             result = {"ok": True, "result": inspect_cart(args.root)}
         else:
             value = reader.line(time.monotonic() + 60)
-            if args.action in {"init", "init-installed"}:
+            if args.action in dots_meny_library.ACTIONS:
+                result = dots_meny_library.execute(args.root, args.action, value, reader, sys.modules[__name__])
+            elif args.action in {"init", "init-installed"}:
                 result = {"ok": True, "result": init(args.root, value, reader, installed=args.action == "init-installed")}
             elif args.action == "receipt":
                 result = command_receipt(args.root, value)
