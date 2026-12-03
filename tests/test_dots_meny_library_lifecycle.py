@@ -9,6 +9,7 @@ import sys
 import unittest
 from unittest.mock import patch
 import uuid
+from datetime import datetime, timedelta
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -163,6 +164,118 @@ class NativeLibraryLifecycleTest(unittest.TestCase):
         self.assertEqual((code, receipt["status"], receipt["operation"]), (0, "completed", "cart"))
         self.call(ensure, request_id, self.case.host)
         self.assertEqual((self.version, len(self.case.frames), self.case.writes), (version, store_frames, 1))
+
+    def submit_fixture_checkout(self):
+        live, host = self.case.native_checkout_host()
+        code, review = self.call({"operation": "checkout", "action": "prepare_native"}, host=host)
+        self.assertEqual(code, 0, review)
+        checkout = {"operation": "checkout", "checkout_id": review["result"]["checkout_id"]}
+        code, sent = self.call({**checkout, "action": "submit_native", "review_digest": review["result"]["review_digest"],
+                                "approved_reservation_ore": review["result"]["quote"]["reservation_ore"]}, host=host)
+        self.assertEqual(code, 0, sent)
+        return checkout, live, host
+
+    def test_linked_order_remains_identifiable_after_receipt_mismatch_and_later_read(self):
+        checkout, live, host = self.submit_fixture_checkout()
+        live.update(phase="merchant_confirmed", receipt_order="987654321")
+        identifier = str(uuid.uuid4())
+        code, failed = self.call({**checkout, "action": "reconcile_native"}, identifier, host)
+        self.assertEqual(code, 1, failed)
+        self.assertIsNone(json.loads(self.latest).get("verified_order"))
+        self.assertEqual(self.call({"operation": "setup", "action": "show"})[0], 0)
+        with patch.object(dots_meny_library.library, "exchange",
+                          side_effect=lambda frame, *_: self.storage_reply({**frame, "dispatch": False})):
+            receipt = dots_meny_library.cold_receipt(
+                self.case.home, self.identity["library_file_id"], self.identity["registration"], identifier)
+        self.assertEqual(receipt["command_status"], "failed")
+        self.assertEqual(receipt["evidence"]["linked_order_id"], live["order_id"])
+        self.assertIs(receipt["evidence"]["independent_receipt_verified"], False)
+
+    def test_stopped_recovery_claim_can_continue_its_original_read(self):
+        checkout, live, host = self.submit_fixture_checkout()
+        live.update(phase="merchant_confirmed")
+        original = str(uuid.uuid4())
+        request = {**checkout, "action": "reconcile_native"}
+        def stop_at_receipt(frame):
+            if frame["operation"] == "read_meny_checkout_receipt":
+                raise InterruptedError("lost original reader")
+            return host(frame)
+        with self.assertRaisesRegex(InterruptedError, "lost original reader"):
+            self.call(request, original, stop_at_receipt)
+        self.assertEqual(json.loads(self.latest)["phase"], "linked_order")
+        recovery = str(uuid.uuid4())
+        reply = self.storage_reply
+        def stop_after_claim(frame):
+            result = reply(frame)
+            if frame["kind"] == "replace_library_file" and json.loads(self.latest)["request_id"] == recovery:
+                raise InterruptedError("lost recovery reader")
+            return result
+        def recover(original_id, new_id, body):
+            return self.protocol("library-reconcile", {**self.identity, "original_request_id": original_id,
+                "original_executor_stopped": True, "command": {"request_id": new_id, "request": body}}, host)
+        with patch.object(self, "storage_reply", side_effect=stop_after_claim):
+            with self.assertRaisesRegex(InterruptedError, "lost recovery reader"):
+                recover(original, recovery, request)
+        version = self.version
+        self.assertEqual(recover(recovery, str(uuid.uuid4()), {**request, "checkout_id": str(uuid.uuid4())})[0], 1)
+        self.assertEqual(self.version, version)
+        frames_before = len(self.case.frames)
+        code, result = recover(recovery, str(uuid.uuid4()), request)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["result"]["order_id"], live["order_id"])
+        self.assertEqual(json.loads(self.latest)["phase"], "ready")
+        self.assertTrue(all(f["effect"] == "read" for f in self.case.frames[frames_before:]))
+
+    def test_stopped_cancellation_preview_does_not_strand_a_verified_order(self):
+        checkout, live, host = self.submit_fixture_checkout()
+        live.update(phase="merchant_confirmed")
+        code, settled = self.call({**checkout, "action": "reconcile_native"}, host=host)
+        self.assertEqual(code, 0, settled)
+        order_id = settled["result"]["order_id"]
+        def stop_on_first_read(frame):
+            self.assertEqual(frame["effect"], "read")
+            raise InterruptedError("lost preview reader")
+        with self.assertRaisesRegex(InterruptedError, "lost preview reader"):
+            self.call({"operation": "orders", "action": "cancel_prepare", "order_id": order_id}, host=stop_on_first_read)
+        self.assertIsNone(json.loads(self.latest)["permit"])
+        code, closed = self.protocol("library-finish", {**self.identity, "original_executor_stopped": True})
+        self.assertEqual(code, 0, closed)
+        self.assertEqual(closed["result"]["phase"], "ready")
+        self.assertEqual(json.loads(self.latest)["verified_order"]["order_id"], order_id)
+
+    def test_expired_delivery_permit_cannot_be_reconciled_from_an_older_pre_dispatch_review(self):
+        self.case.quantity = 1
+        slot_ref, live, host = self.case.protected_delivery_host()
+        code, reply = self.call({"operation": "delivery", "action": "prepare", "slot_ref": slot_ref}, host=host)
+        self.assertEqual(code, 0, reply)
+        identifiers = {key: reply["result"][key] for key in ("review_id", "review_digest")}
+        original = str(uuid.uuid4())
+        state_file = self.case.root / "state/state.json"
+        previous = state_file.read_bytes()
+        def stop_at_dispatch(frame):
+            response = host(frame)
+            if frame["effect"] == "delivery_selection":
+                raise InterruptedError("simulated worker loss")
+            return response
+        with self.assertRaisesRegex(InterruptedError, "worker loss"):
+            self.call({"operation": "delivery", "action": "select", "reservation_approved": True, **identifiers},
+                      original, stop_at_dispatch)
+        self.assertEqual(live["writes"], 1)
+        record = json.loads(self.latest)
+        self.assertEqual(record["permit"]["command_id"], original)
+        current_state = state_file.read_bytes()
+        state_file.write_bytes(previous)
+        request = {"operation": "delivery", "action": "reconcile", **identifiers}
+        stopped = {"original_request_id": original, "original_executor_stopped": True}
+        with patch.object(dots_meny_library, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromisoformat(record["permit"]["expires_at"]) + timedelta(seconds=1)
+            with self.assertRaisesRegex(ValueError, "delivery permit"):
+                dots_meny_library.authorize_recovery(self.case.root, record, stopped, request,
+                    dots_meny_library.open_snapshot(dots_meny_library.snapshot(self.case.root)))
+            state_file.write_bytes(current_state)
+            dots_meny_library.authorize_recovery(self.case.root, record, stopped, request,
+                dots_meny_library.open_snapshot(dots_meny_library.snapshot(self.case.root)))
+        self.assertEqual(live["writes"], 1)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ PIN = "native-meny-program.json"
 BOUND_PIN = "native-meny-connected-program.json"
 ACTIONS = ("init", "call", "receipt", "inspect-cart", "observe", "reset-legacy-cart", "rebind-tab", "use-current",
            "recover-expired-checkout", "recover-checkout-tab", "library-bind", "library-call", "library-inspect",
-           "library-finish", "library-reconcile")
+           "library-finish", "library-reconcile", "library-use-current")
 
 
 def pinned_release(home, code_root, pin_name=PIN):
@@ -66,6 +66,8 @@ def describe(home, meta, current, build, pin_name):
         result["status"] = "uninitialized"
     if not (release / "clients/dots_meny_library.py").is_file():
         result["actions"] = [action for action in ACTIONS if not action.startswith("library-")]
+    elif not (current / "clients/dots_meny_upgrade.py").is_file() or not os.path.lexists(root / "native-meny-library.json"):
+        result["actions"].remove("library-use-current")
     if (release / "clients/dots_meny_cancellation.py").is_file():
         result["order_cancellation_actions"] = ["cancel_prepare", "cancel_confirm", "cancel_reconcile"]
     return {**result, "guide": str(release / "docs/dots.md")}
@@ -162,6 +164,9 @@ def launch(home, meta, current, build, action, root):
         raise ValueError("the original MENY household is already registered; restore it if its files are missing")
     if pin["phase"] == "initializing" and action != "init":
         raise ValueError("finish the original MENY initialization before using this household")
+    if action == "library-use-current":
+        from clients.dots_meny_upgrade import protocol
+        return protocol(root, pin_path, pin, selected)
     if action == "use-current":
         if pin != selected:
             switch_program(root, pin_path, selected)

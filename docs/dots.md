@@ -1562,16 +1562,35 @@ synthetic file first. Only one may succeed against the same current version.
    interruption, read the draft and original order before
    taking another action. Record who performed any merchant or wallet step.
 
+Before the first shopping action, an exclusively read-only registration can
+move to a verified update. Install the pinned new release in the same planning
+home, then run `native-meny library-use-current --root ORIGINAL_ROOT`. After
+`core_ready`, send the original `library_file_id`, `registration`, and the
+full published commit IDs in `from_commit` and `to_commit`. Service the
+conditional update and independent download of the same file. If interrupted,
+repeat those four fields. Registered read receipts retain their issuing
+build. A receipt already present at enrollment can identify the build that
+witnessed it while its issuing build remains unknown. After shopping starts,
+keep the issuing program for the entire trial. For later cold lookups use
+the transferred build or a verified release that reads its journal format.
+
 `library-inspect` reads the current phase with the same two identifiers.
 `library-finish` verifies a locally sealed ending after a lost publication
 reply. It can also close an unchanged initial claim that never created a
 native intent. With `original_executor_stopped:true` it can close an
 interrupted read whose original intent, store guards and surrounding history
-still match. After a stopped worker and expired permit, `library-reconcile`
+still match, or a preview that stopped before changing the household.
+If `change_begin` already saved its exact draft, finishing preserves the
+draft and its incomplete command receipt. Use `orders.change_discard` with
+the original `edit_id` once the owner confirms no submission. The program
+checks the original receipt and the restored ordinary cart before releasing
+the draft. After a stopped worker and expired permit, `library-reconcile`
 accepts the two identifiers, `original_request_id`,
 `original_executor_stopped:true` and a fresh native `command` for the
 same pending cart, delivery, checkout, edit or cancellation. Only read frames
-can leave that recovery process. A divergent local history or a missing
+can leave that recovery process. If that reader stops immediately after
+claiming the journal, use its UUID as `original_request_id`, the identical
+reconciliation request and a fresh command UUID. A divergent local history or a missing
 original attempt stops the operation. The native read-only `observe` action
 can still check the current store on a verified separate tab. This test mode
 keeps the original program and tab pinned for changes.
@@ -1579,8 +1598,10 @@ keeps the original program and tab pinned for changes.
 If the original workspace is gone, use a verified store-free installation's
 `foreground.py --home HOME meny-library-receipt FILE REGISTRATION REQUEST_UUID`.
 It reads the current private file and reports historical evidence for that
-UUID. A directly linked order awaiting independent verification is identified
-separately from a confirmed receipt. Use the exact signed-in merchant receipt
+UUID. The exact reconciliation receipt preserves an order linked by the
+merchant return even when the independent receipt read subsequently fails.
+Its `independent_receipt_verified` field reports whether that command
+verified the receipt. Use the exact signed-in merchant receipt
 for any private cleanup. An undiscovered order number or uncertain payment
 stays pending. Cold lookup grants no merchant action.
 

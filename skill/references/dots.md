@@ -52,6 +52,8 @@ in the installed guide. Enroll the verified original idle native root once
 with `native-meny library-bind`. Use its `library-call` for shopping, including
 after task switches. Keep the original private file and registration. On a
 lost reply, inspect the journal and original receipt before any new action.
+For an update before shopping starts, use the installed guide's
+`native-meny library-use-current` procedure on the same registration.
 A fresh store-free installation can read the exact historical command with
 `meny-library-receipt`. Keep all account and payment evidence private.
 
