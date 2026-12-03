@@ -37,6 +37,7 @@ STAGES = {("checkout", "prepare_native"): "checkout_merchant_submission",
           ("orders", "cancel_confirm"): "orders_order_cancellation"}
 READ_ONLY_COMMANDS = {("cart", "get"), ("orders", "list"), ("orders", "get"), ("catalog", "products"),
                       ("catalog", "recipes"), ("delivery", "list"), ("native_cart_policy", "show"), ("setup", "show")}
+DEFAULT_READ_ACTIONS = {"cart": "get", "orders": "list", "delivery": "list"}
 
 
 STORE_OPERATIONS = {"cart", "catalog", "checkout", "delivery", "native_cart_policy", "orders", "setup"}
@@ -67,7 +68,9 @@ def saved_calls(root, config, original, omit_ending):
                     or envelope["request"].get("operation") not in STORE_OPERATIONS):
                 raise ValueError("enroll a dedicated native MENY shopping household")
             request = envelope["request"]
-            result.update(intent_sha256=dots.digest(data), operation=request["operation"], action=request.get("action"))
+            operation = request["operation"]
+            result.update(intent_sha256=dots.digest(data), operation=operation,
+                          action=request.get("action", DEFAULT_READ_ACTIONS.get(operation)))
             ending = entry / "result.json"
             if entry.name != omit_ending and os.path.lexists(ending):
                 data = _read_file(ending, 8 * 1024 * 1024)
