@@ -301,6 +301,8 @@ def native_reply(reader, frame, deadline, *, cart_handoff=None):
     journal = getattr(reader, "journal", None)
     if journal is not None:
         journal.before_frame(frame, deadline)
+        if frame["operation"] == "read_meny_checkout_receipt" and time.monotonic() >= deadline:
+            raise HouseholdError("native host operation deadline reached while publishing the linked order")
     earliest = cart_handoff() if cart_handoff is not None else dots.timestamp(frame["emitted_at"])
     emit(frame)
     reply = reader.line(deadline)
@@ -572,7 +574,7 @@ class NativeHost:
                        else dots_meny_edit.READS_BY_ACTION)
             if operation not in allowed.get(self.request.get("action"), ()):
                 raise HouseholdError("keep the original MENY payment tab; reconcile before another browser operation")
-        return state.get("pending_cart_change")
+        return state
 
     def verify_original_account(self):
         proof = self.exchange("verify_observation_context", {})
@@ -787,7 +789,7 @@ class NativeHost:
         binding = self.config.get("browser_binding")
         if binding is None:
             raise HouseholdError("native cloud browser/account/cart binding is required; no browser started")
-        self.pending_binding(operation)
+        state = self.pending_binding(operation)
         self.calls += 1
         if self.calls > 64:
             raise HouseholdError("native host command exceeded its call limit")
@@ -800,21 +802,27 @@ class NativeHost:
                          and operation == "get_cart" and arguments == {})
         submit_history = (checkout_action == "submit_native" and operation == "read_meny_checkout_history"
                           and arguments == dots_meny_checkout.HISTORY_ARGUMENTS)
-        full_page_read = checkout_cart or submit_history or operation in {
+        checkout = state.get(dots_meny_checkout.STATE_KEY) or {}
+        linked_receipt = (checkout_action == "reconcile_native" and operation == "read_meny_checkout_receipt"
+                          and checkout.get("checkout_id") and checkout["checkout_id"] == self.request.get("checkout_id")
+                          and checkout.get("confirmation_observed_at") and checkout.get("order_id")
+                          and state.get("pending_checkout") == dots_meny_payment.guard_for(checkout["checkout_id"])
+                          and arguments == {"order_id": checkout["order_id"]})
+        full_page_read = checkout_cart or submit_history or linked_receipt or operation in {
             "get_delivery_slots", "product_search", "recipe_search", "read_edit_receipt", "review_edit_checkout",
             "review_checkout", "review_meny_checkout"}
         reply_seconds = 120 if full_page_read and not write else 60
+        outer = self.deadline if deadline is None else min(self.deadline, deadline)
         if scheduled_cart:
             # The preceding acknowledged Library publication measures this runner's
             # storage route. Leave room for a slower CAS while preserving the
             # original core deadline and the maximum 60-second browser lease.
-            outer = min(self.deadline, self.deadline if deadline is None else deadline)
             opens = time.monotonic()
             storage_seconds = min(90, 2 * journal.publication_seconds, max(0, outer - opens - LIBRARY_CART_CLICK_SECONDS))
             opens += storage_seconds
             deadline = min(outer, opens + LIBRARY_CART_CLICK_SECONDS)
         else:
-            deadline = min(self.deadline, deadline or self.deadline, time.monotonic() + reply_seconds)
+            deadline = min(outer, time.monotonic() + reply_seconds)
         if deadline <= time.monotonic():
             raise HouseholdError("native host operation deadline reached")
         frame = native_frame(self.command_id, operation, arguments, binding, deadline, write=write)

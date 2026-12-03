@@ -2468,6 +2468,13 @@ takeover, use its private handoff on the original verified tab.
    `address_sha256`, `slot_ref`, `delivery_display`, `reservation_ore`,
    `items_complete`, `item_count`, and all visible packages with
    `identity` and `quantity`.
+   The receipt read has up to 120 seconds within the original command
+   deadline, including publication of the linked order in a private Library
+   journal. If it expires, inspect the original command receipt. Once the
+   command has ended and the journal is ready, run `checkout.reconcile_native`
+   again with a fresh command UUID and the same checkout ID. The runner reads
+   the exact order established by the original return. Keep the loaded receipt
+   open so its complete rows can be read when the new frame arrives.
    If the exact linked receipt explicitly shows delivery and has no open
    payment, report `status:"delivered"` and `no_payment_pending:true` with
    its identity fields. This closes the original attempt with settlement

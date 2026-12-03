@@ -3384,6 +3384,130 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
                             host.call("get_cart", {}, deadline=call_end)
                 self.assertEqual(len(frames), 1)
 
+    def test_linked_checkout_receipt_shares_its_deadline_with_library_publication(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from clients import dots_meny_library as witness, dots_session as session
+        from test_dots_meny_library import NativeLibraryTest
+
+        registration = NativeLibraryTest()
+        self.addCleanup(registration.doCleanups)
+        registration.setUp()
+        registration.call({"operation": "setup", "action": "apply", "keep_current": True})
+        self.root, self.binding = registration.root, registration.ctx
+        live, storefront = self.native_checkout_host()
+        items = [{"product_id": f"/varer/frokost/testpakke-{1234567890100 + n}", "name": f"Testpakke {n}",
+                  "quantity": 1, "price": 4.0} for n in range(5)]
+        lines = [{"identity": item["name"], "quantity": 1} for item in items]
+        start = None
+        elapsed = 0
+        publication_seconds = 0
+        read_seconds = 0
+
+        def read(deadline):
+            nonlocal elapsed
+            frame = self.frames[-1]
+            reply = storefront(frame)
+            result = reply["result"]
+            if frame["operation"] == "get_cart":
+                result.update(items=items, count=5, item_root_count=5, control_count=5)
+            elif frame["operation"] == "review_meny_checkout":
+                result.update(items={item["product_id"]: 1 for item in items},
+                              item_lines=[{**line, "product_id": item["product_id"], "unit_price_ore": 400}
+                                          for item, line in zip(items, lines)])
+            elif frame["operation"] == "read_meny_checkout_receipt":
+                published = json.loads(registration.winner)
+                self.assertEqual(published["phase"], "linked_order")
+                self.assertEqual(published["linked_orders"][frame["command_id"]], live["order_id"])
+                self.assertEqual((frame["effect"], frame["arguments"]), ("read", {"order_id": live["order_id"]}))
+                self.assertEqual((elapsed, deadline), (publication_seconds, 120))
+                elapsed += read_seconds
+                result.update(items=lines, item_count=5)
+            if start is not None:
+                reply["observed_at"] = (start + timedelta(seconds=elapsed)).isoformat()
+            return reply
+
+        def call(action, **fields):
+            command = {"request_id": str(uuid.uuid4()), "request": {"operation": "checkout", "action": action, **fields}}
+            return witness.execute(self.root, "library-call", {**registration.identity, "command": command},
+                                   SimpleNamespace(line=read), session)
+
+        def delayed_library(frame, *streams):
+            nonlocal elapsed
+            result = registration.exchange(frame, *streams)
+            if frame["kind"] == "replace_library_file" and json.loads(registration.winner)["phase"] == "linked_order":
+                elapsed += publication_seconds
+            return result
+
+        self.enterContext(patch.object(session, "emit", side_effect=self.frames.append))
+        prepared = call("prepare_native")["result"]
+        self.assertEqual(len(prepared["quote"]["items"]), 5)
+        checkout_id = prepared["checkout_id"]
+        submitted = call("submit_native", checkout_id=checkout_id, review_digest=prepared["review_digest"],
+                         approved_reservation_ore=prepared["quote"]["reservation_ore"])
+        self.assertTrue(submitted["ok"], submitted)
+        live["phase"] = "merchant_confirmed"
+        start = datetime.now(timezone.utc)
+        with (patch.object(session.time, "monotonic", side_effect=lambda: elapsed),
+              patch.object(session, "datetime") as clock, patch.object(witness.library, "exchange", side_effect=delayed_library)):
+            clock.now.side_effect = lambda zone: start + timedelta(seconds=elapsed)
+            cases = (("999999", 35, 50, "exact original purchase"), (None, 35, 86, "lifetime changed"),
+                     (None, 120, 0, "deadline reached while publishing"), (None, 35, 84, None))
+            for receipt_order, publication_seconds, read_seconds, error in cases:
+                with self.subTest(receipt_order=receipt_order, publication=publication_seconds, read=read_seconds):
+                    elapsed = 0
+                    live["receipt_order"] = receipt_order
+                    before = len(self.frames)
+                    result = call("reconcile_native", checkout_id=checkout_id)
+                    if publication_seconds == 120:
+                        self.assertEqual(len(self.frames), before)
+                    if error:
+                        self.assertFalse(result["ok"], result)
+                        self.assertIn(error, result["error"])
+                        self.assertIsNotNone(self.state()["pending_checkout"])
+                    else:
+                        self.assertEqual(result["result"]["status"], "checkout_confirmed")
+                        self.assertIsNone(self.state()["pending_checkout"])
+        self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 0))
+
+    def test_linked_checkout_receipt_keeps_shorter_deadlines_and_excludes_other_orders(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from clients import dots_meny_checkout as checkout, dots_session as session
+        from core import HouseholdError
+
+        checkout_id, order_id = str(uuid.uuid4()), "123457"
+        start = datetime.now(timezone.utc)
+        store = Mock()
+        store.read.return_value = {"native_config_sha256": session.dots.digest(session.dots.encoded(self.config)),
+                                   "pending_checkout": session.dots_meny_payment.guard_for(checkout_id),
+                                   checkout.STATE_KEY: {"checkout_id": checkout_id, "order_id": order_id,
+                                                        "confirmation_observed_at": start.isoformat()}}
+        cases = ((70, None, order_id, checkout_id, 70), (180, 63, order_id, checkout_id, 63),
+                 (180, 0, order_id, checkout_id, 0), (180, None, "999999", checkout_id, 60),
+                 (180, None, order_id, None, 60))
+        for remaining, explicit, requested, original_id, expected in cases:
+            with self.subTest(remaining=remaining, explicit=explicit, order=requested, original=original_id):
+                store.read.return_value[checkout.STATE_KEY]["checkout_id"] = original_id
+                elapsed = 0
+                frames = []
+                def read(deadline):
+                    nonlocal elapsed
+                    frame, = frames
+                    self.assertEqual(deadline, expected)
+                    self.assertEqual(datetime.fromisoformat(frame["expires_at"]), start + timedelta(seconds=expected))
+                    elapsed = 71
+                    return {"reply_to": frame["call_id"], "browser_binding": self.binding,
+                            "observed_at": (start + timedelta(seconds=elapsed)).isoformat(), "result": {}}
+                host = session.NativeHost(store, self.config, SimpleNamespace(line=read), str(uuid.uuid4()), remaining,
+                                          {"operation": "checkout", "action": "reconcile_native", "checkout_id": original_id})
+                with (patch.object(session.time, "monotonic", side_effect=lambda: elapsed),
+                      patch.object(session, "datetime") as clock, patch.object(session, "emit", side_effect=frames.append)):
+                    clock.now.side_effect = lambda zone: start + timedelta(seconds=elapsed)
+                    with self.assertRaisesRegex(HouseholdError, "deadline reached" if expected == 0 else "lifetime changed"):
+                        host.exchange("read_meny_checkout_receipt", {"order_id": requested}, deadline=explicit)
+                    self.assertEqual(len(frames), 0 if expected == 0 else 1)
+
     def test_first_native_checkout_history_has_a_bounded_full_page_read_before_a_fresh_quote(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
