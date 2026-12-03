@@ -24,16 +24,12 @@ stable release. For a normal install use the
 [published program release selection](runtime.md#choose-a-program-release).
 If no published release has these commands, ask for an exact candidate commit.
 
-A separate test installation can start with planning and tool discovery. For
-an independent live MENY test, use a separate authorized account and cart
-signed in on an unused tab in a supported separate browser session. Keep the
-original signed-in session and the shared target registry. Households using
-that registry cannot bind the same account and cart twice. A new Dot can
-have an empty registry. Before binding its browser, confirm privately which
-retailer account and ordinary cart the owner designated and whether an earlier
-operation there still needs reconciliation. An empty cart and an owner report
-of no order or payment describe the current account. To reconcile a previous
-submit, use its original journal and the evidence for that attempt. See [MENY target ownership](#native-browser-requests-over-stdinstdout).
+For a live MENY test, have the owner designate the retailer account and
+ordinary cart. Bind the signed-in cloud browser with writes disabled, using
+the canonical target registry. Reuse an existing household that owns the same
+target. A separate test account can use its own cart and supported browser
+session. On an existing account, follow [starting a new MENY test](#starting-a-new-meny-test)
+before making a store change.
 
 Select the Dot’s registered cloud computer when the platform offers a choice.
 Check which workspace is actually mounted in that task. A task can expose
@@ -128,17 +124,10 @@ exact test order. MENY displayed **Bestillingen er kansellert** on the signed-in
 receipt, and the runner saved the terminal cancellation. A later independent
 receipt omitted the cancellation label. The order was absent from the active
 list and the ordinary cart was empty.
-In one test a Vipps request sent by the Dot expired.
-For a separate confirmed order, the test Dot traced its recorded Vipps click
-and sent request to the original MENY return. Separate reads in the signed-in
-store confirmed the returned order reference. The available records do not
-establish who pressed **Til betaling** for that order. In another test, Codex
-reported that automatic browser review stopped its instruction to the Dot to
-start a real Vipps request. The available Dot records do not identify a
-refusal for an individual checkout button. Checkout with both clicks by the
-Dot on the same confirmed order, Dot-operated order updates, reductions and
-delivery moves have fixture coverage. An earlier interrupted cart operation
-kept its original journal through recovery.
+A Dot sent a Vipps request for a confirmed order. An end-to-end purchase,
+amendment and cancellation of the same order also has native fixture coverage.
+Follow the [Dot-operated checkout steps](#dot-operated-meny-vipps-checkout-and-order-updates)
+for the merchant and phone stages.
 The pending cart guard still applies to native catalog and order `call` commands.
 If the original cloud browser tab is unavailable, an idle household can
 [read orders on a separate verified tab](#read-only-rendered-order-history).
@@ -1459,8 +1448,54 @@ with the same household root and registry. It should return `completed` for
 `setup`. An existing standalone household uses its original `--root` and registry
 for the same check. This checks retention for that command. A missing test receipt
 calls for locating the original files before relying on the workspace for
-shopping. Before starting a new merchant action, resolve any earlier uncertain
-attempt on the same account in its original household.
+shopping. Use [the new-test checks](#starting-a-new-meny-test) when the owner
+requests a separate purchase on an existing account.
+
+### Starting a new MENY test
+
+Use one bound household, target registry and signed-in browser throughout.
+Reuse the household that owns the target. If a cart change, delivery hold,
+checkout, edit or cancellation has an uncertain ending, use its original
+recovery procedure. Keep store writes off during setup. Read the current
+cart and order overview. Verify
+the ordinary cart is empty, no order is being edited, and no active order or
+delivery hold belongs to the test. Reopen the new setup receipt in a later
+task before relying on this computer for store changes.
+
+When an abandoned test installation is unavailable, the owner can commission
+a separate test on the same account if the following evidence closes the risk of
+a second purchase. This applies to a Vipps form last observed before the phone
+request was sent. Leave the historical merchant result unknown.
+
+1. Establish that the earlier operator stopped and its browser actions, handoffs
+   and one-use permits cannot still execute. Use the designated account's
+   current cart, active orders and complete first page of signed-in order
+   history. Preserve any conflicting guard, new order or pending payment
+   for reconciliation.
+2. The sole wallet approver confirms directly that they never approved that
+   payment and have no matching pending request, processing payment or card
+   reservation. The operator records this as owner evidence. MENY and Vipps
+   describe final customer confirmation and the difference between a request and
+   a reservation. [MENY checkout](https://meny.no/faq/slik-handler-du-i-nettbutikken) ·
+   [Vipps transaction statuses](https://help.vippsmobilepay.com/nb-NO/articles/transaction-statuses)
+3. Obtain authorization for the new goods or product choice, future window,
+   maximum total including fees and reservation, and any intended edit and
+   cancellation. Use fresh command IDs. Retain the issuing program, household,
+   registry, setup and consequential command UUIDs in the private setup
+   context before dispatch. Actual account and payment details belong in the
+   trusted store or wallet. For a reversible cart test, add one package and
+   remove the same package, with an independent read after each action.
+4. Use the new merchant quote, tab, direct Vipps transition, recipient and
+   exact amount. Only the matching, newly issued request may be approved
+   on the phone. If two requests cannot be distinguished, pause. Link the
+   order through this checkout's direct return and independent receipt.
+   Attach the amendment and immediate cancellation to that exact order,
+   then verify cancellation and the ordinary cart. Inspect the original
+   command receipt before any retry after interruption.
+
+If the operator, account or wallet checks cannot establish these conditions,
+keep the new flow at read-only preparation. A new root or UUID cannot clear
+a guard. The new test's receipts begin with its own setup.
 
 ### Inspect an exact local MENY receipt
 
@@ -2191,8 +2226,9 @@ after delivery cannot resolve those cases on its own.
 If the cloud computer shows an older installation and the original pending
 checkout is absent, use [the exact local receipt lookup](#inspect-an-exact-local-meny-receipt)
 with the submit command UUID. Recover the original household and its exact
-checkout journal before making another purchase. The absence of that record
-in the older copy leaves the original checkout outcome unknown.
+checkout journal when continuing that purchase. If the owner has abandoned
+the test and requests a separate one, follow [starting a new MENY test](#starting-a-new-meny-test).
+An absent local record leaves the earlier merchant outcome unknown.
 
 An older journal can retain the gateway fingerprint while missing the direct
 transition marker. Once the original

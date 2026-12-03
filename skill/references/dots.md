@@ -36,11 +36,13 @@ When discovery lists the public MENY catalog, use `catalog.products` or
 public catalog figures. Use a separately verified signed-in store connection
 for stock, cart actions and checkout.
 
-Before binding MENY on a new Dot, verify the designated retailer account and
-cart privately. The target registry protects households that share it. An
-empty registry on another computer cannot identify an earlier attempt.
-Reconcile a previous uncertain submission on that account from its original
-journal before starting a merchant action.
+For a new MENY test, follow **Starting a new MENY test** in the installed
+guide. Reuse the designated account's original binding and canonical registry
+where they exist. Start with writes disabled and verify the setup receipt in
+a later task. Check the current ordinary cart and order history. A new test
+after a lost installation requires the owner's first-hand wallet check, an
+ended operator and the new purchase terms. Keep the new command UUIDs private
+before store dispatch. Recover any existing guard from its issuing household.
 
 Use native MENY `orders.get` with the exact order number for a current or
 archived receipt. For a current receipt, use the signed-in canonical path and
