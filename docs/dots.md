@@ -1466,6 +1466,16 @@ For a separately authorized cart-only probe, add one identified package to
 the empty cart, verify the exact change with a fresh read, remove that
 package and independently check the original empty, unreserved cart.
 
+For a test that includes an amendment, first verify Trumf membership on
+the signed-in account. MENY requires members to complete checkout again
+after an edit. The retailer normally updates the existing reservation,
+and says that an edit or cancellation can temporarily leave a second
+reservation visible at the bank. Check the owner's limit for simultaneous
+reservations before placing a test order. Use the actual checkout and
+revised reservation amounts when approving each stage.
+[MENY order changes and reservations](https://meny.no/faq/bestilling-i-nettbutikken)
+and [sales terms](https://meny.no/personvern/bruker-og-salgsbetingelser).
+
 After a task or worker changes, compare the latest consequential command
 UUID and phase saved independently of the workspace with the original
 program's receipt and guard. A workspace can contain the setup receipt yet
@@ -1547,6 +1557,12 @@ synthetic file first. Only one may succeed against the same current version.
    gates each store-changing browser frame on successful private publication.
    The frame's original deadline still applies. Enforce the usual account, tab,
    cart, store and wallet approvals even after a publication succeeds.
+   For an ordinary cart add or clear with `click_not_before`, use the
+   short interval from that timestamp to `expires_at`. The original
+   program prepares and publishes the frame before handing it to the
+   browser. If storage uses too much of that interval, the program can
+   withdraw its own frame before emission. A store permit shown to the
+   browser still needs the original timely host acknowledgement.
    A verified independent receipt identifies the order for edit and cancellation.
    If the edit cannot start, go straight to cancellation of that verified order.
    If the edit has started, settle or discard that exact draft first.
@@ -1570,9 +1586,29 @@ full published commit IDs in `from_commit` and `to_commit`. Service the
 conditional update and independent download of the same file. If interrupted,
 repeat those four fields. Registered read receipts retain their issuing
 build. A receipt already present at enrollment can identify the build that
-witnessed it while its issuing build remains unknown. After shopping starts,
-keep the issuing program for the entire trial. For later cold lookups use
+witnessed it while its issuing build remains unknown. Keep the issuing
+program through an active shopping trial. For later cold lookups use
 the transferred build or a verified release that reads its journal format.
+
+If an earlier release timed out after handing the host a single
+`cart_only` add from an empty ordinary cart, keep the original frame,
+command and private file. Check that the executor has stopped, that it has
+no queued clicks, and that the owner retained exclusive use of the cart.
+Disable cart writes. When the owner explicitly accepts closing that one
+operation with its historical dispatch unknown, the installed recovery
+procedure can accept a freshly verified empty baseline.
+
+Use the same `library-use-current` request with an additional
+`cart_recovery` object containing the original add's `original_request_id`,
+`operation_id` and `original_executor_retired:true`. The transferred
+registration is restricted to that original operation. Through
+`library-call`, run `cart.accept_current` with those identifiers, the
+empty cart's digest and the true `accept_unknown_dispatch`,
+`original_executor_retired`, `sole_cart_custody` and `no_pending_clicks`
+confirmations. Service its fresh read frames on the original account, cart
+and tab. The resulting receipt records the empty cart and preserves the
+unknown historical outcome. Read the final guard and write policy before
+starting a separately authorized action.
 
 `library-inspect` reads the current phase with the same two identifiers.
 `library-finish` verifies a locally sealed ending after a lost publication
@@ -1925,7 +1961,10 @@ executor's enclosing timeout must allow the command to finish, with a separate
 reserve for cleanup and policy disable. The longer budget does not extend any
 individual observation or permit a later click using an expired frame:
 delivery-picker, product-search and recipe-search replies have at most 120
-seconds. Every other host reply, including writes, has at most 60 seconds.
+seconds. Every other host reply, including cart writes, has at most 60
+seconds of action time. A registered ordinary-cart frame can specify a
+future `click_not_before` so that publication starts before that interval.
+Check `click_not_before` and `expires_at` before every click.
 The command's existing deadline still caps each reply. EOF, timeout, stale/mismatched reply
 or ambiguous dispatch leaves the original pending journal. Reopen the same
 household and use `reconcile_change` with a fresh actual read; never resend

@@ -54,6 +54,10 @@ after task switches. Keep the original private file and registration. On a
 lost reply, inspect the journal and original receipt before any new action.
 For an update before shopping starts, use the installed guide's
 `native-meny library-use-current` procedure on the same registration.
+For a timed-out one-package add, keep the original guard and receipt.
+Use the guide's restricted recovery only after the owner accepts closing
+that operation and the original executor has stopped. Verify the fresh
+empty cart and the saved historical outcome before any new shopping.
 A fresh store-free installation can read the exact historical command with
 `meny-library-receipt`. Keep all account and payment evidence private.
 

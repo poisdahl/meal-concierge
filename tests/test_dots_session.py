@@ -62,7 +62,7 @@ class DotsSessionTests(unittest.TestCase):
         self.assertEqual(frame["browser_binding"], self.binding)
         operation = frame["operation"]
         lifetime = (datetime.fromisoformat(frame["expires_at"])
-                    - datetime.fromisoformat(frame["emitted_at"])).total_seconds()
+                    - datetime.fromisoformat(frame.get("click_not_before", frame["emitted_at"]))).total_seconds()
         self.assertGreater(lifetime, 0)
         if operation == "product_search":
             self.assertGreater(lifetime, product_window_minimum)

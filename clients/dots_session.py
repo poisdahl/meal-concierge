@@ -43,6 +43,9 @@ MAX_LINE = 65536
 PRODUCTS_APPLY_BUDGET_SECONDS = 600
 MENY_PRODUCT_PATH = re.compile(r"/varer/[A-Za-z0-9._~%/-]+-[0-9]{4,14}")
 PRE_CLICK_STOP = {"dispatched": False, "stopped_before_first_click": True, "no_pending_clicks": True}
+LIBRARY_CART_CLICK_SECONDS = 60
+LIBRARY_CART_MIN_HANDOFF_SECONDS = 20
+CART_PROJECTION_FIELDS = frozenset({"response_view", "view_offset", "view_limit", "view_section"})
 HOST_FAILURE = "native host operation failed; reconcile any pending write without resend"
 RENDERED_UI_EVIDENCE = {"evidence_kind": "host_attested_rendered_ui", "backend_freshness": "unverified"}
 ORDER_COLUMNS = ["BESTILLINGSKODE", "STATUS", "UTLEVERING", "TID", "SUM"]
@@ -292,17 +295,21 @@ def native_frame(command_id, operation, arguments, binding, deadline, *, write=F
             "effect": "cart_write" if write else "read"}
 
 
-def native_reply(reader, frame, deadline):
+def native_reply(reader, frame, deadline, *, cart_handoff=None):
+    if "click_not_before" in frame and cart_handoff is None:
+        raise HouseholdError("the scheduled native cart frame requires its original live handoff")
     journal = getattr(reader, "journal", None)
     if journal is not None:
         journal.before_frame(frame, deadline)
+    earliest = cart_handoff() if cart_handoff is not None else dots.timestamp(frame["emitted_at"])
     emit(frame)
     reply = reader.line(deadline)
     dots.object_fields(reply, {"reply_to", "browser_binding", "observed_at", "result", "error"},
                        {"reply_to", "browser_binding", "observed_at"})
     observed = dots.timestamp(reply["observed_at"])
     if (reply["reply_to"] != frame["call_id"] or reply["browser_binding"] != frame["browser_binding"]
-            or not dots.timestamp(frame["emitted_at"]) <= observed <= datetime.now(timezone.utc)
+            or (cart_handoff is not None and time.monotonic() >= deadline)
+            or not earliest <= observed <= datetime.now(timezone.utc)
             < dots.timestamp(frame["expires_at"])):
         raise HouseholdError("native host reply identity or lifetime changed")
     if ("result" in reply) == ("error" in reply):
@@ -423,10 +430,41 @@ def prepare_cart_dispatch(state, config_digest, pending, frame):
     attempt = directory / identity
     attempt.mkdir(mode=0o700)
     on_demand._sync_directory(directory)
-    dots.exclusive_json(attempt / "frame.json", {
+    proof = {
         "batch_sha256": identity, **{key: frame[key] for key in ("command_id", "call_id", "emitted_at", "expires_at")}
-    }, MAX_LINE)
+    }
+    if "click_not_before" in frame:
+        proof.update(storage_prepared_at=frame["storage_prepared_at"], click_not_before=frame["click_not_before"],
+                     frame_sha256=dots.digest(dots.encoded(frame)))
+    dots.exclusive_json(attempt / "frame.json", proof, MAX_LINE)
     return attempt
+
+
+def release_cart_frame(attempt, frame, permit, opens, deadline, handoff):
+    """Only the original sender can withdraw this frame before the stdout boundary."""
+    published = datetime.now(timezone.utc)
+    first = dots.timestamp(frame["click_not_before"])
+    last = dots.timestamp(frame["expires_at"])
+    digest = dots.digest(dots.encoded(frame))
+    if (not permit or permit.get("frame_sha256") != digest or published < dots.timestamp(frame["storage_prepared_at"])):
+        raise HouseholdError("the original native cart publication or clock changed before handoff")
+    while True:
+        now, steady = datetime.now(timezone.utc), time.monotonic()
+        if now < published:
+            raise HouseholdError("the native cart clock moved backwards before handoff")
+        wait = max(0.0, opens - steady, (first - now).total_seconds())
+        remaining = min(deadline - steady, (last - now).total_seconds())
+        if remaining - wait < LIBRARY_CART_MIN_HANDOFF_SECONDS:
+            publish_native_record(attempt / "ack.json", {
+                "command_id": frame["command_id"], "call_id": frame["call_id"], "frame_sha256": digest,
+                "outcome": "runner_withdrew_before_emit", "storage_confirmed_at": published.isoformat(),
+                "withdrawn_at": now.isoformat(),
+            })
+            raise MenyCartStoppedError("the native runner withdrew its unissued cart frame before its first click")
+        if not wait:
+            handoff.update(storage_confirmed_at=published.isoformat(), handoff_at=now.isoformat())
+            return now
+        time.sleep(wait)
 
 
 def cart_dispatch_frame(state, config_digest, pending):
@@ -444,6 +482,13 @@ def cart_dispatch_frame(state, config_digest, pending):
         return attempt, None
     frame = on_demand._json(on_demand._read_file(frame, MAX_LINE))
     fields = {"batch_sha256", "command_id", "call_id", "emitted_at", "expires_at"}
+    if "click_not_before" in frame:
+        fields |= {"storage_prepared_at", "click_not_before", "frame_sha256"}
+        start = dots.timestamp(frame["click_not_before"])
+        if (frame.get("storage_prepared_at") != frame["emitted_at"] or dots.timestamp(frame["emitted_at"]) > start
+                or not 0 < (dots.timestamp(frame["expires_at"]) - start).total_seconds() <= LIBRARY_CART_CLICK_SECONDS
+                or not dots_meny_library.HEX.fullmatch(str(frame.get("frame_sha256", "")))):
+            raise HouseholdError("original native cart click window changed")
     dots.object_fields(frame, fields, fields)
     if (frame["batch_sha256"] != identity
             or any(not isinstance(frame[key], str) or str(uuid.UUID(frame[key])) != frame[key]
@@ -462,7 +507,24 @@ def cart_dispatch_status(state, config_digest, pending, *, sync_ending=False):
         return "frame_prepared"
     ending = on_demand._json(on_demand._read_file(ending_path, MAX_LINE))
     fields = {"command_id", "call_id", "observed_at"}
+    if ending.get("outcome") == "runner_withdrew_before_emit":
+        keys = {"command_id", "call_id", "frame_sha256", "outcome", "storage_confirmed_at", "withdrawn_at"}
+        dots.object_fields(ending, keys, keys)
+        if ("click_not_before" not in frame or any(ending[key] != frame[key] for key in ("command_id", "call_id", "frame_sha256"))
+                or not dots.timestamp(frame["storage_prepared_at"]) <= dots.timestamp(ending["storage_confirmed_at"])
+                <= dots.timestamp(ending["withdrawn_at"])):
+            raise HouseholdError("original native runner withdrawal changed")
+        if sync_ending:
+            sync_native_record(ending_path)
+        return "runner_withdrew_before_emit"
+    if "click_not_before" in frame:
+        fields |= {"storage_confirmed_at", "handoff_at"}
     dots.object_fields(ending, fields | {"outcome"}, fields)
+    if "click_not_before" in frame:
+        if (not dots.timestamp(frame["storage_prepared_at"]) <= dots.timestamp(ending["storage_confirmed_at"])
+                <= dots.timestamp(ending["handoff_at"]) <= dots.timestamp(ending["observed_at"])
+                or dots.timestamp(ending["handoff_at"]) < dots.timestamp(frame["click_not_before"])):
+            raise HouseholdError("original native cart handoff changed")
     if (any(ending[key] != frame[key] for key in ("command_id", "call_id"))
             or not dots.timestamp(frame["emitted_at"]) <= dots.timestamp(ending["observed_at"]) < dots.timestamp(frame["expires_at"])
             or ("outcome" in ending and ending["outcome"] != "not_dispatched")):
@@ -723,19 +785,35 @@ class NativeHost:
         self.calls += 1
         if self.calls > 64:
             raise HouseholdError("native host command exceeded its call limit")
+        ordinary_write = (write and self.request.get("operation") == "cart"
+                          and self.request.get("action") in {"ensure", "clear"})
+        journal = getattr(self.reader, "journal", None)
+        scheduled_cart = ordinary_write and journal is not None
         reply_seconds = 120 if operation in {"get_delivery_slots", "product_search", "recipe_search",
                                               "read_edit_receipt", "review_edit_checkout",
                                               "review_checkout", "review_meny_checkout"} and not write else 60
-        deadline = min(self.deadline, deadline or self.deadline, time.monotonic() + reply_seconds)
+        if scheduled_cart:
+            # The preceding acknowledged Library publication measures this runner's
+            # storage route. Leave room for a slower CAS while preserving the
+            # original core deadline and the maximum 60-second browser lease.
+            outer = min(self.deadline, self.deadline if deadline is None else deadline)
+            opens = time.monotonic()
+            storage_seconds = min(90, 2 * journal.publication_seconds, max(0, outer - opens - LIBRARY_CART_CLICK_SECONDS))
+            opens += storage_seconds
+            deadline = min(outer, opens + LIBRARY_CART_CLICK_SECONDS)
+        else:
+            deadline = min(self.deadline, deadline or self.deadline, time.monotonic() + reply_seconds)
         if deadline <= time.monotonic():
             raise HouseholdError("native host operation deadline reached")
         frame = native_frame(self.command_id, operation, arguments, binding, deadline, write=write)
+        if scheduled_cart:
+            first = max(dots.timestamp(frame["emitted_at"]), dots.timestamp(frame["expires_at"])
+                        - timedelta(seconds=LIBRARY_CART_CLICK_SECONDS))
+            frame.update(storage_prepared_at=frame["emitted_at"], click_not_before=first.isoformat())
         if operation in {"review_checkout", "review_meny_checkout"}:
             frame["effect"] = "checkout_review"
         elif operation == "review_meny_cancellation":
             frame["effect"] = "cancellation_review"
-        ordinary_write = (write and self.request.get("operation") == "cart"
-                          and self.request.get("action") in {"ensure", "clear"})
         if ordinary_write:
             frame["stop_before_first_click_result"] = PRE_CLICK_STOP
         if write:
@@ -755,13 +833,19 @@ class NativeHost:
                                            "complete current cart equals before_quantities",
                                            "exact product and unique enabled unobscured control", "unexpired request"]
                 attempt = prepare_cart_dispatch(self.store.directory, state["native_config_sha256"], pending, frame)
-        result, observed = native_reply(self.reader, frame, deadline)  # Original write intent precedes emission.
+        handoff = {}
+        if scheduled_cart:
+            def before_emit():
+                return release_cart_frame(attempt, frame, journal.record["permit"], opens, deadline, handoff)
+            result, observed = native_reply(self.reader, frame, deadline, cart_handoff=before_emit)
+        else:
+            result, observed = native_reply(self.reader, frame, deadline)
         if write:
             stopped = (ordinary_write and set(result) == PRE_CLICK_STOP.keys()
                        and all(result[key] is expected for key, expected in PRE_CLICK_STOP.items()))
             if not stopped and (set(result) != {"dispatched"} or result["dispatched"] is not True):
                 raise HouseholdError("native cart dispatch ending is unknown; reconcile without resend")
-            ending = {"command_id": self.command_id, "call_id": frame["call_id"], "observed_at": observed.isoformat()}
+            ending = {"command_id": self.command_id, "call_id": frame["call_id"], "observed_at": observed.isoformat(), **handoff}
             if stopped:
                 ending["outcome"] = "not_dispatched"
             publish_native_record(attempt / "ack.json", ending)
@@ -1643,6 +1727,9 @@ def finish_native_cart_stop(state, pending):
 
 
 def accept_native_current(root, app, config, reader, request):
+    if "sole_cart_custody" in request or "no_pending_clicks" in request:
+        from clients.dots_meny_cart_retirement import accept
+        return accept(root, app, config, reader, request)
     fields = {"operation", "action", "operation_id", "original_request_id", "cart_digest",
               "accept_unknown_dispatch", "original_executor_retired"}
     dots.object_fields(request, fields, fields)
@@ -1670,9 +1757,8 @@ def accept_native_current(root, app, config, reader, request):
     original = record["input"]["request"]
     receipt = on_demand._json(on_demand._read_file(calls / "result.json", on_demand.MAX_MENU))
     # Application strips projection fields before the core journals cart input.
-    projection = {"response_view", "view_offset", "view_limit", "view_section"}
     original_digest = planning_digest({key: value for key, value in original.items()
-                                       if key not in projection and not key.startswith("_")})
+                                       if key not in CART_PROJECTION_FIELDS and not key.startswith("_")})
     if (record["input"]["request_id"] != original_id or record["config_sha256"] != config_digest
             or (original.get("operation"), original.get("action")) != ("cart", "clear")
             or original.get("cart_digest") != app._cart_digest(pending["before"])
@@ -1728,7 +1814,7 @@ def reconcile_cart_change(app, request):
             if operation in (None, app._cart_operation_ref(pending), app._cart_operation_ref(original)):
                 ending = cart_dispatch_status(app.store.directory, state["native_config_sha256"], pending,
                                               sync_ending=True)
-                if ending == "host_stopped_before_click":
+                if ending in {"host_stopped_before_click", "runner_withdrew_before_emit"}:
                     return finish_native_cart_stop(state, pending)
                 if ending == "host_acknowledged":
                     pending["dispatch_finished"] = True

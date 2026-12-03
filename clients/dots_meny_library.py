@@ -182,7 +182,7 @@ def read_record(staging, file_id, registration):
             raise ValueError("the original private MENY enrollment receipt list changed")
     if "program_transfer" in record:
         from clients.dots_meny_upgrade import validate_transfer
-        validate_transfer(record)
+        validate_transfer(record, saved)
         if not record["program_transfer"]["receipt_commits"].keys() <= saved["calls"].keys():
             raise ValueError("a prior private MENY receipt is absent after the program transfer")
     return record
@@ -193,11 +193,14 @@ class Journal:
         self.root = root
         self.record = record
         self.recovery_checkpoint = None
+        self.publication_seconds = 0.0
 
     def start(self, command):
         if (self.recovery_checkpoint or self.record["checkpoint"]["sha256"]) != snapshot(self.root)["sha256"]:
             raise ValueError("the local MENY journal changed before its command lock was acquired")
         request = command["request"]
+        from clients.dots_meny_upgrade import check_recovery_request
+        check_recovery_request(self.record, request)
         action = (request["operation"], request.get("action"))
         if action in UNMETERED_HANDOFFS:
             raise ValueError("use the original witnessed merchant or wallet stage for a private handoff")
@@ -221,6 +224,7 @@ class Journal:
                      "publication": secrets.token_hex(32), "checkpoint": snapshot(self.root)}
         wire = {**candidate, "format": TRANSFERRED_FORMAT} if "program_transfer" in candidate else candidate
         candidate_bytes = dots.encoded({**wire, "record_sha256": dots.digest(dots.encoded(wire))})
+        started = time.monotonic()
         try:
             library.replace_current(self.root, previous["file"], previous["version"], candidate_bytes,
                                     sys.stdin.buffer, sys.stdout)
@@ -231,9 +235,14 @@ class Journal:
             if current == candidate["version"] and actual == candidate_bytes:
                 self.record = candidate
             raise
+        self.publication_seconds = time.monotonic() - started
         self.record = candidate
 
     def before_frame(self, frame, deadline):
+        from clients.dots_meny_upgrade import active_cart_recovery
+        if active_cart_recovery(self.record) and (frame["effect"] != "read" or frame["command_id"] != self.record["request_id"]
+                or frame["operation"] not in {"verify_observation_context", "verify_new_cart", "get_cart"}):
+            raise ValueError("the original cart recovery can only read its own ordinary MENY cart and account")
         if self.recovery_checkpoint and frame["effect"] != "read":
             raise ValueError("original MENY reconciliation cannot issue any store permit")
         if frame["operation"] == "read_meny_checkout_receipt":
@@ -249,6 +258,9 @@ class Journal:
         if frame["effect"] in READS:
             return
         permit = {key: frame[key] for key in ("operation", "effect", "command_id", "call_id", "expires_at")}
+        scheduled_cart = frame["effect"] == "cart_write" and "click_not_before" in frame
+        if scheduled_cart:
+            permit.update(storage_prepared_at=frame["storage_prepared_at"], click_not_before=frame["click_not_before"])
         permit["frame_sha256"] = dots.digest(dots.encoded(frame))
         spent = self.record["spent"].copy()
         stage = None
@@ -260,7 +272,9 @@ class Journal:
                 raise ValueError("this single-order MENY trial already issued that store or wallet stage")
             spent[stage] = {"request_id": frame["command_id"], "call_id": frame["call_id"]}
         self.publish("permit", permit=permit, spent=spent)
-        if time.monotonic() >= deadline or datetime.now(timezone.utc) >= dots.timestamp(frame["expires_at"]):
+        # The live ordinary-cart sender can durably withdraw its own never-emitted
+        # frame after a confirmed publication, including after its window closes.
+        if not scheduled_cart and (time.monotonic() >= deadline or datetime.now(timezone.utc) >= dots.timestamp(frame["expires_at"])):
             raise ValueError("the original MENY permit expired during private publication")
 
     def finish(self):
@@ -280,7 +294,8 @@ class Journal:
                     or order is not None and order["order_id"] != verified):
                 raise ValueError("the verified order differs from the private trial's original merchant submission")
             order = {"order_id": verified, "checkout_id": purchase["checkout_id"]}
-        self.publish("ready", verified_order=order)
+        from clients.dots_meny_upgrade import recovery_ending
+        self.publish("ready", verified_order=order, **recovery_ending(self.root, self.record, command))
 
     def seal(self, receipt):
         return {"registration": self.record["registration"], "publication": self.record["publication"],
@@ -338,9 +353,10 @@ def enroll(root, value, native):
 
 
 def summary(record):
+    from clients.dots_meny_upgrade import recovery_summary
     return {"status": "private_native_journal", "phase": record["phase"], "version": record["version"],
             "request_id": record["request_id"], "checkpoint_sha256": record["checkpoint"]["sha256"],
-            "permit": record["permit"],
+            "permit": record["permit"], **recovery_summary(record),
             "dispatch": False}
 
 
@@ -354,6 +370,9 @@ def cold_receipt(staging, file_id, registration, request_id):
     if command:
         status = "incomplete" if "ok" not in command else ("completed" if command["ok"] else "failed")
     evidence = dict(command.get("evidence", {}))
+    if (record.get("cart_recovery_ending") or {}).get("request_id") == request_id:
+        evidence.update(recorded_status="owner_accepted_cart", historical_dispatch="unknown",
+                        readback="empty_unreserved_ordinary_cart", writes_enabled=False)
     if command.get("operation") == "checkout" and command.get("action") == "reconcile_native":
         linked = record.get("linked_orders", {}).get(request_id)
         if linked is None and record["phase"] == "linked_order" and record["request_id"] == request_id:
@@ -424,7 +443,7 @@ def execute(root, action, value, reader, native):
 
 def authorize_cart_recovery(root, record, original, request, before, current):
     """Bind the pending native batch to this interrupted command or its original recovery read."""
-    from clients.dots_session import cart_dispatch_digest, cart_dispatch_frame, cart_dispatch_status
+    from clients.dots_session import CART_PROJECTION_FIELDS, cart_dispatch_digest, cart_dispatch_frame, cart_dispatch_status
     from menu_planning import digest as cart_request_digest
 
     transactions = current["transactions"]
@@ -452,7 +471,8 @@ def authorize_cart_recovery(root, record, original, request, before, current):
         return
 
     _, frame = cart_dispatch_frame(state, config, pending)
-    request_digest = cart_request_digest({key: val for key, val in original.items() if not key.startswith("_")})
+    request_digest = cart_request_digest({key: val for key, val in original.items()
+                                          if key not in CART_PROJECTION_FIELDS and not key.startswith("_")})
     if not frame or frame["command_id"] != record["request_id"] or pending.get("request_digest") != request_digest:
         raise ValueError("the pending cart batch does not belong to the original command")
     if batch != witnessed and "ack.json" in current["cart_dispatch"].get(batch, {}):
@@ -626,11 +646,14 @@ def finish_recorded_command(journal, native, stopped):
                     and current["config_sha256"] == previous["config_sha256"]
                     and current["cart_dispatch"] == previous["cart_dispatch"]):
                 intent = _json(_read_file(journal.root / "calls" / identifier / "intent.json", 65536))
+                from clients.dots_meny_upgrade import interrupted_acceptance
                 if (dots.digest(dots.encoded(intent["input"])) == record["input_sha256"]
                         and ((action in READ_ONLY_COMMANDS or unchanged_preparation)
                              and current["transactions"] == previous["transactions"]
                              or action == ("orders", "change_begin")
-                             and original_edit_draft(journal.root, native, record, intent["input"]["request"], previous, current))):
+                             and original_edit_draft(journal.root, native, record, intent["input"]["request"], previous, current)
+                             or action == ("cart", "accept_current")
+                             and interrupted_acceptance(journal.root, record, intent["input"]["request"], previous, current))):
                     journal.publish("ready")
                     return {"ok": True, "result": summary(journal.record)}
     if receipt.get("status") not in {"completed", "failed"}:

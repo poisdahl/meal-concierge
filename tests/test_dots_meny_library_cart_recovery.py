@@ -45,7 +45,7 @@ class NativeCartLibraryRecoveryTests(unittest.TestCase):
         return witness.execute(self.library.root, action, {**self.library.identity, **value}, reader, native)
 
     def ensure(self, quantity, identifier, host):
-        request = {**self.shop.ensure(quantity), "cart_only": True}
+        request = {**self.shop.ensure(quantity), "cart_only": True, "response_view": "agent", "view_limit": 3}
         return self.execute("library-call", {"command": {"request_id": identifier, "request": request}}, host)
 
     def recover(self, identifier, *, host=None):
