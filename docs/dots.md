@@ -31,11 +31,28 @@ target. A separate test account can use its own cart and supported browser
 session. On an existing account, follow [starting a new MENY test](#starting-a-new-meny-test)
 before making a store change.
 
-Select the Dot’s registered cloud computer when the platform offers a choice.
-Check which workspace is actually mounted in that task. A task can expose
-only its private scratch directory. Store-free planning can run there. Save
-and deliver a verified private planning backup before ending a scratch-only
-task if the household should be used again.
+Find this Dot’s own registered cloud computer in the platform’s computer list.
+Even if the list shows it as offline, use the platform’s connect action with
+that computer’s exact registered ID. Keep the ID in the private conversation.
+Check that the connection reports the selected computer as attached, then run
+`pwd` through that connection to verify shell access.
+
+If the conversation has no computer tools, ask the Dot in the same private
+conversation to start a separate cloud task. Its initial shell can belong to
+a different environment. Inside that task, discover and connect to the Dot’s
+registered computer as above before checking paths or installing. If the
+registered computer still cannot execute the shell check, report that setup is
+waiting for access to it. If an earlier installation started, identify the
+computer where that attempt ran. On that computer, check its original paths
+and [recover the interrupted attempt](runtime.md#recover-an-interrupted-attempt)
+before retrying it.
+
+Check which workspace is actually mounted on the attached computer.
+The registered computer can lack `/workspace/shared` even when a delegated
+task has that directory in its initial shell. Store-free planning can use
+private writable scratch on the attached computer. Save and deliver a verified
+private planning backup before ending a scratch-only task if the household
+should be used again.
 
 Use a private owned directory in a cloud workspace that the Dot can reopen,
 such as `/workspace/shared/meal-concierge`, with separate directories for the
@@ -53,18 +70,33 @@ commands and registry. Never open it as an installer-managed household.
 
 ### First use
 
-Run these commands on the Dot from the selected, clean Git checkout, with Python
-3.10+ and `uv` available. The installer stages its own hash-pinned Python runtime.
+On the attached computer, open the selected Git checkout. Run
+`git rev-parse HEAD` there and compare its full output with the selected commit.
+Check that `git status --porcelain` is empty before installing. Run the commands
+below from that checkout with Python 3.10+ and `uv` available. The installer stages its own hash-pinned Python runtime.
 If the Dot’s HOME is read-only, put `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR`
 under the private writable workspace when invoking the installer.
 
-```sh
-./install.sh install --manager external --provider none --household 'My Dot household' \
-  --home /workspace/shared/meal-concierge/household \
-  --code-root /workspace/shared/meal-concierge/program
+For a new store-free household, choose an existing writable workspace on
+the attached computer. The example uses shared storage. For scratch, replace
+`/workspace/shared` on the first line with the absolute path of the existing
+private scratch directory. Follow the [planning backup steps](#recover-a-store-free-planning-household)
+before a scratch-only task ends.
 
-program=/workspace/shared/meal-concierge/program/current
-household=/workspace/shared/meal-concierge/household
+```sh
+planning_workspace=/workspace/shared
+if [ ! -d "$planning_workspace" ] || [ ! -w "$planning_workspace" ]; then
+  echo "Choose an existing writable workspace on the attached computer." >&2
+  exit 1
+fi
+planning_root="$planning_workspace/meal-concierge"
+household="$planning_root/household"
+program="$planning_root/program/current"
+
+./install.sh install --manager external --provider none --household 'My Dot household' \
+  --home "$household" \
+  --code-root "$planning_root/program"
+
 "$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" tools
 ```
 

@@ -9,6 +9,7 @@
   <a href="#agent-support"><img src="assets/icons/codex.png" alt="Codex" title="Codex" width="48" height="48"></a>
   <a href="#agent-support"><img src="assets/icons/claude-code.png" alt="Claude Code" title="Claude Code" width="48" height="48"></a>
   <a href="#agent-support"><img src="assets/icons/grok-bot.png" alt="Grok Bot" title="Grok Bot" width="48" height="48"></a>
+  <a href="#set-up-with-a-chatgpt-dot"><img src="assets/icons/dots.png" alt="ChatGPT Dots" title="ChatGPT Dots" width="48" height="48"></a>
 </p>
 
 <p align="center">
@@ -32,7 +33,7 @@ and checkout. A separate one-package test verifies a real cart addition and
 removal. [Shop with Oda](docs/dots.md#ordinary-oda-shopping-with-a-private-library-file)
 · [Test one package](docs/dots.md#one-product-cart-in-chatgpt-library)
 
-[Install](#installation) · [First use](#first-use) ·
+[Install](#installation) · [Set up a Dot](#set-up-with-a-chatgpt-dot) · [First use](#first-use) ·
 [Update](#update-meal-concierge) · [Recipe collection](#add-or-update-the-recipe-collection) ·
 [User guide](docs/usage.md) · [Recipes, PDF and email](docs/recipe-delivery.md)
 
@@ -99,6 +100,19 @@ and ordinary cart.
 
 Enter passwords, payment details and required approvals in the trusted store
 or payment interface, never in chat.
+
+### Set up with a ChatGPT Dot
+
+Send this in your private Dot conversation:
+
+> Set up Meal Concierge on your own cloud computer from https://github.com/poisdahl/meal-concierge.
+> Follow docs/dots.md at the latest published stable release that supports Dots.
+> Reuse my household if present, load the installed skill and show me the setup question.
+> Start with a weekly menu and shopping list. Tell me the exact commit you installed.
+
+On a new Dot, ask it to reopen the saved menu and its receipt in a later task.
+The [Dots installation guide](docs/dots.md#install-with-your-dot) covers connecting
+to the registered computer, private backups and separate Oda or MENY setup.
 
 ### Set up with your agent
 
