@@ -1,8 +1,10 @@
 """Read a saved planning menu and build an Oda merchandise review."""
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
+import re
 
 import hosted_oda
 import install
@@ -18,15 +20,43 @@ from shopping_lists import build_list, effective_ingredient_decisions
 MAX_REQUIREMENTS = 8
 MAX_PACKAGES = 24
 MAX_BASELINE_LINES = 32
+REVIEW_ACTIONS = {"menu": "get", "shopping_list": "get", "profile": "show"}
+_registered_reader = ContextVar("registered_oda_planning_reader", default=None)
 
 
 @contextmanager
-def source(home, workspace):
+def registered_source(binding, previous=None):
+    """Keep an enrolled plan locked until the Library has witnessed the ordinary operation."""
+    with ExitStack() as locks:
+        context = None
+
+        def read(home):
+            nonlocal context
+            if not isinstance(binding, dict) or binding.get("home") != home:
+                raise ValueError("use the exact store-free planning home enrolled in the original Library file")
+            if context is None:
+                meta, settings, state = locks.enter_context(planning_household(home, None))
+                if planning_identity(meta, settings) != binding:
+                    raise ValueError("the planning installation enrolled in the original Library file changed")
+                verify_planning_lineage(meta, state, previous)
+                context = menu_source(state, home)
+            return context
+
+        token = _registered_reader.set(read)
+        try:
+            yield
+        finally:
+            _registered_reader.reset(token)
+
+
+@contextmanager
+def planning_household(home, workspace):
     if not isinstance(home, str):
         raise ValueError("provide the original store-free planning home")
     directory = Path(home)
-    if (not directory.is_absolute() or str(directory) != home or directory == workspace
-            or not directory.is_relative_to(workspace) or directory.resolve(strict=True) != directory):
+    if (not directory.is_absolute() or str(directory) != home
+            or workspace is not None and (directory == workspace or not directory.is_relative_to(workspace))
+            or directory.resolve(strict=True) != directory):
         raise ValueError("use the original planning home in this Dot workspace")
     _private_directory(directory)
     with file_lock(directory / ".installer.lock"):
@@ -38,7 +68,8 @@ def source(home, workspace):
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("the original planning installation manifest is invalid") from exc
         if (meta.get("manager") != "external" or meta.get("home") != home
-                or not root.is_absolute() or root.resolve(strict=True) != root or not root.is_relative_to(workspace)
+                or not root.is_absolute() or root.resolve(strict=True) != root
+                or workspace is not None and not root.is_relative_to(workspace)
                 or read_private_json(root / "owner.json", 16384).get("home") != home
                 or (root / "current").resolve(strict=True) != release.resolve(strict=True)
                 or any(not path.is_relative_to(directory) or path.resolve(strict=True) != path for path in paths.values())):
@@ -46,12 +77,181 @@ def source(home, workspace):
         settings = read_private_json(paths["config"], 16384)
         if settings.get("provider") != "none":
             raise ValueError("select the original store-free planning household")
+        if workspace is None:
+            from foreground import original_path
+
+            socket_path = meta["paths"].get("socket")
+            if not isinstance(socket_path, str):
+                raise ValueError("the original planning installation has no private service socket path")
+            socket = Path(socket_path)
+            if (release.parent != root or release.resolve(strict=True) != release
+                    or root.is_relative_to(directory) or directory.is_relative_to(root)
+                    or meta["paths"].keys() - {"config", "state", "socket", "maintenance"}
+                    or meta["paths"].get("maintenance", str(directory / "maintenance.json")) != str(directory / "maintenance.json")
+                    or socket == directory or not socket.is_relative_to(directory) or socket.resolve() != socket):
+                raise ValueError("enroll a separate original store-free installation with private household paths")
+            # Ownership locks follow the database and state paths. Validate both
+            # files before acquiring those locks for the expressly enrolled home.
+            original_path(paths["state"] / "state.json")
+            original_path(paths["state"] / "recipes.sqlite3")
         with install.data_ownership(meta):
             _private_directory(paths["state"])
             state = read_private_json(paths["state"] / "state.json", MAX_MENU)
-            if state.get("provider") != "none":
+            if state.get("provider") != "none" or workspace is None and state.get("household") != settings.get("household"):
                 raise ValueError("select the original store-free planning household")
-            yield menu_source(state, home)
+            yield meta, settings, state
+
+
+def planning_identity(meta, settings):
+    from hosted_oda_library import PORTABLE_BUILD, build_identity
+
+    verified = install.candidate_identity(Path(meta["release"]))
+    declared = meta.get("runtime_identity")
+    required = {"source_commit", "source_modified", "source_sha256", "installed_runtime_sha256", "dependencies_sha256"}
+    if (not isinstance(declared, dict) or not required <= declared.keys()
+            or any(key not in verified or verified[key] != value for key, value in declared.items())
+            or not isinstance(settings.get("household"), str) or not settings["household"]):
+        raise ValueError("the original planning installation build or household is unavailable")
+    build = build_identity(verified)
+    return {"home": meta["home"], "installation_sha256": install.program_baseline(meta),
+            "household_sha256": mp.digest(settings["household"]),
+            "portable_program_sha256": mp.digest({key: build[key] for key in PORTABLE_BUILD})}
+
+
+def bind_registered_source(home):
+    """Pin the selected store-free household even when it has yet to save a menu."""
+    with planning_household(home, None) as (meta, settings, _):
+        return planning_identity(meta, settings)
+
+
+def menu_receipt_digest(directory, identifier, action, reference):
+    from foreground import read_receipt, request_id
+
+    record = read_receipt(directory, request_id(identifier)) or {}
+    response, build = record.get("response"), record.get("build")
+    if not isinstance(response, dict) or not isinstance(build, dict) or not isinstance(response.get("result"), dict):
+        raise ValueError("use a completed original foreground menu receipt")
+    result = response["result"]
+    menu = result.get("menu")
+    reported = [{key: menu.get(key) for key in reference}] if isinstance(menu, dict) else []
+    if "menu_ref" in result:
+        reported.append(result["menu_ref"])
+    if (record.get("operation") != "menu" or record.get("action") != action
+            or type(record.get("exit_code")) is not int or record["exit_code"] != 0 or response.get("ok") is not True
+            or build.get("source_modified") is not False or not re.fullmatch(r"[0-9a-f]{40}", str(build.get("source_commit")))
+            or not reported or any(item != reference for item in reported)):
+        raise ValueError("use the original completed menu save and read receipts for the exact current menu")
+    return {"request_id": identifier, "receipt_sha256": mp.digest(record)}
+
+
+def ready_menu_ledger(meta):
+    from foreground import receipt_directory
+
+    directory = Path(meta["paths"]["state"])
+    receipts = receipt_directory(directory)
+    marker = read_private_json(directory / ".foreground-receipts.json", 16384)
+    if marker.get("phase") != "ready":
+        raise ValueError("recover the original ready planning receipt ledger")
+    return receipts, marker["ledger_id"]
+
+
+def planning_context_digest(source):
+    return mp.digest({key: source[key] for key in ("menu_ref", "list_ref", "stock_ref", "context_sha256")})
+
+
+def planning_review_request(operation):
+    return {"operation": operation, "action": REVIEW_ACTIONS[operation], "response_view": "full"}
+
+
+def verify_planning_lineage(meta, state, previous):
+    if previous is None:
+        return
+    receipts, ledger_id = ready_menu_ledger(meta)
+    reference = previous["menu_ref"]
+    if ledger_id != previous["ledger_id"] or any(
+            menu_receipt_digest(receipts, previous[kind]["request_id"], action, reference) != previous[kind]
+            for kind, action in (("save", "save"), ("read", "get"))):
+        raise ValueError("the planning household lacks its last witnessed original menu receipts")
+    current = state.get("menu") or {}
+    previous_id = reference["menu_id"]
+    if current.get("menu_id") == previous_id:
+        revision = current.get("revision")
+        if (type(revision) is not int or revision < reference["revision"]
+                or revision == reference["revision"] and current.get("digest") != reference["digest"]):
+            raise ValueError("the planning household predates or conflicts with its last witnessed menu revision")
+    elif not isinstance(state.get("recipe_usage", {}).get(previous_id), dict):
+        history = state.get("menu_planning", {}).get("history", {})
+        retained = history.get(mp.lock_key(reference)) or {}
+        if any(retained.get(key) != value for key, value in reference.items()):
+            raise ValueError("recover the planning history for the last witnessed menu before using another menu")
+
+
+def portable_planning_evidence(meta, settings, state, identity, save_id, read_id):
+    receipts, ledger_id = ready_menu_ledger(meta)
+    if save_id == read_id:
+        raise ValueError("use two distinct menu receipts from the original ready foreground ledger")
+    context = menu_source(state, meta["home"])["binding"]
+    reference = context["menu_ref"]
+    return {"format": 1, "portable_program_sha256": identity["portable_program_sha256"],
+            "config_sha256": mp.digest(settings), "ledger_id": ledger_id,
+            **{key: value for key, value in context.items() if key != "home"},
+            "menu_sha256": mp.digest(state["menu"]),
+            "save": menu_receipt_digest(receipts, save_id, "save", reference),
+            "read": menu_receipt_digest(receipts, read_id, "get", reference)}
+
+
+@contextmanager
+def planning_checkpoint(binding, home, save_id, read_id, *, previous=None, review_reads=None):
+    if not isinstance(binding, dict) or binding.get("home") != home:
+        raise ValueError("checkpoint the store-free planning home enrolled in this registration")
+    with planning_household(home, None) as (meta, settings, state):
+        identity = planning_identity(meta, settings)
+        if identity != binding:
+            raise ValueError("the enrolled planning installation changed before its checkpoint")
+        verify_planning_lineage(meta, state, previous)
+        proof = portable_planning_evidence(meta, settings, state, identity, save_id, read_id)
+        if review_reads:
+            from foreground import read_receipt
+
+            receipts, _ = ready_menu_ledger(meta)
+            for operation, identifier in review_reads.items():
+                request = planning_review_request(operation)
+                record = read_receipt(receipts, identifier) or {}
+                response = record.get("response") or {}
+                if (record.get("input_sha256") != mp.digest({"request": request, "outputs": {}})
+                        or record.get("operation") != operation or record.get("action") != request["action"]
+                        or record.get("exit_code") != 0 or response.get("ok") is not True):
+                    raise ValueError("complete the freshly issued menu, shopping list and profile reads in the original home")
+                result = response.get("result") or {}
+                if operation == "profile" and result.get("profile") != state.get("profile"):
+                    raise ValueError("the planning profile changed since the fresh review")
+                if operation == "shopping_list" and (result.get("list_ref") != proof["list_ref"]
+                        or result.get("menu_ref") != proof["menu_ref"]
+                        or (result.get("stock_check") or {}).get("stock_ref") != proof["stock_ref"]):
+                    raise ValueError("the menu, shopping list or stock changed since the fresh review")
+        yield proof
+
+
+@contextmanager
+def restored_planning_source(binding, checkpoint, home, save_id, read_id):
+    if not isinstance(binding, dict) or not isinstance(checkpoint, dict):
+        raise ValueError("recover the original witnessed planning checkpoint before replacing its home")
+    with planning_household(home, None) as (meta, settings, state):
+        identity = planning_identity(meta, settings)
+        if (identity["household_sha256"] != binding["household_sha256"]
+                or portable_planning_evidence(meta, settings, state, identity, save_id, read_id) != checkpoint):
+            raise ValueError("the restored planning program, household, menu, list, stock, profile or original receipts changed")
+        yield identity
+
+
+@contextmanager
+def source(home, workspace):
+    read = _registered_reader.get()
+    if read is not None:
+        yield read(home)
+        return
+    with planning_household(home, workspace) as (_, _, state):
+        yield menu_source(state, home)
 
 
 def read_private_json(path, maximum):

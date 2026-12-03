@@ -68,7 +68,7 @@ def exchange(frame, stdin, stdout):
     raise ValueError("Library handshake requires one bounded complete reply")
 
 
-def read_current(state, file_id, stdin, stdout):
+def read_current(state, file_id, stdin, stdout, *, limit=LIMIT):
     with tempfile.TemporaryDirectory(prefix=".oda-library-read-", dir=state) as staging:
         path = Path(staging) / "current.txt"
         reply = exchange({"kind": "read_current_library_file", "library_file_id": file_id,
@@ -77,7 +77,7 @@ def read_current(state, file_id, stdin, stdout):
         revision = reply["version_id"]
         if reply["library_file_id"] != file_id or not isinstance(revision, str) or not VERSION.fullmatch(revision):
             raise ValueError("read the latest version of the original pinned Library file")
-        data = _read_file(path, LIMIT)
+        data = _read_file(path, limit)
         if digest(data) != reply["sha256"]:
             raise ValueError("Library read did not match the downloaded bytes")
         return int(revision), data
@@ -203,9 +203,9 @@ def publish(state, binding, journal, version, stdin, stdout):
     remember(state, binding, journal, candidate)
 
 
-def replace_current(state, file_id, version, candidate, stdin, stdout):
+def replace_current(state, file_id, version, candidate, stdin, stdout, *, limit=LIMIT):
     """Conditionally publish on the private file, then verify the actual latest bytes."""
-    if len(candidate) > LIMIT:
+    if len(candidate) > limit:
         raise ValueError("the Library checkpoint exceeds the file limit")
     with tempfile.TemporaryDirectory(prefix=".library-write-", dir=state) as staging:
         path = Path(staging) / "checkpoint.txt"
@@ -217,7 +217,7 @@ def replace_current(state, file_id, version, candidate, stdin, stdout):
                 or reply.get("library_file_id") != file_id or type(reply.get("current_version_number")) is not int
                 or reply["current_version_number"] != version + 1):
             raise ValueError("conditional Library publication was not confirmed; inspect the original file")
-        published, actual = read_current(state, file_id, stdin, stdout)
+        published, actual = read_current(state, file_id, stdin, stdout, limit=limit)
         if published != version + 1 or actual != candidate:
             raise ValueError("the latest Library read did not match this process's publication")
 
@@ -233,6 +233,8 @@ def bind(state, file_id, registration, plugin, stdin, stdout):
     connection = digest(plugin.encode())
     if os.path.lexists(path):
         binding = cart.read_private(path)
+        if "format" in binding:
+            raise ValueError("reopen this household's original ordinary Library shopping registration")
         if binding["file"] != file_id or binding["connection"] != connection:
             raise ValueError("reopen this household's original pinned Library file and Oda connection")
         if registration is not None and binding["registration"] != registration and binding["version"] != 0:
@@ -334,6 +336,8 @@ def run(state, operation, request, plugin, build, stdin, stdout):
     if not isinstance(request, dict):
         raise ValueError("provide the original cart request")
     binding = cart.read_private(state / cart.LIBRARY_BINDING)
+    if "format" in binding:
+        raise ValueError("use the registered ordinary Library shopping command")
     connection = digest(plugin.encode())
     if binding["connection"] != connection:
         raise ValueError("use the original Library installation's attached Oda connection")

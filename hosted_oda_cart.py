@@ -1,5 +1,5 @@
 """Guarded cart changes through the attached Oda MCP."""
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -834,9 +834,7 @@ def validate_undo_baseline(menu):
         raise ValueError("invalid Oda baseline merchandise subtotal")
 
 
-def initial_restoration(directory, original_id, owner, plugin, generation):
-    path = directory / (original_id + ".json")
-    original = read_private(path, JOURNAL_LIMIT) if os.path.lexists(path) else None
+def initial_restoration(original, original_id, owner, plugin, generation):
     verify_record(original)
     menu = (original or {}).get("menu", {})
     add_response = (original or {}).get("add_response", {})
@@ -858,7 +856,7 @@ def initial_restoration(directory, original_id, owner, plugin, generation):
             "add_response": add_response, "menu": {**menu, "mode": "restore_from_receipt"}}
 
 
-def write_record(ledger, authority, record, *, recovery_version=hosted_oda_delivery.checkout.CHECKOUT_RECOVERY_JOURNAL_VERSION):
+def ledger_value(authority, record, recovery_version=hosted_oda_delivery.checkout.CHECKOUT_RECOVERY_JOURNAL_VERSION):
     value = {**authority, "current": record}
     if recovery_version is not None and record["status"] in hosted_oda_delivery.checkout.PENDING:
         value["checkout_recovery_version"] = recovery_version
@@ -866,7 +864,39 @@ def write_record(ledger, authority, record, *, recovery_version=hosted_oda_deliv
     size = len((json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode())
     if size > limit:
         raise ValueError("the Oda shopping review exceeds its journal limit; the original operation is unchanged")
-    write_json(ledger, value)
+    return value
+
+
+def write_record(ledger, authority, record, *, recovery_version=hosted_oda_delivery.checkout.CHECKOUT_RECOVERY_JOURNAL_VERSION):
+    write_json(ledger, ledger_value(authority, record, recovery_version))
+
+
+class WorkspaceJournal:
+    def __init__(self, state, directory, anchor, ledger, saved):
+        self.state, self.directory, self.anchor, self.ledger = state, directory, anchor, ledger
+        self.owner, self.saved = str(state), saved
+
+    def receipt(self, operation):
+        path = self.directory / (operation + ".json")
+        return read_private(path, JOURNAL_LIMIT) if os.path.lexists(path) else None
+
+    def archive(self, record):
+        archive_record(self.directory, record)
+
+    def save(self, authority, record, grants_action):
+        write_record(self.ledger, authority, record)
+        if grants_action:
+            write_json(self.anchor, authority)
+            write_json(self.state / GENERATION_NAME, authority)
+        elif ("menu" in record or "delivery" in record or order_change(record)) and record["status"] in FINISHED:
+            self.archive(record)
+            write_json(self.ledger, {**authority, "current": None})
+
+
+@contextmanager
+def workspace_transaction(state, directory, initialize):
+    with registry(state, directory, initialize=initialize) as artifacts:
+        yield WorkspaceJournal(state, directory, *artifacts)
 
 
 def advance_cart(record, value, key, locks):
@@ -893,7 +923,7 @@ def advance_cart(record, value, key, locks):
         advance(record, action)
 
 
-def run(state, directory, operation_id, value, plugin, build):
+def run(state, directory, operation_id, value, plugin, build, *, library_transaction=None):
     action = value.get("action") if isinstance(value, dict) else None
     checkout = hosted_oda_delivery.checkout
     new_cart = action in ("begin", "begin_menu")
@@ -963,15 +993,16 @@ def run(state, directory, operation_id, value, plugin, build):
         require_fields(value, ("action",))
 
     build = {field: build[field] for field in ("source_commit", "source_sha256", "installed_runtime_sha256")}
-    owner = str(state)
-    with registry(state, directory, initialize=authorizing) as (anchor, ledger, saved), ExitStack() as locks:
+    transaction = (workspace_transaction(state, directory, authorizing) if library_transaction is None
+                   else nullcontext(library_transaction))
+    with transaction as store, ExitStack() as locks:
+        owner, saved = store.owner, store.saved
         account = account_fingerprint(value["authorized_addresses"], saved["key"]) if authorizing else None
         current = saved["current"]
-        history_path = directory / (operation_id + ".json")
         if current is not None and current["operation_id"] == operation_id:
             record = current
         else:
-            record = read_private(history_path, JOURNAL_LIMIT) if os.path.lexists(history_path) else None
+            record = store.receipt(operation_id)
             verify_record(record)
             if record is not None and (record["operation_id"] != operation_id or record["status"] not in FINISHED):
                 raise ValueError("the original hosted Oda cart history changed")
@@ -1017,10 +1048,9 @@ def run(state, directory, operation_id, value, plugin, build):
             if current is not None:
                 if current["status"] not in FINISHED:
                     raise ValueError("an original hosted Oda cart operation still owns this registry")
-                archive_record(directory, current)
+                store.archive(current)
             if new_addition:
-                base_path = directory / (base_id + ".json")
-                original = read_private(base_path, JOURNAL_LIMIT) if os.path.lexists(base_path) else None
+                original = store.receipt(base_id)
                 verify_record(original)
                 initial = checkout.begin_addition(value, original, account, owner, plugin)
             elif new_delivery:
@@ -1030,12 +1060,16 @@ def run(state, directory, operation_id, value, plugin, build):
             elif new_cart:
                 initial = initial_record(action, value, account, locks)
             else:
-                initial = initial_restoration(directory, original_id, owner, plugin, saved["write_generation"])
+                initial = initial_restoration(store.receipt(original_id), original_id, owner, plugin, saved["write_generation"])
             record = {"operation_id": operation_id, "owner": owner, "plugin_id": plugin, "build": build, **initial}
             frame_protocol = hosted_oda_delivery if new_delivery else new_order_change
             record["frame"] = frame_protocol.frame(record) if frame_protocol else frame(record)
         elif (record is None or record is not current
-                or (record["build"] != build and not approved_retry_build and not continue_from_other_build(record, action))):
+                or (record["build"] != build and library_transaction is None and not approved_retry_build
+                    and not continue_from_other_build(record, action))):
+            # The Library authenticates every record to the same clean, portable
+            # program, including its locked dependencies and Python. Its original
+            # issuing runtime stays in the record across a cold reinstall.
             raise ValueError("use the original active hosted Oda operation and installed build")
         elif protocol := order_change(record):
             if (protocol is hosted_oda_reduction and "reduction_readback_build" in record
@@ -1066,14 +1100,7 @@ def run(state, directory, operation_id, value, plugin, build):
         if dispatch and record["status"] == "awaiting_add_response" and "menu" in record:
             record["add_write_generation"] = generation
         authority = {"key": saved["key"], "write_generation": generation}
-        write_record(ledger, authority, record)
-        if grants_action:
-            # Persist the latest issued write in the workspace and owning home.
-            write_json(anchor, authority)
-            write_json(state / GENERATION_NAME, authority)
-        elif ("menu" in record or "delivery" in record or order_change(record)) and record["status"] in FINISHED:
-            archive_record(directory, record)
-            write_json(ledger, {**authority, "current": None})
+        store.save(authority, record, grants_action)
         result = status_view(record)
         if owner_handoff_ready:
             result["handoff"]["owner_completion_current"] = True

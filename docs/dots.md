@@ -110,6 +110,12 @@ and [order change and credit readback steps](#oda-reductions-and-delivery-moves)
 The planning installation can also
 search the [public MENY catalog](#public-meny-catalog).
 
+On a Dot with temporary storage, the one-product Oda Library test added
+and removed a real package. A separate installation later opened both
+original acknowledgements. The ordinary Library shopping register has
+installed-process coverage with synthetic store responses for saved-menu
+shopping, delivery review and a Vipps checkout that lost its response.
+
 The separate [MENY native-browser interface](#native-browser-requests-over-stdinstdout)
 supports native-browser reads and guarded cart changes where an operator can
 verify the owner-approved account and tab. It covers catalog search, cart,
@@ -173,11 +179,12 @@ fresh read. The Dot uses the connection ChatGPT holds for this plugin.
 
 Install a **separate** external Oda home and program. Use the plugin ID from the
 connected entry’s ChatGPT `/plugins/<plugin_id>` page. The ID identifies the
-entry. Keep the original planning installation. Saved-menu shopping, checkout,
-delivery reservations and order changes use Oda state under the canonical
-`/workspace/shared` on the Dot. On a scratch-only computer, discovery lists
-the available MCP reads and a [one-product Library cart test](#one-product-cart-in-chatgpt-library)
-when the Dot can operate a private versioned file. Before a transaction,
+entry. Keep the original planning installation. For saved-menu shopping,
+checkout, delivery reservations and order changes, keep Oda state under the
+canonical `/workspace/shared`, or enroll an exclusive cart in a
+[private Oda shopping register](#ordinary-oda-shopping-with-a-private-library-file).
+The [one-product Library cart test](#one-product-cart-in-chatgpt-library)
+has its own registration and scope. Before a transaction,
 match the selected address ID from the attached app to the address edit link in
 the signed-in cloud browser and verify the approved ordinary cart or exact order.
 
@@ -496,9 +503,12 @@ fields. Open the original order through the validated link for the owner to
 review and complete the change in the shop. Check that exact receipt afterward.
 If a cart or delivery operation is pending, reconcile it first.
 
-Before adding items for an existing order, run a fresh `orders.change_handoff`
-for that exact order. Continue only when `handoff_ready: true` and
-`available_changes` includes `items`. Use Oda's ordinary cart for the exact
+Before adding items for an existing order in the shared workspace, run a
+fresh `orders.change_handoff` for that exact order. Continue only when
+`handoff_ready: true` and `available_changes` includes `items`. With a
+private Library register, use its fresh order eligibility report described
+in [ordinary Oda shopping](#ordinary-oda-shopping-with-a-private-library-file).
+Use Oda's ordinary cart for the exact
 extra packages. Start with a cart you control and verify that it contains
 only the approved additions. From the cart, continue to the delivery choice
 and select the existing order. Verify its identity, address and window
@@ -529,6 +539,7 @@ amounts, goods, address, dated slot and exact tab on the fresh
 `submit_vipps_checkout` dispatch. Click only once before it expires.
 
 For an addition, first verify the exact order with `orders.change_handoff`
+or the private Library register's fresh `observe_order_eligibility` report
 and confirm `items` is available. Stage one approved package in the ordinary
 cart and choose the existing order in the shop. Use `begin_vipps_addition`
 with its own UUID, the completed `base_operation_id`, `product_id`,
@@ -811,6 +822,108 @@ The attached plugin supplies the mutation results, account markers and times.
 It exposes neither a cart selector nor a provider idempotency key here. This
 check is limited to one ordinary item in an initially empty cart. Checkout stays
 on Oda’s site.
+
+#### Ordinary Oda shopping with a private Library file
+
+On a Dot with writable scratch, keep the ordinary Oda shopping journal
+in one unshared Library file. The owner designates the file, the account
+and exclusive use of its cart. A conditional write coordinates everyone
+using that file. Oda can also be changed by shoppers outside this register.
+When designating a different file, settle the original operation, retire
+its registration and verify retirement. Retain it for receipt lookup.
+A new empty home cannot
+discover a different private register that another shopper still controls.
+
+1. Install a separate external Oda home from an exact published commit and
+   attach the official Oda plugin. Use the actual signed-in checkout and
+   the plugin to verify the same authorized account and selected address.
+   Run `foreground.py --home ODA_HOME tools` and check for
+   `library_shopping_setup`.
+2. For first enrollment, create a private Library text file with the exact
+   contents `Meal Concierge private Oda shopping register v2`. Run
+   `foreground.py --home ODA_HOME library-shopping-bind FILE_ID`.
+   Include `--planning-home /absolute/original/planning/home` when using a
+   saved menu. The program verifies the separate store-free planning
+   installation. It checks the current menu, list and pantry inputs again
+   when shopping from that source.
+3. Service the running command's Library frames. Download the current
+   bytes to the requested path, upload its exact candidate against the
+   expected version, finalize conditionally and download the winning
+   bytes independently. The registration receipt identifies a private
+   recovery-key file. Preserve this file separately from the encrypted
+   register in private storage the owner has approved for keys and that
+   the Dot can reopen after losing scratch. Confirm that the recovered
+   file matches the registration fingerprint. Keep the key out of chat,
+   command arguments and logs. Save the latest returned `library_checkpoint`
+   separately when continuity matters. It contains the file ID, version
+   number and SHA-256 of the verified register bytes.
+4. Use `foreground.py --home ODA_HOME library-shopping UUID --input PRIVATE_ACTION_JSON`
+   with the ordinary `hosted-cart` actions in the Oda workflows. Follow the exact account,
+   cart, quote, time, order and approval checks for each action. A live
+   dispatch or owner handoff can be acted on only while its original
+   authorization is current. Inspect the original UUID after any interruption.
+   If publication leaves too little time and the runner reports
+   `permit_expired_before_release`, read the same operation. For a
+   cart addition or removal, including a saved menu's exact delta, the
+   original process can withdraw its own unissued frame by a second
+   conditional write. A fresh preflight is then
+   required. A published payment or handoff stage stays guarded and must
+   be reconciled.
+5. After scratch loss, install the same verified program with the original
+   official Oda connection and run `library-shopping-bind FILE_ID
+   --registration-file PRIVATE_KEY_FILE`. Supply `--checkpoint-file CHECKPOINT_JSON`
+   when you have a saved `library_checkpoint`. The runner rejects an older
+   revision or different bytes for the recorded revision. With just the key
+   it authenticates the version the Library reports as current. Reopen the original UUID with
+   `{"action":"status"}`. A recovered receipt describes that operation.
+   Reopen the registered planning source as well before continuing menu
+   shopping. Keep a retired register available for historical reads.
+
+Before staging an addition to an existing order, start `begin_order_eligibility`
+with a fresh UUID, the exact `order_id` and `authorized_addresses`. For
+`observe_order_eligibility`, use the original `frame_id` and `plugin_id`.
+Supply fresh `addresses`, `address_observed_at`, `tracking`, `order`,
+`browser` and `order_observed_at` from the official plugin and signed-in
+shop. Continue staging only when the fresh `order_eligibility_observed`
+report lists `items` in `eligible_changes`. The read issues no store action.
+
+To preserve a menu across complete scratch loss, run `checkpoint_planning`
+while the shopping household is idle. Supply the bound `planning_home`
+and the original successful `menu_save_request_id` and `menu_read_request_id`
+for the current menu. Keep the returned `checkpoint_sha256` with the private
+planning backup and the two command IDs. After restoring the backup to a
+verified installation of the same program, use `restore_planning` with a
+fresh shopping UUID, the new `planning_home`, both original request IDs,
+the witnessed `checkpoint_sha256`, the exact `original_planning_home` and
+`original_planning_retired:true` after its old operator has ended. The
+runner checks the original command ledger, receipts, menu, list, stock
+and profile before it publishes the new binding. Settle any active shopping
+operation before moving its planning source.
+
+If an older profile or stock decision for the same saved menu is
+intentionally selected again, use `begin_planning_review` with the original
+`planning_home` and `current_library_version`. Run the returned
+`planning_reads` in that home with their exact fresh UUIDs. Review the
+current menu, shopping list and profile with the owner. On agreement, use
+`confirm_planning_review` on the same shopping UUID with its `review_digest`
+and `accept_current_planning:true` before expiry. It records the selected
+planning context. The ordinary account, price and cart checks still apply.
+
+To move an existing one-product file into ordinary shopping, first verify
+the original one-package test finished with both acknowledgements and a
+restored empty cart. Confirm that the owner wants ordinary shopping on this
+same exclusive cart and file. Stop the old executor. If its installed
+release predates the transfer command, install the new verified release
+in a fresh scratch home on the same Dot with the same official connection.
+Use `library-bind FILE_ID --registration ORIGINAL_V1_REGISTRATION` to
+reopen the original active file there and read the exact terminal UUID
+using `library-cart`. In the home that holds this verified binding, supply
+`--transfer-one-product` and `--registration-file NEW_PRIVATE_KEY_FILE` to
+`library-shopping-bind`. Use a separate, previously preserved key containing
+64 random hexadecimal characters. The runner conditionally replaces the
+original file once and preserves the old operation UUIDs and receipts.
+After an interrupted transfer, reopen the same file with the same key and
+options. A permanently retired one-product registration stays closed.
 
 #### One-product cart in ChatGPT Library
 

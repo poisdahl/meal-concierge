@@ -44,6 +44,88 @@ def original_path(path, directory=False):
         raise ValueError("the original installation must contain private, owned household files")
 
 
+def library_registration(path):
+    if path is None:
+        return None
+    from hosted_oda_library import HEX
+
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or info.st_size not in (64, 65)):
+            raise ValueError("use the original private, owned registration key file")
+        raw = stream.read(66).removesuffix(b"\n")
+    if len(raw) != 64 or not raw.isascii() or not HEX.fullmatch(raw.decode("ascii")):
+        raise ValueError("the private registration key file must contain the original 64 hexadecimal characters")
+    return raw.decode("ascii")
+
+
+def shopping_commands(command, *, menu):
+    commands = {
+        "cart_write_command": command,
+        "delivery_reservation_command": command,
+        "delivery_reservation_start": "begin_delivery",
+        "checkout_handoff_start": "begin_checkout",
+        "checkout_saved_card_start": "begin_saved_card_checkout",
+        "checkout_vipps_start": "begin_vipps_checkout",
+        "checkout_vipps_retry": "prepare_vipps_retry",
+        "order_vipps_addition_start": "begin_vipps_addition",
+        "order_reduction_start": "begin_order_reduction",
+        "order_delivery_move_start": "begin_order_move",
+    }
+    if menu:
+        commands.update(menu_shopping_command=command, menu_shopping_start="begin_menu",
+                        menu_shopping_restore="restore_menu")
+    return commands
+
+
+def library_shopping_discovery(state):
+    from hosted_oda_cart import GENERATION_NAME, LIBRARY_BINDING, read_private
+    import hosted_oda_library
+    import hosted_oda_library_cart as shopping
+
+    path = state / LIBRARY_BINDING
+    marker = state / GENERATION_NAME
+    if not os.path.lexists(path):
+        if os.path.lexists(marker):
+            recovery = {"cart_write_unavailable": "Recover the original Oda registration before opening a cart"}
+            witness = read_private(marker)
+            if isinstance(witness, dict) and "library_shopping_file" in witness:
+                recovery["library_shopping_recovery"] = "library-shopping-bind"
+            return recovery
+        return {"cart_write_unavailable": "Use a registered Library file or retained state under /workspace/shared",
+                "library_cart_setup": "library-bind", "library_cart_seed": hosted_oda_library.SEED,
+                "library_cart_scope": "one fixed product in an exclusive empty cart, add then remove",
+                "library_shopping_setup": "library-shopping-bind", "library_shopping_seed": shopping.SEED}
+    binding = read_private(path)
+    if not isinstance(binding, dict):
+        return {"cart_write_unavailable": "Recover the original supported Oda shopping registration"}
+    if binding.get("format") == shopping.FORMAT:
+        if not binding["version"]:
+            return {"library_shopping_setup": "library-shopping-bind"}
+        if not os.path.lexists(marker) or read_private(marker) != shopping.ownership_marker(binding):
+            return {"cart_write_unavailable": "Recover the original Oda shopping registration",
+                    "library_shopping_recovery": "library-shopping-bind"}
+        discovered = {"library_shopping_command": "library-shopping", "library_shopping_retired": binding["retired"],
+                      "planning_source_bound": binding["planning_source_bound"]}
+        if not binding["retired"]:
+            discovered.update(shopping_commands("library-shopping", menu=binding["planning_source_bound"]))
+            discovered["order_eligibility_start"] = "begin_order_eligibility"
+            if binding["planning_source_bound"]:
+                discovered.update(planning_checkpoint_action="checkpoint_planning", planning_restore_action="restore_planning")
+                discovered["planning_review_start"] = "begin_planning_review"
+        return discovered
+    if "format" in binding:
+        return {"cart_write_unavailable": "Recover the original supported Oda shopping registration"}
+    discovered = {"cart_write_unavailable": "Use this household's original one-product Library register",
+                  "library_cart_scope": "one fixed product in an exclusive empty cart, add then remove"}
+    if binding["version"]:
+        discovered.update(library_cart_command="library-cart", library_cart_retired=binding["retired"])
+    else:
+        discovered["library_cart_setup"] = "library-bind"
+    return discovered
+
+
 def receipt_directory(state, *, create=False):
     from on_demand import _sync_directory
 
@@ -388,63 +470,50 @@ def execute(options):
             directory = receipt_directory(state)
             if options.action == "receipt":
                 return receipt_view(read_receipt(directory, options.request_id), options.request_id)
-            if options.action in {"library-bind", "library-cart"}:
+            if options.action in {"library-bind", "library-cart", "library-shopping-bind", "library-shopping"}:
                 if plugin is None:
-                    raise ValueError("the Library cart test requires the original hosted Oda installation")
+                    raise ValueError("the Library cart requires the original hosted Oda installation")
                 import hosted_oda_library
                 if options.action == "library-bind":
                     hosted_oda_library.build_identity(build)
                     return hosted_oda_library.bind(state, options.library_file_id, options.registration, plugin,
                                                    sys.stdin.buffer, sys.stdout), 0
+                if options.action == "library-shopping-bind":
+                    import hosted_oda_library_cart
+                    if options.transfer_one_product and options.registration_file is None:
+                        raise ValueError("provide a separately preserved private registration key file for this transfer")
+                    return hosted_oda_library_cart.bind(
+                        state, options.library_file_id, library_registration(options.registration_file), plugin, build,
+                        sys.stdin.buffer, sys.stdout, planning_home=options.planning_home,
+                        transfer_one_product=options.transfer_one_product, checkpoint_file=options.checkpoint_file), 0
                 from on_demand import _json, _read_file
                 original_path(options.input)
                 invocation = _json(_read_file(options.input, cli.MAX_INPUT))
-                result = hosted_oda_library.run(state, options.request_id, invocation, plugin, build,
-                                                sys.stdin.buffer, sys.stdout)
+                backend = hosted_oda_library
+                if options.action == "library-shopping":
+                    import hosted_oda_library_cart as backend
+                result = backend.run(state, options.request_id, invocation, plugin, build, sys.stdin.buffer, sys.stdout)
                 return result, 0 if result["ok"] else 1
             if options.action == "tools":
                 guides = {"dots": str(SOURCE / "docs/dots.md"), "reference": str(SOURCE / "docs/reference.md"),
                           "maintenance": str(SOURCE / "docs/maintenance.md"), "runtime": str(SOURCE / "docs/runtime.md")}
                 if plugin is not None:
                     from hosted_oda import TOOLS as ODA_TOOLS
-                    from hosted_oda_cart import LIBRARY_BINDING, in_dot_workspace
+                    from hosted_oda_cart import GENERATION_NAME, LIBRARY_BINDING, in_dot_workspace, read_private
 
                     discovered = {"ok": True, "provider": "oda", "household": settings["household"], "build": build,
                                   "transport": "hosted_mcp", "plugin_id": plugin, "operations": sorted(ODA_TOOLS),
                                   **{f"{op}_actions": sorted(actions) for op, actions in ODA_TOOLS.items()},
                                   "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}
-                    library_bound = os.path.lexists(state / LIBRARY_BINDING)
-                    if in_dot_workspace(state) and not library_bound:
-                        discovered.update({
-                            "cart_write_command": "hosted-cart",
-                            "delivery_reservation_command": "hosted-cart",
-                            "delivery_reservation_start": "begin_delivery",
-                            "checkout_handoff_start": "begin_checkout",
-                            "checkout_saved_card_start": "begin_saved_card_checkout",
-                            "checkout_vipps_start": "begin_vipps_checkout",
-                            "checkout_vipps_retry": "prepare_vipps_retry",
-                            "order_vipps_addition_start": "begin_vipps_addition",
-                            "order_reduction_start": "begin_order_reduction",
-                            "order_delivery_move_start": "begin_order_move",
-                            "menu_shopping_command": "hosted-cart",
-                            "menu_shopping_start": "begin_menu",
-                            "menu_shopping_restore": "restore_menu",
-                        })
+                    workspace = in_dot_workspace(state) and not os.path.lexists(state / LIBRARY_BINDING)
+                    if workspace and os.path.lexists(state / GENERATION_NAME):
+                        witness = read_private(state / GENERATION_NAME)
+                        workspace = isinstance(witness, dict) and witness.keys() == {"key", "write_generation"}
+                    if workspace:
+                        discovered.update(shopping_commands("hosted-cart", menu=True))
                     else:
                         discovered["orders_actions"].remove("change_handoff")
-                        discovered["cart_write_unavailable"] = "Full hosted-cart operations require state under /workspace/shared"
-                        if library_bound:
-                            from hosted_oda_cart import read_private
-                            binding = read_private(state / LIBRARY_BINDING)
-                            if binding["version"]:
-                                discovered["library_cart_command"] = "library-cart"
-                                discovered["library_cart_retired"] = binding["retired"]
-                            else:
-                                discovered["library_cart_setup"] = "library-bind"
-                        else:
-                            from hosted_oda_library import SEED
-                            discovered.update(library_cart_setup="library-bind", library_cart_seed=SEED)
-                        discovered["library_cart_scope"] = "one fixed product in an exclusive empty cart, add then remove"
+                        discovered.update(library_shopping_discovery(state))
                     return discovered, 0
                 from meny_public import ACTIONS as MENY_CATALOG_ACTIONS
 
@@ -513,6 +582,16 @@ def main():
     library = subparsers.add_parser("library-cart", help="coordinate a reversible Oda cart test through the pinned Library file")
     library.add_argument("request_id", type=request_id)
     library.add_argument("--input", required=True, type=Path, help="private JSON file containing the cart action")
+    shopping_bind = subparsers.add_parser("library-shopping-bind", help="enroll or reopen a private Oda shopping register")
+    shopping_bind.add_argument("library_file_id")
+    shopping_bind.add_argument("--registration-file", type=Path, help="private file containing the original registration key")
+    shopping_bind.add_argument("--checkpoint-file", type=Path, help="JSON library_checkpoint from a previously confirmed version")
+    shopping_bind.add_argument("--planning-home", help="exact absolute home of a separate store-free planning installation")
+    shopping_bind.add_argument("--transfer-one-product", action="store_true",
+                               help="explicitly transfer this eligible one-product register using a separately kept new key file")
+    shopping = subparsers.add_parser("library-shopping", help="run an ordinary hosted Oda action with its registered Library file")
+    shopping.add_argument("request_id", type=request_id)
+    shopping.add_argument("--input", required=True, type=Path, help="private JSON file containing the ordinary hosted-cart action")
     native = subparsers.add_parser("native-meny", help="run the pinned MENY native-browser protocol")
     lookup = subparsers.add_parser("meny-library-receipt", help="read a private witnessed native command without opening a merchant")
     lookup.add_argument("library_file_id")

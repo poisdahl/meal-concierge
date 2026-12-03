@@ -154,8 +154,14 @@ Execute the attached Oda tool only on the resulting fresh `dispatch:true`.
 Preserve both original mutation responses and verify the empty unreserved
 cart after removal. If scratch disappears, reopen the original registration
 on the same clean program build and inspect the original operation.
-For new shopping installations, keep the Oda state and the source planning
-home and program beneath the canonical `/workspace/shared` on the Dot.
+For ordinary shopping, use the canonical `/workspace/shared` setup or the
+guide's **Ordinary Oda shopping with a private Library file**. When
+`library_shopping_setup` is offered, enroll one owner-designated exclusive
+cart and private file. Bind the original store-free planning home for menu
+shopping. Protect the private recovery-key file separately. Use
+`library-shopping` with the usual shopping actions and preserve their
+original UUIDs. Check every live permit or private handoff after the
+conditional write and independent read of the winning version.
 
 For delivery selection, follow the Oda reservation workflow in the installed
 guide. Review one exact date, window and listed fee. Wait
@@ -177,9 +183,11 @@ permit. An addition requires the exact incremental Vipps amount. The owner
 confirms payment on their phone. Resolve the original attempt before another
 checkout. A historical receipt grants no action.
 
-Before staging approved packages, verify that a fresh `orders.change_handoff`
-for the exact order has `handoff_ready: true` and includes `items` in
-`available_changes`. Choose that order at delivery, verify the payable review,
+Before staging approved packages, verify eligibility for the exact order.
+In the canonical workspace, require a fresh `orders.change_handoff` with
+`handoff_ready: true` and `items` in `available_changes`. With a private
+Library register, use `begin_order_eligibility` and `observe_order_eligibility`
+and require `items` in the fresh `eligible_changes`. Choose that order at delivery, verify the payable review,
 and use the approved browser flow. Check a fresh merchant receipt for the same
 order and current tracking before reporting an update.
 

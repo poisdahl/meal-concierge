@@ -1,0 +1,456 @@
+"""Exercise ordinary shopping through the installed runner and a conditional private Library fixture."""
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import uuid
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build_identity
+from core import StateStore
+import hosted_oda_cart
+import install
+import test_foreground_oda_library as foreground_fixture
+import test_hosted_oda_delivery as delivery
+import test_hosted_oda_menu as menu
+import test_installed_dots
+
+
+class RegisteredShoppingTests(unittest.TestCase):
+    class InstalledHost(foreground_fixture.ForegroundLibraryTests):
+        def install_household(self):
+            super().install_household()
+            # This lightweight installer fixture normally has an empty venv. Copy the
+            # test environment's real AES-GCM implementation into the verified build.
+            import cryptography
+            import _cffi_backend
+
+            packages, = self.release.glob("venv/lib/python*/site-packages")
+            shutil.copytree(Path(cryptography.__file__).parent, packages / "cryptography",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copy2(_cffi_backend.__file__, packages)
+            self.build = build_identity.create(self.source, self.release, install.PYTHON)
+            install.write_json(self.release / build_identity.MANIFEST, self.build)
+            manifest = install.bounded_json(self.home / "runtime.json")
+            selected = ("source_commit", "source_sha256", "dependencies_sha256",
+                        "installed_runtime_sha256", "source_modified", "release_tag")
+            install.write_json(self.home / "runtime.json", {**manifest, "runtime_identity":
+                               {key: self.build[key] for key in selected}})
+
+    @classmethod
+    def setUpClass(cls):
+        cls.InstalledHost.setUpClass()
+        cls.addClassCleanup(cls.InstalledHost.doClassCleanups)
+
+    def setUp(self):
+        self.host = self.InstalledHost()
+        self.addCleanup(self.host.doCleanups)
+        self.host.setUp()
+        self.operation = str(uuid.uuid4())
+
+    def bind(self, planning=None):
+        tools = self.host.command("tools")
+        self.assertNotIn("cart_write_command", tools)
+        self.assertEqual(tools["library_shopping_setup"], "library-shopping-bind")
+        self.host.library_file.write_text(tools["library_shopping_seed"])
+        options = ["--planning-home", str(planning.home)] if planning else []
+        bound, frames = self.host.library_command("library-shopping-bind", self.host.FILE, *options)
+        self.assertEqual(frames, ["read_current_library_file", "replace_library_file", "read_current_library_file"])
+        self.assertEqual(bound["status"], "library_shopping_bound")
+        key = Path(bound["registration_file"])
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        secret = key.read_text().strip()
+        self.assertNotIn(secret, json.dumps(bound))
+        self.assertEqual(hashlib.sha256(bytes.fromhex(secret)).hexdigest(), bound["registration_sha256"])
+        tools = self.host.command("tools")
+        self.assertEqual(tools["cart_write_command"], "library-shopping")
+        self.assertNotIn("change_handoff", tools["orders_actions"])
+        self.assertNotIn("library_cart_command", tools)
+        self.assertEqual("menu_shopping_command" in tools, planning is not None)
+        self.assertEqual(tools["order_eligibility_start"], "begin_order_eligibility")
+        return key
+
+    def shopping(self, action, *, code=0, **fields):
+        source = self.host.home / "shopping-input.json"
+        install.write_json(source, {"action": action, **fields})
+        result, frames = self.host.library_command("library-shopping", self.operation, "--input", source, code=code)
+        if result.get("dispatch") is True:
+            self.assertEqual(frames, ["read_current_library_file", "replace_library_file", "read_current_library_file"])
+        return result
+
+    def test_one_product_enrollment_does_not_open_ordinary_shopping(self):
+        tools = self.host.command("tools")
+        self.host.library_file.write_text(tools["library_cart_seed"])
+        self.host.library_command("library-bind", self.host.FILE)
+        original = self.host.version, self.host.library_file.read_bytes()
+        key = self.host.home / "new-recovery.key"
+        key.touch(mode=0o600)
+        key.write_text("1" * 64 + "\n")
+        for args in ([], ["--transfer-one-product"],
+                     ["--transfer-one-product", "--registration-file", key]):
+            result, _ = self.host.library_command("library-shopping-bind", self.host.FILE, *args, code=1)
+            self.assertFalse(result["ok"])
+        tools = self.host.command("tools")
+        self.assertEqual(tools["library_cart_command"], "library-cart")
+        self.assertNotIn("cart_write_command", tools)
+        self.assertEqual((self.host.version, self.host.library_file.read_bytes()), original)
+
+    def planning(self):
+        plan = self.InstalledHost()
+        self.addCleanup(plan.doCleanups)
+        plan.install_household()
+        manifest = install.bounded_json(plan.home / "runtime.json")
+        manifest.pop("hosted_oda_plugin")
+        install.write_json(plan.home / "runtime.json", manifest)
+        settings = {"provider": "none", "household": "Synthetic separate planning"}
+        install.write_json(plan.home / "config.json", settings)
+        (plan.state / "state.json").unlink()
+        StateStore(plan.state, settings)
+        (plan.state / "recipes.sqlite3").write_bytes(b"")
+        return plan
+
+    def save_menu(self, plan, portions=2, *, previous=None, week=41):
+        def call(operation, action, *, identifier=None, **fields):
+            body = {"operation": operation, "action": action, "response_view": "agent" if operation == "menu" else "full", **fields}
+            return plan.command("call", identifier or str(uuid.uuid4()), body=body)["result"]
+
+        call("setup", "apply", keep_current=True)
+        recipe = {"name": "Synthetic pasta", "portions": 2, "steps": ["Cook the pasta."],
+                  "ingredients": [{"raw": "500 g spagetti", "item": "Spagetti", "quantity": 500,
+                                   "unit": "g", "scalable": True}],
+                  "source": {"kind": "user", "publisher": "Fixture", "relationship": "user_supplied"},
+                  "rights": {"storage": "full", "credit": "Fixture"}}
+        saved = call("recipes", "save", recipe=recipe, idempotency_key="registered-oda-recipe")["recipe"]
+        selected = {"recipe_ref": {"id": saved["id"], "revision": saved["revision"]}, "portions": portions}
+        schedule = [{"day": date.fromisocalendar(2026, week, 2).isoformat(), "meal": recipe["name"], "portions": portions}]
+        self.receipts = {"menu_save_request_id": str(uuid.uuid4()), "menu_read_request_id": str(uuid.uuid4())}
+        call("menu", "save", identifier=self.receipts["menu_save_request_id"],
+             menu={"week": f"2026-W{week}", "dishes": [selected], "schedule": schedule},
+             **({"menu_ref": previous} if previous else {}))
+        call("menu", "get", identifier=self.receipts["menu_read_request_id"])
+        listed = call("shopping_list", "get")
+        return {"planning_home": str(plan.home), "menu_ref": listed["menu_ref"], "list_ref": listed["list_ref"],
+                "stock_ref": listed["stock_check"]["stock_ref"], "mode": "restore", "isolated_new_cart": True,
+                "authorized_addresses": delivery.ADDRESS}
+
+    def restore_plan(self, plan):
+        root = self.host.library_file.parent.resolve()
+        backup, restored, program = root / "backup", root / "r", root / "p"
+        source = self.InstalledHost.source
+        fixture = test_installed_dots.InstalledDotsTests()
+        fixture.code = program
+        with patch.object(install, "SOURCE", source):
+            release, _ = fixture.stage()
+
+        # Use the ordinary backup, restore and explicit adopt paths. Only the
+        # network-dependent release staging has been done by the offline fixture.
+        for action in (["backup", "--backup", backup, "--home", plan.home],
+                       ["restore", "--backup", backup, "--home", restored],
+                       ["install", "--adopt", "--manager", "external", "--legacy-unit", "none", "--provider", "none",
+                        "--home", restored, "--code-root", program, "--config", restored / "config.json",
+                        "--state", restored / "state", "--socket", restored / "s"]):
+            entry = [source / "install.py"]
+            if action[0] == "install":
+                entry = ["-c", "import sys; from pathlib import Path; sys.path.insert(0,sys.argv.pop(1)); "
+                         "import install; staged=Path(sys.argv.pop(1)); install.stage_release=lambda *a: staged; "
+                         "install.main()", source, release]
+            result = subprocess.run([sys.executable, "-I", "-B", *entry, *action], cwd=root, timeout=60,
+                                    env={**os.environ, "HOME": str(root), "HERMES_HOME": str(root / "hermes")},
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return restored
+
+    def test_officially_restored_plan_requires_portable_original_receipts_and_settled_cart(self):
+        plan = self.planning()
+        self.bind(plan)
+        menu_request = self.save_menu(plan)
+        checkpoint = self.shopping("checkpoint_planning", planning_home=str(plan.home), **self.receipts)
+        self.assertEqual(checkpoint["status"], "planning_checkpoint_saved")
+        restored = self.restore_plan(plan)
+        original = install.completed_manifest(plan.home)
+        adopted = install.completed_manifest(restored)
+        self.assertNotEqual(original["release"], adopted["release"])
+        self.assertNotEqual(original["runtime_identity"]["installed_runtime_sha256"],
+                            adopted["runtime_identity"]["installed_runtime_sha256"])
+        transfer = {"checkpoint_sha256": checkpoint["checkpoint_sha256"], "original_planning_home": str(plan.home),
+                    "planning_home": str(restored), "original_planning_retired": True, **self.receipts}
+
+        current, change = str(uuid.uuid4()), str(uuid.uuid4())
+        self.operation = current
+        self.shopping("begin_menu", **menu_request)
+        self.operation = change
+        self.assertFalse(self.shopping("restore_planning", code=1, **transfer)["ok"])
+        self.operation = current
+        self.shopping("abort")
+        self.operation = change
+        read_path = restored / "state/foreground-calls" / (self.receipts["menu_read_request_id"] + ".json")
+        saved = read_path.read_bytes()
+        # Even a locally valid receipt for the same menu lacks the witnessed bytes.
+        install.write_json(read_path, {**json.loads(saved), "input_sha256": "1" * 64})
+        self.assertFalse(self.shopping("restore_planning", code=1, **transfer)["ok"])
+        read_path.write_bytes(saved)
+        self.assertEqual(self.shopping("restore_planning", **transfer)["status"], "planning_source_restored")
+        self.assertEqual(self.shopping("status")["status"], "historical_planning_source_restored")
+        self.operation = str(uuid.uuid4())
+        self.assertFalse(self.shopping("begin_menu", code=1, **menu_request)["ok"])
+        reopened = self.shopping("begin_menu", **{**menu_request, "planning_home": str(restored)})
+        self.assertEqual(reopened["status"], "menu_search")
+        self.assertFalse(reopened["dispatch"])
+
+    def test_older_menu_and_missing_receipt_cannot_replace_last_witnessed_plan_in_same_home(self):
+        plan = self.planning()
+        self.bind(plan)
+        state = plan.state / "state.json"
+
+        def checkpoint(receipts, code=0):
+            self.operation = str(uuid.uuid4())
+            return self.shopping("checkpoint_planning", code=code, planning_home=str(plan.home), **receipts)
+
+        older = self.save_menu(plan)
+        older_state, older_receipts = state.read_bytes(), self.receipts
+        self.assertTrue(checkpoint(older_receipts)["ok"])
+        newer = self.save_menu(plan, portions=4, previous=older["menu_ref"], week=42)
+        self.assertNotEqual(newer["menu_ref"], older["menu_ref"])
+        newer_state, newer_receipts = state.read_bytes(), self.receipts
+        # Merely opening a newer ordinary shopping operation supersedes the old
+        # approval context, even before the newer plan receives its own checkpoint.
+        self.operation = str(uuid.uuid4())
+        self.assertEqual(self.shopping("begin_menu", **newer)["status"], "menu_search")
+        self.shopping("abort")
+        state.write_bytes(older_state)
+        self.operation = str(uuid.uuid4())
+        self.assertFalse(self.shopping("begin_menu", code=1, **older)["ok"])
+        self.assertFalse(checkpoint(older_receipts, code=1)["ok"])
+        state.write_bytes(newer_state)
+        self.assertTrue(checkpoint(newer_receipts)["ok"])
+
+        # Only state.json is restored. Even with both newer receipts present,
+        # a previously superseded menu cannot become a shopping source again.
+        state.write_bytes(older_state)
+        self.operation = str(uuid.uuid4())
+        self.assertFalse(self.shopping("begin_menu", code=1, **older)["ok"])
+        self.assertFalse(checkpoint(older_receipts, code=1)["ok"])
+        state.write_bytes(newer_state)
+        following = self.save_menu(plan, portions=6, previous=newer["menu_ref"], week=43)
+        read_path = plan.state / "foreground-calls" / (newer_receipts["menu_read_request_id"] + ".json")
+        read_bytes = read_path.read_bytes()
+        read_path.unlink()
+        self.operation = str(uuid.uuid4())
+        self.assertFalse(self.shopping("begin_menu", code=1, **following)["ok"])
+        self.assertFalse(checkpoint(self.receipts, code=1)["ok"])
+        install.write_json(read_path, json.loads(read_bytes))
+        self.assertTrue(checkpoint(self.receipts)["ok"])
+        self.operation = str(uuid.uuid4())
+        self.assertEqual(self.shopping("begin_menu", **following)["status"], "menu_search")
+
+    def test_superseded_profile_needs_fresh_review_of_the_same_menu_and_original_register_version(self):
+        plan = self.planning()
+        self.bind(plan)
+        menu_request = self.save_menu(plan)
+        self.shopping("checkpoint_planning", planning_home=str(plan.home), **self.receipts)
+
+        def portions(quantity):
+            body = {"operation": "profile", "action": "update", "changes": {"meals": {"portions": quantity}}}
+            plan.command("call", str(uuid.uuid4()), body=body)
+
+        def begin_review():
+            self.operation = str(uuid.uuid4())
+            return self.shopping("begin_planning_review", planning_home=str(plan.home), current_library_version=self.host.version)
+
+        def confirm(review, code=0):
+            return self.shopping("confirm_planning_review", code=code, review_digest=review["review_digest"],
+                                 accept_current_planning=True)
+
+        portions(3)
+        self.operation = str(uuid.uuid4())
+        self.shopping("begin_menu", **menu_request)
+        self.shopping("abort")
+        portions(2)
+        self.operation = str(uuid.uuid4())
+        self.assertFalse(self.shopping("begin_menu", code=1, **menu_request)["ok"])
+        self.assertFalse(self.shopping("checkpoint_planning", code=1, planning_home=str(plan.home), **self.receipts)["ok"])
+        first = begin_review()
+        first_id = self.operation
+        second = begin_review()
+        second_id = self.operation
+        self.assertFalse(second["dispatch"])
+        self.operation = first_id
+        self.assertIn("register changed", confirm(first, code=1)["error"])
+        self.operation = second_id
+        self.assertFalse(confirm(second, code=1)["ok"])
+        self.assertEqual([(row["request"]["operation"], row["request"]["action"]) for row in second["planning_reads"]],
+                         [("menu", "get"), ("shopping_list", "get"), ("profile", "show")])
+        for row in second["planning_reads"]:
+            self.assertTrue(plan.command("call", row["request_id"], body=row["request"])["ok"])
+        approved = confirm(second)
+        self.assertEqual((approved["status"], approved["dispatch"]), ("planning_context_reviewed", False))
+        self.assertNotIn("hosted_request", approved)
+        self.assertEqual(self.shopping("status")["status"], "historical_planning_context_reviewed")
+        self.operation = str(uuid.uuid4())
+        self.assertEqual(self.shopping("begin_menu", **menu_request)["status"], "menu_search")
+
+    def menu_read(self, response, quantity=0):
+        frame = response["hosted_request"]
+        seen = datetime.now(timezone.utc).isoformat()
+        fields = {"frame_id": frame["frame_id"], "plugin_id": self.host.PLUGIN, "addresses": delivery.ADDRESS,
+                  "address_observed_at": seen}
+        for tool in frame["tools"]:
+            if tool["tool"] == "product_search":
+                query, = tool["arguments"]["queries"]
+                fields.update(products_observed_at=seen, catalog_arguments=tool["arguments"],
+                              catalog={"result": [{"query": query, "hasMore": False, "products": [{
+                                  "id": menu.PASTA, "name": "Synthetic spaghetti", "description": "500 g",
+                                  "price": menu.amount(menu.PASTA_PRICE), "availability": {"isAvailable": True}}]}]})
+            if tool["tool"] == "get_cart":
+                fields.update(cart_observed_at=seen, cart=menu.cart_data({menu.PASTA: quantity} if quantity else {}))
+        return fields
+
+    def menu_ack(self, response, quantity):
+        frame = response["hosted_request"]
+        return self.shopping("acknowledge", **{key: frame[key] for key in ("frame_id", "plugin_id", "tool", "arguments")},
+                             dispatched_at=frame["issued_at"], observed_at=datetime.now(timezone.utc).isoformat(),
+                             result_source="original_attached_mutation_response", is_error=False, invocation_id=None,
+                             cart=menu.cart_data({menu.PASTA: quantity} if quantity else {}))
+
+    def test_registered_plan_uses_saved_menu_prices_and_restores_only_its_delta(self):
+        plan = self.planning()
+        self.bind(plan)
+        request = self.save_menu(plan)
+        original = (plan.state / "state.json").read_bytes()
+        for bad in ({"planning_home": str(self.host.home)}, {"stock_ref": "stale"}):
+            rejected = self.shopping("begin_menu", code=1, **{**request, **bad})
+            self.assertFalse(rejected["ok"])
+        first = self.shopping("begin_menu", **request)
+        facts = self.menu_read(first)
+        rejected = self.shopping("observe_menu_search", code=1, **{**facts, "addresses": [{"id": 8, "isSelected": True}]})
+        self.assertIn("account", rejected["error"])
+        candidates = self.shopping("observe_menu_search", **facts)
+        row, = candidates["candidates"]
+        review = self.shopping("select_menu", choices={row["requirement_id"]: menu.PASTA})
+        self.assertEqual(review["quote"]["merchandise_ore"], menu.PASTA_PRICE)
+        baseline = self.shopping("approve_menu", review_digest=review["review_digest"])
+        self.shopping("observe", **self.menu_read(baseline))
+        checking = self.shopping("add")
+        fresh = self.menu_read(checking)
+        edited = json.loads(original)
+        edited["profile"]["household"] = "Different synthetic profile"
+        install.write_json(plan.state / "state.json", edited)
+        self.assertIn("changed", self.shopping("observe", code=1, **fresh)["error"])
+        (plan.state / "state.json").write_bytes(original)
+        write = self.shopping("observe", **fresh)
+        self.assertEqual(write["hosted_request"]["arguments"]["operations"], [{"productId": menu.PASTA, "quantity": 1}])
+        verified = self.shopping("observe", **self.menu_read(self.menu_ack(write, 1), 1))
+        self.assertTrue(verified["cart_review"]["matches_review"])
+        inverse = self.shopping("observe", **self.menu_read(self.shopping("remove"), 1))
+        self.assertEqual(inverse["hosted_request"]["arguments"]["operations"], [{"productId": menu.PASTA, "quantity": -1}])
+        restored = self.shopping("observe", **self.menu_read(self.menu_ack(inverse, 0)))
+        self.assertEqual((restored["status"], restored["restoration_amounts_match"]), ("restored", True))
+        self.assertEqual((plan.state / "state.json").read_bytes(), original)
+        self.assertNotIn(b"Synthetic spaghetti", self.host.library_file.read_bytes())
+
+    def delivery_read(self, result, *, checkout=False, preflight=False):
+        now = datetime.now(timezone.utc)
+        fixture = delivery.HostedOdaDeliveryTest()
+        fixture.clock = SimpleNamespace(return_value=now)
+        fixture.identifier = self.operation
+        with patch.multiple(delivery, DATE=self.day.isoformat(), CUTOFF=self.cutoff):
+            facts = (fixture.vipps_observation(result, preflight=preflight) if checkout else fixture.observation(result))
+        slot, = facts["slots"]["slots"]
+        start = datetime(self.day.year, self.day.month, self.day.day, 4, tzinfo=ZoneInfo("Europe/Oslo"))
+        slot.update(openDatetime=start.isoformat(), closeDatetime=(start + timedelta(hours=5)).isoformat())
+        facts["plugin_id"] = self.host.PLUGIN
+        if checkout:
+            months = ("jan", "feb", "mar", "apr", "mai", "jun", "jul", "aug", "sep", "okt", "nov", "des")
+            date_label = f"{self.day.day}. {months[self.day.month - 1]}"
+            facts["cart"]["deliverySlot"].update(name=f"Hjemlevering mellom kl 04 og 09, {date_label}", expireAt=self.cutoff)
+            facts["checkout"]["delivery"] = f"Hjemlevering 04-09, {date_label}"
+        return facts
+
+    def test_cold_native_checkout_keeps_original_uncertain_submission_fenced(self):
+        owner_key = self.bind()
+        order_id = "EXAMPLE-ORDER"
+        source = self.shopping("begin_order_eligibility", order_id=order_id, authorized_addresses=delivery.ADDRESS)
+        frame = source["hosted_request"]
+        when = datetime.now(timezone.utc).isoformat()
+        report = self.shopping("observe_order_eligibility", frame_id=frame["frame_id"], plugin_id=self.host.PLUGIN,
+                               addresses=delivery.ADDRESS, address_observed_at=when, order_observed_at=when,
+                               tracking={"orderNumber": order_id, "status": "paid_and_modifiable"},
+                               order={"orderNumber": order_id, "currency": "NOK", "grossAmount": 42,
+                                      "deliveryDate": "2030-03-03", "products": []},
+                               browser={"url": f"https://oda.com/no/account/orders/{order_id}/", "order_number": order_id,
+                                        "browser_id": "cloud", "tab_id": "dedicated", "address_edit_path": "/no/account/delivery/edit/7/",
+                                        "total_ore": 4200, "delivery_date": "2030-03-03", "available_changes": ["items"]})
+        self.assertEqual((report["eligible_changes"], report["dispatch"]), (["items"], False))
+        self.assertNotIn("owner_handoff_ready", report)
+        self.operation = str(uuid.uuid4())
+        now = datetime.now(ZoneInfo("Europe/Oslo"))
+        self.day = now.date() + timedelta(days=2)
+        self.cutoff = (now + timedelta(hours=1)).isoformat()
+        target = {"slot_ref": f"oda:{self.day}:515", "authorized_addresses": delivery.ADDRESS}
+        delivery_read = self.shopping("begin_delivery", **target)
+        delivery_review = self.shopping("observe_delivery", **self.delivery_read(delivery_read))
+        self.assertEqual(delivery_review["review"]["window"]["price_ore"], 2900)
+        self.shopping("abort")
+
+        self.operation = str(uuid.uuid4())
+        checkout = {**target, "maximum_payable_ore": 4900}
+        review = self.shopping("observe_delivery", **self.delivery_read(self.shopping("begin_vipps_checkout", **checkout),
+                                                                        checkout=True))
+        self.assertEqual(review["checkout_review"]["payable_ore"], 4900)
+        preflight = self.shopping("approve_vipps_checkout", review_digest=review["review_digest"], approved_total_ore=4900)
+        old = self.host.version, self.host.library_file.read_bytes()
+        frame = self.shopping("observe_delivery", **self.delivery_read(preflight, checkout=True, preflight=True))
+        self.assertTrue(frame["dispatch"])
+        self.assertEqual(frame["hosted_request"]["native_browser"]["action"], "submit_vipps_checkout")
+        known = self.host.library_file.parent / "last-confirmed.json"
+        install.write_json(known, frame["library_checkpoint"])
+        pending = self.operation
+        self.operation = str(uuid.uuid4())
+        self.assertFalse(self.shopping("begin_order_eligibility", code=1, order_id=order_id,
+                                       authorized_addresses=delivery.ADDRESS)["ok"])
+        self.operation = pending
+        current = self.host.version, self.host.library_file.read_bytes()
+        self.host.version = old[0]
+        self.host.library_file.write_bytes(old[1])
+        self.assertIn("rolled back", self.shopping("status", code=1)["error"])
+        self.host.version = current[0]
+        self.host.library_file.write_bytes(current[1])
+
+        # A fresh installation retains only the owner's private registration and
+        # the actual latest Library revision. The original fake store reply was lost.
+        self.host.install_household()
+        with patch.object(self.host, "FILE", "libfile_synthetic_copy"):
+            refused, frames = self.host.library_command("library-shopping-bind", self.host.FILE,
+                                                        "--registration-file", owner_key, code=1)
+            self.assertEqual((refused["ok"], frames), (False, ["read_current_library_file"]))
+        owner_key.chmod(0o644)
+        refused, frames = self.host.library_command("library-shopping-bind", self.host.FILE,
+                                                   "--registration-file", owner_key, code=1)
+        self.assertEqual((refused["ok"], frames), (False, []))
+        owner_key.chmod(0o600)
+        rebound, frames = self.host.library_command("library-shopping-bind", self.host.FILE, "--registration-file", owner_key,
+                                                   "--checkpoint-file", known)
+        self.assertEqual((rebound["status"], frames), ("library_shopping_bound", ["read_current_library_file"]))
+        for result in (self.shopping("status"), self.shopping("begin_vipps_checkout", **checkout)):
+            self.assertEqual((result["status"], result["dispatch"]), ("checkout_dispatched", False))
+            self.assertNotIn("hosted_request", result)
+        self.assertEqual(self.host.version, current[0])
+        self.assertFalse(self.host.command("hosted-cart", self.operation, body={"action": "status"}, code=1)["ok"])
+        marker = self.host.state / hosted_oda_cart.LIBRARY_BINDING
+        marker.unlink()
+        tools = self.host.command("tools")
+        self.assertNotIn("library_shopping_seed", tools)
+        self.assertNotIn("cart_write_command", tools)
+        self.assertIn("original", tools["cart_write_unavailable"])
+
+
+if __name__ == "__main__":
+    unittest.main()
