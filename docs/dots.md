@@ -32,6 +32,17 @@ session. On an existing account, follow [starting a new MENY test](#starting-a-n
 before making a store change.
 
 Select the Dot’s registered cloud computer when the platform offers a choice.
+In that Dot task, run `pwd` in the cloud shell to confirm that it can execute
+commands. If the conversation shows the computer as offline or has no cloud
+shell, ask the Dot in that same private conversation to start a separate
+task on its own cloud computer and run the check there. Wait for the working
+directory returned by the shell. If neither task can execute the check, report
+that setup is waiting for cloud access. Resume with the selected commit when
+a task can run the check. If an earlier installation started, check its original
+paths and
+[recover the interrupted attempt](runtime.md#recover-an-interrupted-attempt)
+before rerunning the installer.
+
 Check which workspace is actually mounted in that task. A task can expose
 only its private scratch directory. Store-free planning can run there. Save
 and deliver a verified private planning backup before ending a scratch-only
@@ -58,13 +69,21 @@ Run these commands on the Dot from the selected, clean Git checkout, with Python
 If the Dot’s HOME is read-only, put `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR`
 under the private writable workspace when invoking the installer.
 
-```sh
-./install.sh install --manager external --provider none --household 'My Dot household' \
-  --home /workspace/shared/meal-concierge/household \
-  --code-root /workspace/shared/meal-concierge/program
+For a new store-free household, set `planning_root` to an absolute private
+directory owned by the Dot. The example uses shared storage. If only scratch
+is available, replace the first line with the actual private scratch path for
+this installation and follow the [planning backup steps](#recover-a-store-free-planning-household)
+before the task ends.
 
-program=/workspace/shared/meal-concierge/program/current
-household=/workspace/shared/meal-concierge/household
+```sh
+planning_root=/workspace/shared/meal-concierge
+household="$planning_root/household"
+program="$planning_root/program/current"
+
+./install.sh install --manager external --provider none --household 'My Dot household' \
+  --home "$household" \
+  --code-root "$planning_root/program"
+
 "$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" tools
 ```
 
