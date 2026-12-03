@@ -1,0 +1,282 @@
+# ChatGPT Dots foreground tools
+
+Use the exact private household home and its installed `current` program path
+from setup. Run the commands on the Dot’s cloud computer. If the household or
+provider is ambiguous, find the intended binding before invoking a tool.
+
+```sh
+"$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" tools
+"$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" call REQUEST_UUID < request.json
+"$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" receipt REQUEST_UUID
+```
+
+Discover the household, build and installed skill with `tools`. Use the
+operations it lists. Read `guides.reference` and `guides.dots` from that
+result for the installed request contracts. If an older build omits `guides`,
+use its original retained checkout at the reported commit. For example,
+`meal_concierge_status` becomes
+`{"operation":"status"}`. Use `{"operation":"recipes","action":"import",…}`
+for recipe import, `recipes.save` for a reviewed discovery, `menu.get` for the
+saved menu, and `shopping_list.get` for its saved shopping list. Pass exact
+references, operation-specific idempotency keys, and returned continuation
+arguments as instructed by the shared skill. Generate a canonical UUID and
+retain it before calling. A new UUID is for a new command, not for repeating
+an uncertain one. Treat errors and incomplete receipts as recovery steps.
+
+When continuing a previously saved menu in a later task, open the last confirmed
+menu save and read receipts in the original home, then read the current menu
+before making changes. If the home or receipts are missing, follow **Recover a
+store-free planning household** in `guides.dots` or the verified checkout for
+that household. Use the exact owner-confirmed archive and keep one planning copy
+active. For connected stores, recover the original operation journal and binding.
+
+When discovery lists the public MENY catalog, use `catalog.products` or
+`catalog.recipes` with `provider:"meny"` and a search query. Use
+`catalog.recipe_get` with the exact `recipe_id` from search. Present prices as
+public catalog figures. Use a separately verified signed-in store connection
+for stock, cart actions and checkout.
+
+For a new MENY test, follow **Starting a new MENY test** in the installed
+guide. Reuse the designated account's original binding and canonical registry
+where they exist. Start with writes disabled and verify the setup receipt in
+a later task. Check the ordinary cart and order history and arrange exclusive
+cart use through cleanup. On a task change, compare the latest witnessed
+store command and phase with the original program's receipt and guard. An
+older copy can contain the correct setup. A separately authorized cart probe
+requires a verified return to its original baseline. A new purchase after
+a lost installation also requires the owner's direct wallet check, an ended
+operator, new purchase terms and a durable current journal.
+
+On a scratch-only computer, use **Private Library journal for a MENY test**
+in the installed guide. Enroll the verified original idle native root once
+with `native-meny library-bind`. Use its `library-call` for shopping, including
+after task switches. Keep the original private file and registration. On a
+lost reply, inspect the journal and original receipt before any new action.
+For an update before shopping starts, use the installed guide's
+`native-meny library-use-current` procedure on the same registration.
+For a timed-out one-package add, keep the original guard and receipt.
+Use the guide's restricted recovery only after the owner accepts closing
+that operation and the original executor has stopped. Verify the fresh
+empty cart and the saved historical outcome before any new shopping.
+A successful `checkout_not_submitted` receipt with a timely merchant
+stop before the first click can support one more attempt at the same
+purchase. Follow **Continue after a verified merchant stop before the
+first click** in the installed guide. Keep the original private file,
+spent permit and receipt through the fresh checkout review. Inspect and
+reconcile an uncertain merchant or phone action on its original tab.
+A fresh store-free installation can read the exact historical command with
+`meny-library-receipt`. Keep all account and payment evidence private.
+
+Use native MENY `orders.get` with the exact order number for a current or
+archived receipt. For a current receipt, use the signed-in canonical path and
+the displayed `Ordrenummer`. Read the dedicated status and the expanded
+goods. An affirmative cancellation can verify the displayed status. An absent
+marker leaves it unknown. A fresh observation uses a new command UUID.
+If the bound tab is unavailable and the household is idle, pass a separate
+ordinary MENY tab's `observation_tab_id` to `orders.list` or `orders.get`.
+Use the same cloud browser and verify the original account and cart
+context. Keep the original command UUID and input to recover the receipt.
+
+When the pinned MENY discovery lists `order_cancellation_actions`, follow its
+installed guide for `orders.cancel_prepare`, `orders.cancel_confirm` and
+`orders.cancel_reconcile`. Confirm only the approved exact order within the
+original final-click frame. Read the merchant's exact cancellation status
+before leaving that tab. Use read-only reconciliation for a lost reply.
+
+For current MENY cart or order reads while an original write is pending, use
+the installed `native-meny observe` with the same planning `--home`. Read the
+guide returned in `native_meny.guide` for the issuing release. Standalone
+legacy roots use their original `clients/dots_session.py observe` command.
+Work in a
+separate tab on the same verified cloud browser and account. Follow the emitted
+read frames and read the first displayed receipt only if requested. Present
+the results as current rendered observations. Preserve the original pending
+operation and its disabled write policy.
+
+If a native MENY checkout, edit or cancellation reply is lost, use the discovered
+`native-meny receipt` action with `{"request_id":"the original command UUID"}`
+on stdin. Use that household's original `--home` and any discovered `--root`.
+The lookup reads local files without opening a browser.
+Use the UUID of the actual submission or cancellation command. A checkout ID
+from preparation points to the preparation receipt. `completed` and `failed`
+report the saved command ending. `checkout_pending` is historical, and omitted
+click or Vipps fields provide no evidence about those actions. `incomplete`,
+`not_found` and `unavailable` leave the merchant effect unresolved. A receipt
+grants no new submit or reset authority. If the effect may be uncertain, follow
+read-only reconciliation of the original attempt with its exact identity.
+For cancellation, report a verified outcome only with `cancelled:true` or
+`recorded_status` of `delivered` or `not_dispatched`. All other endings,
+including a merchant message by itself, leave the cancellation unresolved.
+
+An ordinary native MENY `ensure` or `clear` frame can advertise a pre-click
+stop result. Return it only for the original live frame when no click has
+been issued and none remains queued or in flight. Send it before expiry.
+Keep the original journal when a click might have happened or the reply is lost.
+
+For a native MENY delivery reservation, match the full live accessible names
+of the slot and its confirmation button, including any date and time suffix.
+Follow the installed Dots guide for the single frame covering both clicks.
+
+Use `reset-legacy-cart` only after the household owner explicitly approves
+archiving that exact eligible MENY attempt with its historical outcome unknown.
+Verify that the earlier reply window expired, the executor stopped and its old
+tab was retired. The reset flags record your attestation of those checks and
+the owner's approval. Follow the fresh same-account empty-cart checks in
+the original MENY guide, retain the original receipts, and leave writes disabled.
+
+When the owner approves archiving an exact failed removal after a separately
+restored single-unit MENY test cart, follow `cart.accept_current` in the Dots
+guide. Verify the retired frame and fresh empty cart in the active bound tab.
+Record the historical outcome as unknown and keep the original records.
+
+When discovery returns `provider:"oda"` and `transport:"hosted_mcp"`, bind
+this installation to its reported official Oda plugin. Use the discovered
+cart, catalog, delivery and order read actions in `guides.dots`. Start with
+`call` and the exact read request.
+Invoke only the emitted tool in the attached plugin. Run `complete-hosted
+REQUEST_UUID` with the structured reply on stdin. Use `reply_result_field`
+when present for the main result. For `get_delivery_slots`, put the complete
+response in `delivery` and echo the requested `arguments`. An incorrectly
+wrapped response can be corrected with the same UUID and original observation
+time before expiry. For a `cart.get` read in
+`awaiting_hosted_read`, copy only the fields listed in `reply_projection.cart`
+into `cart`. For older frames, use the five fields from the installed guide.
+Complete the read on the build that issued it. The response and observation time
+are host-reported. The runtime checks the plugin entry and request binding. The
+owner confirms the Oda account when authorizing it. Backend freshness remains
+unverified. A receipt is historical. Use a new ID for a fresh read after expiry.
+If the plugin is unavailable, use the private
+ChatGPT authorization for that original entry. Checkout uses the Dot's
+signed-in Oda cloud browser.
+
+If discovery returns `cart_write_unavailable`, use the listed Oda reads.
+For a reversible one-package test, `library_cart_setup` or `library_cart_command`
+opens the installed guide's **One-product cart in ChatGPT Library**. Confirm
+the exclusive ordinary Oda cart, the selected-address match, and one private
+stable file. Keep the original registration and operation UUID. Service each
+read and conditional finalization in the same running foreground process.
+Download the current version independently before and after replacement.
+Execute the attached Oda tool only on the resulting fresh `dispatch:true`.
+Preserve both original mutation responses and verify the empty unreserved
+cart after removal. If scratch disappears, reopen the original registration
+on the same clean program build and inspect the original operation.
+For ordinary shopping, use the canonical `/workspace/shared` setup or the
+guide's **Ordinary Oda shopping with a private Library file**. When
+`library_shopping_setup` is offered, enroll one owner-designated exclusive
+cart and private file. Bind the original store-free planning home for menu
+shopping. Protect the private recovery-key file separately. Use
+`library-shopping` with the usual shopping actions and preserve their
+original UUIDs. Check every live permit or private handoff after the
+conditional write and independent read of the winning version.
+
+For delivery selection, follow the Oda reservation workflow in the installed
+guide. Review one exact date, window and listed fee. Wait
+for the owner’s explicit reservation approval before `approve_delivery`.
+Only a fresh one-shot `dispatch: true` grants the actual reservation. Finish
+the independent readback in the original account. A historical or uncertain
+receipt grants no new store action.
+
+Use `begin_saved_card_checkout` when the owner wants the Dot to submit a new
+Oda saved-card order. Follow the guide's exact payable review, owner approval,
+fresh checks and one-time dispatch. Hand off bank approval privately. Use
+`begin_checkout` with `owner_handoff: true` when the owner will complete a
+purchase in the signed-in shop. Use the discovered `checkout_vipps_start` or
+`order_vipps_addition_start` and the guide's Dot-initiated Vipps procedure when
+the owner asks you to press the approved merchant button. Check each fresh
+one-time permit immediately before clicking. If the gateway needs its own
+phone request, verify the owner-bound recipient privately and use its separate
+permit. An addition requires the exact incremental Vipps amount. The owner
+confirms payment on their phone. Resolve the original attempt before another
+checkout. A historical receipt grants no action.
+
+Before staging approved packages, verify eligibility for the exact order.
+In the canonical workspace, require a fresh `orders.change_handoff` with
+`handoff_ready: true` and `items` in `available_changes`. With a private
+Library register, use `begin_order_eligibility` and `observe_order_eligibility`
+and require `items` in the fresh `eligible_changes`. Choose that order at delivery, verify the payable review,
+and use the approved browser flow. Check a fresh merchant receipt for the same
+order and current tracking before reporting an update.
+
+Use the discovered `order_reduction_start` or `order_delivery_move_start` for
+one eligible existing-order change. Follow the installed Oda guide for the
+exact original order, price adjustment, owner approvals and one-time frames.
+Prepare the receipt and form navigation before starting a reduction.
+Allow time for Library to publish the frame and read the reply. For an expired
+initial read, dismiss any unsubmitted preview and use `retry_read` on the same
+UUID with fresh address, receipt and form observations. Honor the expiry
+printed on each frame. An approved reduction requires a fresh preflight.
+Read the exact changed order independently. An unresolved read stays pending.
+
+For saved-menu Oda shopping, use the discovered `menu_shopping_command`
+and the saved-menu workflow in the installed guide.
+Use `shopping_list.get` in the original planning home. Resolve or review
+its stock rows, select exact Oda matches for measured requirements, and
+show the packages already in the cart, the proposed additions, merchandise
+prices and named unanswered stock rows. Use only the owner's explicit reply to
+that quote to approve a cart write. Continue in the separate Oda home with
+`preserve_existing:true` on the same authorized unreserved cart. Revalidate
+the baseline and prices with the emitted reads before applying the shortfall.
+Use `menu_shopping_restore` only at the owner's request, with the exact latest
+verified application and a fresh matching cart. After `verify_remove`, complete
+the independent cart read before checking the final restoration flags. Keep
+writes out of scheduled planning.
+
+When the owner explicitly designates the connected active cart for one
+reversible product test and discovery shows `cart_write_command`, use the
+same UUID and the one-item test workflow in the installed guide.
+Use the original attached mutation response and independent cart reads
+before each next stage. Stop on an unknown ending. Keep test writes out of
+scheduled planning.
+
+For a saved-menu delivery, prepare the actual job and export its exact frozen part
+to a new file in a private directory. Pass the
+`recipe_delivery.read` `job_id` and `part_id` using `call REQUEST_UUID
+--delivery-output ABSOLUTE_NEW_FILE`. Match the job, part, digest and requested
+conversation. Start the original part with `recipe_delivery.begin` immediately
+before one attachment or owner-only private file link, with a fresh
+`dispatch:true`. Inspect the actual file card or link and download the delivered
+file separately. Use `--received-delivery-file` with the original export
+request ID, exact destination and host receipt to acknowledge an accepted PDF.
+The receipt relies on the host's observation of the posted card or link, the
+recipient's access and the actual download. The runner compares the supplied
+download's byte count and SHA-256 with the frozen export. A matching local
+copy passes this byte check, so verify the download came from the posted item
+before acknowledging delivery.
+If staging reveals a byte rewrite, use a verified private link if available.
+If a rewritten card already posted, report what opened and acknowledge
+`unknown` for the original token. Reconcile that attempt before retrying. See the
+[native delivery contract](recipe-delivery.md#native-chat-or-an-unmanaged-supported-sender).
+
+For a standalone recipe image, use
+`recipes.cover_get` with its exact `recipe_ref` or `discovery_ref` and
+`--image-output ABSOLUTE_NEW_FILE`, attach it to the requested conversation,
+and verify the card with its attribution. Use the existing PDF/photo input workflow to
+read supplied attachments on the cloud computer before passing a transcript.
+
+For a plan-only native schedule, name the planning household, task and chat in
+the schedule. Reuse the same installed paths on its later turn. Check the
+destination for the actual result. For the separate native MENY interface,
+follow account binding and receipt recovery in `native_meny.guide`. Review an
+exact calendar window and obtain reservation approval before
+`delivery.select`. For an expired hold whose window still shows as selected,
+follow **Renew a selected MENY delivery window** in the installed guide.
+Read back the new hold before checkout. Use the verified MENY tab for `checkout.prepare_native`,
+`submit_native`, `request_vipps` and `reconcile_native` as described in the
+installed MENY Vipps protocol. When Dots requires owner takeover, use the
+private handoff for the same verified checkout. Check the fresh exact merchant
+receipt after control returns and reconcile the original native attempt.
+Use `merchant_dispatch` and `vipps_dispatch` to report the Dot's recorded
+clicks. Attribute a click to the owner only when the owner or the handoff
+record explicitly confirms that click. Treat missing
+dispatch fields in older receipts as unreported. Keep an uncertain actor
+unknown even when MENY confirms the order. Verify an observed Vipps request
+separately.
+For one eligible order edit, use `orders.change_begin`, `change_review`,
+`change_submit` and `change_reconcile`. Bind the original product before a
+reduction and obtain approval for the exact slot before moving delivery. Use
+`orders.change_handoff` for eligibility and `change_approve` for the private
+owner handoff when the native submit path is unavailable. When the runner
+records a merchant stop before the first click, use the same draft and review
+for takeover after the submit permit ends and while the original approval is
+current. Reconcile any uncertain submit or payment before another attempt.
+The owner approves the exact Vipps amount on their phone.

@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -148,11 +148,25 @@ def validate_observation(request, value, *, retained=False):
     url = value["source_url"]
     if not isinstance(url, str) or len(url) > 2000 or any(ord(c) <= 32 for c in url):
         raise ValueError("observation source URL is invalid")
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        raise ValueError("observation source URL is invalid") from None
     public_path(parsed.path)
-    if (parsed.scheme != "https" or parsed.hostname != "meny.no" or parsed.port not in (None, 443)
-            or parsed.username is not None or parsed.password is not None or parsed.fragment
-            or not (parsed.path == "/varer" or parsed.path.startswith("/varer/"))):
+    if (parsed.scheme != "https" or parsed.hostname != "meny.no" or port not in (None, 443)
+            or parsed.username is not None or parsed.password is not None or parsed.fragment):
+        raise ValueError("observation source must be a public MENY product/search URL")
+    if parsed.path == "/sok":
+        try:
+            params = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True,
+                              errors="strict", max_num_fields=2)
+        except ValueError:
+            raise ValueError("invalid MENY product search URL parameters") from None
+        if (params.pop("query", None) != [request["query"]]
+                or params not in ({}, {"expanded": ["products"]})):
+            raise ValueError("use the MENY product search URL for the exact requested query")
+    elif parsed.path != "/varer" and not parsed.path.startswith("/varer/"):
         raise ValueError("observation source must be a public MENY product/search URL")
     observed = timestamp(value["observed_at"])
     now = datetime.now(timezone.utc)

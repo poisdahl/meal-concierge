@@ -17,11 +17,55 @@ import httpx2
 from mcp.types import LATEST_PROTOCOL_VERSION
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from retail_mcp import RetailMcpClient, REQUIRED_TOOLS
-from core import HouseholdError
+from retail_mcp import RetailMcpClient, RetailPreDispatchError, REQUIRED_TOOLS
+from core import HouseholdError, StateStore
+from service import Application
 
 
 class ProviderProtocolTests(unittest.TestCase):
+    def test_direct_oda_catalog_and_order_page_sizes_stop_before_transport(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = StateStore(root, {"provider": "oda", "household": "Synthetic Oda"})
+            client = RetailMcpClient("/unused")
+            with patch.object(client, "_run", return_value={}) as transport:
+                app = Application(store, client, None)
+                for request, tool, default in (({"operation": "catalog", "action": "recipes", "query": "soup"}, "recipe_search", 5),
+                                               ({"operation": "orders"}, "get_orders", 10)):
+                    with self.subTest(tool=tool):
+                        page = {"hasMore": True, "recipes" if tool == "recipe_search" else "orders": []}
+                        transport.return_value = page
+                        for limit in (None, 1, 20):
+                            transport.reset_mock()
+                            self.assertEqual(app.handle(request if limit is None else {**request, "limit": limit}), page)
+                            transport.assert_called_once()
+                            self.assertEqual(transport.call_args.args[:2], (tool, {
+                                **({"query": "soup"} if tool == "recipe_search" else {}),
+                                "page": 1, "size": default if limit is None else limit,
+                            }))
+                        transport.reset_mock()
+                        for size in (21, 100):
+                            with self.assertRaisesRegex(RetailPreDispatchError, "1 to 20"):
+                                app.handle({**request, "limit": size})
+                        transport.assert_not_called()
+
+    def test_oda_page_size_validation_preserves_defaults_and_mathem_reads(self):
+        oda = RetailMcpClient("/unused")
+        mathem = RetailMcpClient("/unused", provider="mathem")
+        for tool, arguments in (("product_search", {"queries": ["soup"]}), ("recipe_search", {"query": "soup"}),
+                                ("get_orders", {})):
+            with self.subTest(tool=tool), patch.object(oda, "_run", return_value={}) as transport:
+                oda.call(tool, arguments)
+                self.assertEqual(transport.call_args.args[:2], (tool, arguments))
+                transport.reset_mock()
+                for size in (True, 0, 21, 100, None, 3.5, "20"):
+                    with self.assertRaisesRegex(RetailPreDispatchError, "1 to 20"):
+                        oda.call(tool, {**arguments, "size": size})
+                transport.assert_not_called()
+            with patch.object(mathem, "_run", return_value={}) as transport:
+                page = {**arguments, "page": 1, "size": 20}
+                mathem.call(tool, page)
+                self.assertEqual(transport.call_args.args[:2], (tool, page))
+
     def test_cart_tool_distinguishes_terminal_cart_from_queue_admission(self):
         for merchant in ("oda", "mathem"):
             client = RetailMcpClient("/unused", provider=merchant)

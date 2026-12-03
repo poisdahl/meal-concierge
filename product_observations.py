@@ -692,12 +692,13 @@ def normalize_meny_product_search(
     return result
 
 
-def normalize_retail_product_search(value: Any, *, observed_at: str | None = None, provider: str = "oda") -> dict[str, Any]:
+def normalize_retail_product_search(value: Any, *, observed_at: str | None = None, provider: str = "oda",
+                                    requested_size: int | None = None) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise HouseholdError("Product search result changed")
     timestamp = _observed_at(observed_at)
     query, products, has_more = _retail_items(value)
-    if len(products) > MAX_PRODUCTS:
+    if len(products) > MAX_PRODUCTS or (requested_size is not None and len(products) > requested_size):
         raise HouseholdError("Product search returned too many products")
     normalized = _deduplicate([_normalize_retail_product(product, timestamp, provider=provider) for product in products])
     return {
@@ -716,7 +717,7 @@ class IncompleteProductBatch(HouseholdError):
 
 
 def normalize_retail_product_search_batch(value: Any, queries: list[str], *, size: int,
-                                          provider: str = "oda") -> dict[str, dict[str, Any]]:
+                                          provider: str = "oda", observed_at: str | None = None) -> dict[str, dict[str, Any]]:
     """Bind every native result to exactly one requested query; never zip by order."""
     if (not isinstance(queries, list) or not 1 <= len(queries) <= 8
             or any(not isinstance(query, str) or not query.strip() or len(query) > 200 for query in queries)
@@ -735,7 +736,7 @@ def normalize_retail_product_search_batch(value: Any, queries: list[str], *, siz
     for batch in batches:
         query = batch["query"]
         try:
-            normalized = normalize_retail_product_search({"result": [batch]}, provider=provider)
+            normalized = normalize_retail_product_search({"result": [batch]}, provider=provider, observed_at=observed_at)
             if len(batch["products"]) > size:
                 raise HouseholdError("Product search batch exceeded its candidate scope")
             normalized["scope"]["requested_size"] = size

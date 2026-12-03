@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import socket
 import sys
@@ -76,6 +76,7 @@ class EmailSchedulerTests(unittest.TestCase):
         self.settings = {"provider": "oda", "household": "Synthetic scheduler"}
         self.store = StateStore(self.temp.name, self.settings)
         self.provider = SyntheticProvider()
+        self.tomorrow = (date.fromisoformat(self.provider.delivery) + timedelta(days=1)).isoformat()
         self.app = Application(self.store, self.provider, None)
         with self.store.locked() as state:
             state["email_recipient"] = "synthetic@example.test"
@@ -398,7 +399,7 @@ class EmailSchedulerTests(unittest.TestCase):
 
     def test_delivery_change_invalidates_old_ack_without_changing_occurrence(self):
         plan = self.plan()
-        self.call("schedule", delivery_date="2026-12-01")
+        self.call("schedule", delivery_date=self.tomorrow)
         with self.assertRaisesRegex(HouseholdError, "exact plan"):
             self.ack(plan)
         replacement = self.plan()
@@ -428,9 +429,7 @@ class EmailSchedulerTests(unittest.TestCase):
                                    catch_up_ref=fresh["catch_up_ref"])["send"])
 
     def test_legacy_delivery_moved_to_today_requires_schedule_update_before_claim(self):
-        tomorrow = self.app._household_today(self.store.read()).toordinal() + 1
-        from datetime import date
-        later = self.call("schedule", delivery_date=date.fromordinal(tomorrow).isoformat())
+        later = self.call("schedule", delivery_date=self.tomorrow)
         self.app.handle({"operation": "email", **later["automation_ack"]})
         moved = self.call("due")
         self.assertEqual(moved["reason"], "delivery moved")
@@ -449,11 +448,11 @@ class EmailSchedulerTests(unittest.TestCase):
                     self.setUp()
                 invocation = self.active()
                 if moved_by_provider:
-                    self.provider.delivery = "2026-12-01"
+                    self.provider.delivery = self.tomorrow
                     result = self.call("due", scheduler=invocation)
                     self.assertEqual(result["reason"], "delivery moved")
                 else:
-                    result = self.call("schedule", delivery_date="2026-12-01")
+                    result = self.call("schedule", delivery_date=self.tomorrow)
                 self.assertTrue(result["scheduler_update_required"])
                 self.assertNotIn("automation_ack", result)
                 discovery = self.call("automation_plan")
@@ -461,7 +460,7 @@ class EmailSchedulerTests(unittest.TestCase):
                 self.assertEqual(len(discovery["scheduler_updates"]), 1)
                 self.assertEqual(discovery["scheduler_updates"][0]["scheduler"], invocation)
                 self.assertNotIn("cron_prompt", discovery["scheduler_updates"][0])
-                legacy = email_automation_ack("oda", "test-order", "2026-12-01", invocation["occurrence_id"])
+                legacy = email_automation_ack("oda", "test-order", self.tomorrow, invocation["occurrence_id"])
                 with self.assertRaisesRegex(HouseholdError, "ack_scheduler"):
                     self.app.handle({"operation": "email", **legacy})
                 with self.assertRaisesRegex(HouseholdError, "scheduler_plan"):
@@ -471,7 +470,7 @@ class EmailSchedulerTests(unittest.TestCase):
                 self.assertEqual(replacement["invocation"]["occurrence_id"], invocation["occurrence_id"])
 
     def test_provider_move_to_today_requires_new_verified_native_plan(self):
-        self.call("schedule", delivery_date="2026-12-01")
+        self.call("schedule", delivery_date=self.tomorrow)
         invocation = self.active()
         result = self.call("due", scheduler=invocation)
         self.assertFalse(result["send"])

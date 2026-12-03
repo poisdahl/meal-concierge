@@ -314,6 +314,10 @@ class RetailMcpClient:
         if timeout <= 0:
             raise RetailPreDispatchError(f"{self.label} operation deadline reached")
         provider_arguments = dict(arguments)
+        if self.provider == "oda" and tool in {"product_search", "recipe_search", "get_orders"} and "size" in provider_arguments:
+            size = provider_arguments["size"]
+            if type(size) is not int or not 1 <= size <= 20:
+                raise RetailPreDispatchError("Oda page size must be an integer from 1 to 20")
         translated_query = (
             self.provider == "mathem" and tool == "product_search"
             and provider_arguments.get("queries") == ["rapsolje"]
@@ -443,10 +447,13 @@ class RetailMcpClient:
             return normalize_retail_delivery_slots(value, provider=self.provider)
         if tool == "product_search":
             queries = arguments.get("queries")
+            requested_size = arguments.get("size", 5 if self.provider == "oda" else None)
             if isinstance(queries, list) and len(queries) > 1:
-                return normalize_retail_product_search_batch(value, queries, size=arguments.get("size"), provider=self.provider)
-            normalized = normalize_retail_product_search(value, provider=self.provider)
-            requested_size = arguments.get("size")
+                return normalize_retail_product_search_batch(value, queries, size=requested_size, provider=self.provider)
+            normalized = normalize_retail_product_search(value, provider=self.provider,
+                                                         requested_size=requested_size if self.provider == "oda" else None)
+            if self.provider == "oda" and queries != [value["result"][0]["query"]]:
+                raise HouseholdError("Product search result query changed")
             if isinstance(requested_size, int) and not isinstance(requested_size, bool):
                 normalized["scope"]["requested_size"] = requested_size
             return normalized

@@ -1,13 +1,19 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from base64 import urlsafe_b64encode
+import csv
+import hashlib
+from io import StringIO
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 import build_identity as identity
 import install
 
@@ -19,6 +25,10 @@ class BuildIdentityTests(unittest.TestCase):
             (source / 'example.py').write_text('value = 1\n')
             (source / 'runtime-requirements.txt').write_text('mcp==2.2.0\n')
             (source / 'skill').mkdir(); (source / 'skill/SKILL.md').write_text('guide\n')
+            for directory, files in identity.DOT_FILES.items():
+                (source / directory).mkdir()
+                for name in files:
+                    (source / directory / name).write_text('fixture\n')
             def git(*args):
                 subprocess.run(['git', '-C', str(source), *args], check=True, capture_output=True)
             git('init'); git('add','.'); git('-c','user.name=Synthetic','-c','user.email=test@example.test','commit','-m','fixture')
@@ -38,6 +48,12 @@ class BuildIdentityTests(unittest.TestCase):
                 self.assertEqual(tagged['release_tag'], 'v0.1.10')
                 self.assertFalse(tagged['source_modified'])
                 self.assertEqual(tagged['source_commit'], clean['source_commit'])
+                guide = source / 'docs/dots.md'
+                guide.write_text('modified guide\n')
+                changed_guide = identity.read(install.stage_release(root / 'code'))
+                self.assertTrue(changed_guide['source_modified'])
+                self.assertNotEqual(changed_guide['source_sha256'], tagged['source_sha256'])
+                guide.write_text('fixture\n')
                 # The actual service health and agent status projection preserve this identity.
                 from core import StateStore
                 import service
@@ -83,6 +99,30 @@ class BuildIdentityTests(unittest.TestCase):
                     self.assertRegex(digest, r'^--hash=sha256:[0-9a-f]{64}$')
                 locked[package] = hashes
         self.assertEqual(set(locked), pinned)
+        wheels = list((root / 'wheels').glob('cryptography-*.whl'))
+        self.assertEqual(len(wheels), 1)
+        wheel = wheels[0]
+        self.assertRegex(wheel.name, r'^cryptography-[0-9.]+-cp[0-9]+-abi3-macosx_[0-9]+_[0-9]+_x86_64\.whl$')
+        version = wheel.name.split('-')[1]
+        with wheel.open('rb') as artifact:
+            digest = hashlib.file_digest(artifact, 'sha256').hexdigest()
+        self.assertIn(f'--hash=sha256:{digest}', locked[f'cryptography=={version}'])
+        with ZipFile(wheel) as package:
+            sbom, = (name for name in package.namelist() if name.endswith('/cryptography-rust.cyclonedx.json'))
+            references = package.read(sbom).decode()
+            record, = (name for name in package.namelist() if name.endswith('.dist-info/RECORD'))
+            rows = list(csv.reader(StringIO(package.read(record).decode(), newline='')))
+            self.assertCountEqual([row[0] for row in rows], package.namelist())
+            for name, content_hash, size in rows:
+                if name == record:
+                    self.assertEqual((content_hash, size), ('', ''))
+                    continue
+                data = package.read(name)
+                checksum = urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
+                self.assertEqual((content_hash, size), (f'sha256={checksum}', str(len(data))), name)
+        self.assertIn('file:///build/meal-concierge-intel/', references)
+        self.assertIsNone(re.search(r'file:///(?!build/meal-concierge-intel/)', references),
+                          'the SBOM contains a non-portable absolute file URI')
 
     def test_qualified_bytecode_and_regular_installed_imports(self):
         with tempfile.TemporaryDirectory() as temp:

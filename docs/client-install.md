@@ -1,5 +1,9 @@
 # Codex and Claude Code
 
+For ChatGPT Dots, follow the [cloud setup and update guide](dots.md) on the
+Dot's own computer. It includes the foreground tools, the installed MENY
+launcher and the separate hosted Oda setup.
+
 Use the same setup in a desktop app or terminal. Install Meal Concierge once
 on the computer running your agent, then connect the clients you want to use.
 They share the same recipes, settings and store connection. The household

@@ -32,16 +32,21 @@ def effective_owner(uid=None, gid=None):
 
 
 @contextmanager
-def file_lock(path, uid=None, gid=None):
+def file_lock(path, uid=None, gid=None, *, read_only=False):
     path = Path(path)
     with effective_owner(uid, gid):
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        if read_only:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
+        fd = os.open(path, flags, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise RuntimeError('ownership lock is not a regular file')
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError(f'target already owned: {path}') from exc
         yield

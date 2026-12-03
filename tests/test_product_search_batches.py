@@ -18,6 +18,41 @@ def batch(query, ref):
 
 
 class ProductBatchTests(unittest.TestCase):
+    def test_oda_uses_the_published_page_size_for_omitted_single_and_batch_searches(self):
+        client = RetailMcpClient("/unused")
+        for queries in (["spinach"], ["spinach", "beans"]):
+            with self.subTest(queries=queries):
+                result = {"result": [{"query": query, "hasMore": False, "products": []} for query in queries]}
+                arguments = {"queries": queries}
+
+                def normalize_reply(tool, args, timeout):
+                    return client._normalize_result(tool, args, result)
+
+                with mock.patch.object(client, "_run", side_effect=normalize_reply) as transport:
+                    response = client.call("product_search", arguments)
+                    self.assertEqual(transport.call_args.args[:2], ("product_search", arguments))
+                    self.assertNotIn("size", transport.call_args.args[1])
+                for query in queries:
+                    page = response if len(queries) == 1 else response[query]
+                    self.assertEqual(page["scope"]["requested_size"], 5)
+                    self.assertEqual(page["scope"]["returned"], 0)
+
+    def test_single_oda_page_binds_the_query_and_limits_raw_rows_before_deduplication(self):
+        client = RetailMcpClient("/unused")
+        arguments = {"queries": ["fresh  spinach"]}
+        original = batch("fresh  spinach", 1)
+        for size in (None, 2):
+            with self.subTest(size=size):
+                request = arguments if size is None else {**arguments, "size": size}
+                limit = 5 if size is None else size
+                page = {**original, "products": original["products"] * limit}
+                accepted = client._normalize_result("product_search", request, {"result": [page]})
+                self.assertEqual(accepted["scope"]["requested_size"], limit)
+                for invalid in ({**page, "products": page["products"] + original["products"]},
+                                {**page, "query": "different"}):
+                    with self.assertRaises(HouseholdError):
+                        client._normalize_result("product_search", request, {"result": [invalid]})
+
     def test_query_mapping_does_not_depend_on_response_order(self):
         value = normalize_retail_product_search_batch({"result": [batch("beans", 2), batch("spinach", 1)]},
                                                     ["spinach", "beans"], size=5)

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.parse import urlencode
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
@@ -122,7 +123,14 @@ class DotsClientTests(unittest.TestCase):
 
     def test_invalid_observations_never_accept_or_mutate(self):
         value = self.issue()
+        search = "https://meny.no/sok?" + urlencode({"query": value["query"]})
         variants = [{**value, "query": "different"}, {**value, "request_id": "different"},
+                    {**value, "source_url": "https://meny.no/sok?query=another"},
+                    {**value, "source_url": search + "&query=another"},
+                    {**value, "source_url": search + "&expanded=recipes"},
+                    {**value, "source_url": search + "&unexpected=1"},
+                    {**value, "source_url": search + "&private-test-marker"},
+                    {**value, "source_url": "https://meny.no:private-test-marker/sok?query=another"},
                     {**value, "source_url": "https://example.com/varer"},
                     {**value, "source_url": "https://meny.no/varer/../konto"},
                     {**value, "source_url": "https://meny.no/varer/%252e%252e/konto"},
@@ -141,6 +149,7 @@ class DotsClientTests(unittest.TestCase):
             with self.subTest(invalid=invalid.keys()):
                 code, result = self.command("plan", invalid)
                 self.assertEqual(code, 1, result)
+                self.assertNotIn("private-test-marker", str(result))
                 self.assertEqual(before, self.files())
 
     def test_missing_snapshot_lock_busy_and_partial_publication_fail_without_replay(self):
@@ -189,8 +198,11 @@ class DotsClientTests(unittest.TestCase):
                        "price": "30,00 kr" if milk else "20,00 kr",
                        "detail_price": "30,00 kroner." if milk else "20,00 kroner.",
                        "deposit_status": "none", "available": True}
+            params = {"query": request["query"]}
+            if milk:
+                params["expanded"] = "products"
             observation = {"request_id": request["request_id"], "query": request["query"],
-                           "source_url": "https://meny.no" + product["product_id"],
+                           "source_url": "https://meny.no/sok?" + urlencode(params),
                            "observed_at": datetime.now(timezone.utc).isoformat(),
                            "products": [product], "candidate_refs": [product["product_id"]]}
             code, planned = self.command("plan", observation)

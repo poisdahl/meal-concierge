@@ -74,6 +74,19 @@ compatibility. Fall back to simple text when a richer feature is unverified.
 All three stores use the configured fresh or standing authorization policy and
 reconcile uncertain outcomes before another attempt.
 
+The table describes the managed store runtimes. The [ChatGPT Dots guide](dots.md#store-availability)
+lists public MENY search, signed-in rendered MENY cart and order reads,
+hosted Oda catalog, cart and order reads, reviewed saved-menu shopping, and
+reviewed delivery selection. The Oda cloud browser supports guarded saved-card
+and Vipps checkout and an eligible item addition using Vipps. Native MENY
+checkout and item edits review the exact quote in the signed-in cloud shop.
+The Dot can start the Vipps request when the owner approves the quote and Dots
+permits the browser action. Use private browser handoff when Dots requires
+owner takeover. The owner completes payment in Vipps. The Dot verifies changes
+on the original receipt.
+Native MENY cancellation uses an exact order review, one bounded confirmation
+and read-only reconciliation. See the [cancellation workflow](dots.md#cancel-a-verified-meny-order).
+
 Oda and Mathem share their retail connection and checkout implementation, with
 separate accounts, currencies and store-specific payment controls. Mathem uses `provider="mathem"`, `https://www.mathem.se/mcp` and the separate
 provider OAuth registration `mathem-weekly`. The `retail_mcp.RetailMcpClient`
@@ -85,6 +98,12 @@ its own browser client. `oda.py` remains a compatibility entrypoint for the
 shipped read-only preflight command; new imports use `retail_mcp`.
 The service checks the required tools through authenticated `initialize` and
 `tools/list` at startup. Missing tools or changed response shapes fail explicitly.
+
+Oda’s published MCP specification at version 2.5.0 allows 1–20 results per
+page for product search, recipe search and order history. The direct client
+checks an explicit page size before contacting Oda. Product search defaults
+to five results per query. Checkout and payment take place in Oda's shop.
+[Oda MCP specification](https://oda.com/mcp/manifest/)
 
 Mathem prices are SEK; exact decimal prices and kronor displays are accepted,
 while estimated/from prices remain unavailable. Swedish `st` package counts

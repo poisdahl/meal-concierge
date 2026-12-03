@@ -1,8 +1,10 @@
 # Routine updates with bounded agent work
 
-Use this procedure for an existing installation, whether maintained by Grok Bot,
-Hermes, OpenClaw, NanoClaw, Codex, ChatGPT Work Local or Claude Code. Installation
-updates are maintenance, not recipe curation or a product-development task.
+Use this procedure for an existing installation maintained by Grok Bot, Hermes,
+OpenClaw, NanoClaw, Codex, ChatGPT Work Local or Claude Code. For ChatGPT Dots,
+follow the [foreground program update guide](dots.md#updates-and-troubleshooting)
+and use the collection steps below between foreground calls. Keep maintenance
+to the requested program update or collection sync.
 
 Read this page first, then only the applicable command section in
 [runtime updates](runtime.md#updates-failures-and-recovery) or
@@ -31,15 +33,17 @@ into the conversation.
    Refresh only the matching client connection/skill as required by its guide;
    preserve unrelated registrations. A routine update does not authorize setup,
    profile reset, recipe changes or store login renewal.
-3. **Collection requested:** use `prepare-recipes` while the service is available,
-   then, once idle, stop through the same owner, run `import-recipes --prepared ID`
-   with the returned exact ID, and restore the service when the import exits and
-   recovery markers permit. Reuse the downloaded archive through the preparation
-   mechanism; do not manually rediscover releases or call individual recipe tools.
-   A program-only update must not import the collection.
+3. **Collection requested:** use `prepare-recipes` with the intended `--home`.
+   For a nonzero `withdrawals.count`, read the preview and leave the collection
+   in place until the owner's approval covers it. Then use `--withdrawal-review`
+   with the exact `withdrawals.review`. When idle, run `import-recipes --prepared ID`
+   with that same `--home` and the returned ID. Stop a persistent service before
+   import and restore it through the same owner when the import exits and recovery
+   markers permit. Reuse the prepared archive and make collection changes through
+   the installer. A program-only update leaves the collection in place.
 4. **Both requested:** finish the program update first, then prepare/import with
    the new installed runtime. Reuse paths and registration observations, recheck
-   idleness before the second stop, and perform the final checks below once after
+   idleness before import, and perform the final checks below once after
    both operations. Do not overlap update/import writers or reuse a preparation
    bound to the previous runtime. A combined request uses the same existing
    commands; it does not introduce an unattended updater.

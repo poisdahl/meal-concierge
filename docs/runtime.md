@@ -58,7 +58,8 @@ installed version and attaches to it; it does not select a newer release.
 
 - **Linux** with a working user systemd service manager, or **Apple Silicon
   macOS** with a logged-in user's launchd session. Grok uses its
-  [cloud setup](grok.md). Windows, Intel macOS and WSL are not covered here.
+  [cloud setup](grok.md). ChatGPT Dots use the [cloud foreground setup](dots.md).
+  Windows, Intel macOS and WSL are not covered here.
 - **Python 3.10+** and **uv** for installation. The installer downloads its own
   Python 3.12.12 and dependencies; you do not manage that environment yourself.
 - For browser use: **agent-browser 0.33.1** and **Chrome or non-snap Chromium**.
@@ -79,10 +80,11 @@ installed version and attaches to it; it does not select a newer release.
 - A separate data directory for each household/store. Additional trusted agents
   should connect to the same installation instead of making copies.
 
-Oda, Mathem and MENY require the same browser dependencies during installation.
+Managed Oda, Mathem and MENY services validate browser dependencies during installation.
 For Oda and Mathem, dependency validation is separate from both MCP authorization
 and dedicated-browser login; installation does not open a browser or require a
-store account session.
+store account session. The [hosted Oda setup on Dots](dots.md#oda-cart-reads)
+uses Oda’s official MCP endpoint through an attached ChatGPT plugin.
 
 ### 1. Find or create the installation
 
@@ -356,17 +358,37 @@ to installations that received the old `2026-09-06.5` collection automatically:
 a code update leaves that collection unchanged until you request an import.
 
 From current source, prepare first while the service stays running. Keep the
-`prepared` ID from the JSON output. Only after successful preparation, and when
-no active work will be interrupted, stop through the existing owner, import that
-exact ID and restart. Native-manager example:
+`prepared` ID from the JSON output.
 
 ```sh
 ./install.sh prepare-recipes --home /absolute/data-home
-# Use the returned prepared ID below; do not stop if preparation failed.
-./install.sh stop --home /absolute/data-home
-./install.sh import-recipes --home /absolute/data-home --prepared PREPARED_ID
-./install.sh start --home /absolute/data-home
 ```
+
+If preparation reports a nonzero `withdrawals.count`, review the withdrawal
+preview's counts and sample of affected entries. Leave the current collection
+in place until the owner's approval covers that preview. Confirm the prepared
+version and wait for active work to finish before applying the import. Stop a
+persistent service through its existing owner, or apply between foreground calls.
+
+Use the returned ID for a preparation without withdrawals.
+
+```sh
+./install.sh import-recipes --home /absolute/data-home --prepared PREPARED_ID
+```
+
+For approved withdrawals, pass the exact `withdrawals.review` from the
+preparation as `WITHDRAWAL_REVIEW`.
+
+```sh
+./install.sh import-recipes --home /absolute/data-home --prepared PREPARED_ID --withdrawal-review WITHDRAWAL_REVIEW
+```
+
+The installer rejects a missing or stale review digest before applying changes.
+If the digest becomes stale, prepare again and check whether the owner's approval
+covers the new preview. After a partial import or a lost reply, inspect the
+original result before preparing the same intended archive again. Use the new
+preview's count and review when retrying. Restart a persistent service through
+its existing owner after import exits, when recovery permits.
 
 Preparation reads the publisher-maintained collection descriptor, then verifies
 checksum, size, format and installed-runtime compatibility. Ordinary updates
