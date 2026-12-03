@@ -1252,13 +1252,16 @@ the generated request ID, query, menu reference, snapshot hash and lifetime.
 No process waits while the agent uses its supported native browser.
 
 Observe the emitted query on MENY's public product/search pages. Retain actual
-browser evidence. Then pass the following envelope to `plan` on stdin:
+browser evidence. For the search page, keep the displayed `/sok?query=…` URL
+with the exact emitted query, including `expanded=products` if shown.
+Product pages under `/varer/` are also supported. Then pass the following
+envelope to `plan` on stdin:
 
 ```json
 {
   "request_id": "exact emitted request ID",
   "query": "exact emitted query",
-  "source_url": "actual HTTPS meny.no /varer search or product URL",
+  "source_url": "actual HTTPS meny.no search or product URL",
   "observed_at": "actual timezone-aware observation time",
   "products": [],
   "candidate_refs": []
