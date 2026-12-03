@@ -930,16 +930,16 @@ def target_owner(root, config):
     return {"root": str(root), "config_sha256": dots.digest(dots.encoded(config))}
 
 
-def publish_native_record(path, record):
+def publish_native_record(path, record, maximum=MAX_LINE):
     # The final immutable name must never expose a partially written record.
     if not os.path.lexists(path):
         temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         try:
-            dots.exclusive_json(temp, record, MAX_LINE)
+            dots.exclusive_json(temp, record, maximum)
             os.link(temp, path, follow_symlinks=False)
         finally:
             temp.unlink(missing_ok=True)
-    if on_demand._read_file(path, MAX_LINE) != dots.encoded(record):
+    if on_demand._read_file(path, maximum) != dots.encoded(record):
         raise HouseholdError("native record conflicts with its original owner or request")
     sync_native_record(path)
 
@@ -2117,7 +2117,10 @@ def command(root, value, reader, *, expired_checkout_only=False):
         target.mkdir(mode=0o700)
         on_demand._sync_directory(calls)
         record = {**base_record, "config_sha256": saved["native_config_sha256"]}
-        dots.exclusive_json(target / "intent.json", record, MAX_LINE)
+        if journal is None:
+            dots.exclusive_json(target / "intent.json", record, MAX_LINE)
+        else:
+            publish_native_record(target / "intent.json", record)
         cancellation_notice = None
         notice_from_this_dispatch = False
         try:
@@ -2215,8 +2218,10 @@ def command(root, value, reader, *, expired_checkout_only=False):
                 receipt = {**receipt, "result": {**receipt["result"], "terminal_observation_scope": "historical"}}
         if journal is not None:
             # Publish the ending proof atomically with the original native receipt.
-            receipt = {**receipt, "native_library_ending": journal.seal(receipt)}
-        dots.exclusive_json(target / "result.json", receipt, on_demand.MAX_MENU)
+            publish_native_record(target / "result.json", {**receipt, "native_library_ending": journal.seal(receipt)},
+                                  on_demand.MAX_MENU)
+        else:
+            dots.exclusive_json(target / "result.json", receipt, on_demand.MAX_MENU)
         return output
 
 

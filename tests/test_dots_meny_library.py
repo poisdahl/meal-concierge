@@ -177,6 +177,30 @@ class NativeLibraryTest(unittest.TestCase):
             self.call({"operation": "orders", "action": "cancel_prepare", "order_id": "1003"})
         self.assertEqual(self.version, 1)
 
+    def test_stopped_read_before_atomic_ending_leaves_the_order_available_for_cleanup(self):
+        publish = native.publish_native_record
+        def stop_before_link(path, value, maximum=native.MAX_LINE):
+            if path.name == "result.json":
+                raise RuntimeError("worker stopped")
+            return publish(path, value, maximum)
+        identifier = str(uuid4())
+        with patch.object(native, "publish_native_record", side_effect=stop_before_link):
+            with self.assertRaisesRegex(RuntimeError, "worker stopped"):
+                self.call({"operation": "setup", "action": "show"}, identifier)
+        self.assertFalse((self.root / "calls" / identifier / "result.json").exists())
+        with self.assertRaisesRegex(ValueError, "no verified ending"):
+            witness.execute(self.root, "library-finish", self.identity, self.reader, native)
+        result = witness.execute(self.root, "library-finish", {**self.identity, "original_executor_stopped": True},
+                                 self.reader, native)
+        self.assertEqual(result["result"]["phase"], "ready")
+        receipt = witness.cold_receipt(self.work, self.identity["library_file_id"], self.identity["registration"], identifier)
+        self.assertEqual(receipt["command_status"], "incomplete")
+
+    def test_standalone_handoff_cannot_open_an_unwitnessed_purchase(self):
+        with self.assertRaisesRegex(ValueError, "witnessed merchant or wallet stage"):
+            self.call({"operation": "checkout", "action": "prepare"})
+        self.assertEqual(self.version, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1552,15 +1552,22 @@ synthetic file first. Only one may succeed against the same current version.
    If the edit has started, settle or discard that exact draft first.
 5. Keep the original process and tab through each store step. The journal
    records the native protocol's permits and receipts. The operator must
-   separately track manual edit staging and any platform-required private
-   handoff. Before touching the draft, preserve its exact edit ID and initial
-   quantities. After interruption, read the draft and original order before
+   separately track manual edit staging. If the platform requires private
+   takeover for a merchant or Vipps stage, keep that exact already issued
+   permission, account and tab and record who acted. Reconcile the original
+   stage if the host cannot acknowledge an owner action. A separate manual
+   checkout or edit approval would grant an additional opportunity to submit
+   and is disabled in this single-order registration. Before touching the
+   draft, preserve its exact edit ID and initial quantities. After
+   interruption, read the draft and original order before
    taking another action. Record who performed any merchant or wallet step.
 
 `library-inspect` reads the current phase with the same two identifiers.
 `library-finish` verifies a locally sealed ending after a lost publication
 reply. It can also close an unchanged initial claim that never created a
-native intent. After a stopped worker and expired permit, `library-reconcile`
+native intent. With `original_executor_stopped:true` it can close an
+interrupted read whose original intent, store guards and surrounding history
+still match. After a stopped worker and expired permit, `library-reconcile`
 accepts the two identifiers, `original_request_id`,
 `original_executor_stopped:true` and a fresh native `command` for the
 same pending cart, delivery, checkout, edit or cancellation. Only read frames

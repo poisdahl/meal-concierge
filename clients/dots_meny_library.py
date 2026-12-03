@@ -27,6 +27,16 @@ READS = {"read", "checkout_review", "cancellation_review"}
 ACTIONS = {"library-bind", "library-call", "library-inspect", "library-finish", "library-reconcile"}
 RECOVERY = {("cart", "reconcile_change"), ("delivery", "reconcile"), ("checkout", "reconcile_native"),
             ("orders", "change_reconcile"), ("orders", "cancel_reconcile")}
+UNMETERED_HANDOFFS = {("checkout", "prepare"), ("orders", "change_approve"), ("orders", "change_handoff")}
+STAGES = {("checkout", "prepare_native"): "checkout_merchant_submission",
+          ("checkout", "submit_native"): "checkout_merchant_submission",
+          ("checkout", "request_vipps"): "checkout_vipps_phone_request",
+          ("orders", "change_begin"): "orders_merchant_submission",
+          ("orders", "change_submit"): "orders_merchant_submission",
+          ("orders", "change_request_vipps"): "orders_vipps_phone_request",
+          ("orders", "cancel_confirm"): "orders_order_cancellation"}
+READ_ONLY_COMMANDS = {("cart", "get"), ("orders", "list"), ("orders", "get"), ("catalog", "products"),
+                      ("catalog", "recipes"), ("delivery", "list"), ("native_cart_policy", "show"), ("setup", "show")}
 
 
 STORE_OPERATIONS = {"cart", "catalog", "checkout", "delivery", "native_cart_policy", "orders", "setup"}
@@ -163,6 +173,11 @@ class Journal:
         if (self.recovery_checkpoint or self.record["checkpoint"]["sha256"]) != snapshot(self.root)["sha256"]:
             raise ValueError("the local MENY journal changed before its command lock was acquired")
         request = command["request"]
+        action = (request["operation"], request.get("action"))
+        if action in UNMETERED_HANDOFFS:
+            raise ValueError("use the original witnessed merchant or wallet stage for a private handoff")
+        if STAGES.get(action) in self.record["spent"]:
+            raise ValueError("this single-order MENY trial already issued that store or wallet stage")
         if request["operation"] == "orders" and request.get("action", "list") not in {"list", "get"}:
             order = self.record.get("verified_order")
             transactions = open_snapshot(self.record["checkpoint"])["transactions"]
@@ -276,7 +291,7 @@ def enroll(root, value, native):
             baseline = snapshot(root)
             if len(open_snapshot(baseline)["calls"]) > MAX_COMMANDS - RESERVED_COMMANDS:
                 raise ValueError("the dedicated household needs room for checkout recovery and cancellation")
-            dots.exclusive_json(path, marker, 4096)
+            native.publish_native_record(path, marker, 4096)
         if version == 0 and data.strip() == SEED:
             journal = Journal(root, {**marker, "version": 0, "setup_request_id": setup_id,
                                       "request_id": None, "permit": None, "spent": {}})
@@ -325,7 +340,8 @@ def execute(root, action, value, reader, native):
     fields = identity | ({"command"} if action == "library-call" or recovering else set())
     if recovering:
         fields |= {"original_request_id", "original_executor_stopped"}
-    dots.object_fields(value, fields, fields)
+    allowed = fields | ({"original_executor_stopped"} if action == "library-finish" else set())
+    dots.object_fields(value, allowed, fields)
     marker = binding(root, value["library_file_id"], value["registration"])
     if marker != _json(_read_file(root / MARKER, 4096)):
         raise ValueError("the original MENY registration or household is missing")
@@ -341,7 +357,7 @@ def execute(root, action, value, reader, native):
             # No native call, browser request or payment permission can be emitted here.
             if record["phase"] == "ready":
                 return {"ok": True, "result": summary(record)}
-            return finish_recorded_command(journal, native)
+            return finish_recorded_command(journal, native, value.get("original_executor_stopped") is True)
         command = value["command"]
         dots.object_fields(command, {"request_id", "request"}, {"request_id", "request"})
         identifier = command["request_id"]
@@ -350,7 +366,8 @@ def execute(root, action, value, reader, native):
         request = command["request"]
         if not isinstance(request, dict) or request.get("operation") not in STORE_OPERATIONS:
             raise ValueError("the private register covers dedicated native MENY shopping commands")
-        if (len(open_snapshot(record["checkpoint"])["calls"]) >= MAX_COMMANDS - RESERVED_COMMANDS
+        if ((len(open_snapshot(record["checkpoint"])["calls"]) >= MAX_COMMANDS - RESERVED_COMMANDS
+             or len(record["checkpoint"]["gzip"]) > library.LIMIT // 2)
                 and not (request.get("operation") == "orders" and request.get("action", "").startswith("cancel_"))
                 and (request.get("operation"), request.get("action")) not in RECOVERY):
             raise ValueError("remaining journal capacity is reserved for cancellation and recovery")
@@ -414,18 +431,34 @@ def authorize_recovery(root, record, value, request, current):
                 raise ValueError("the original issued payment permit is absent from this copy")
 
 
-def finish_recorded_command(journal, native):
+def finish_recorded_command(journal, native, stopped):
     record = journal.record
     identifier = record["request_id"]
-    if (record["phase"] == "command" and not os.path.lexists(journal.root / "calls" / identifier)
-            and record["checkpoint"]["sha256"] == snapshot(journal.root)["sha256"]):
+    if record["phase"] == "command" and not os.path.lexists(journal.root / "calls" / identifier / "intent.json"):
         # The first externally published claim precedes creation of the intent.
         # No browser permit could precede it. CAS also fences a delayed worker.
-        if record.get("previous_request_id"):
+        current = open_snapshot(snapshot(journal.root))
+        empty = current["calls"].pop(identifier, {})
+        if record.get("previous_request_id") or empty or current != open_snapshot(record["checkpoint"]):
             raise ValueError("retain the original interrupted reconciliation")
         journal.publish("ready")
         return {"ok": True, "result": summary(journal.record)}
     receipt = native.command_receipt(journal.root, {"request_id": identifier})
+    if stopped and record["phase"] == "command" and record["permit"] is None and receipt.get("status") == "incomplete":
+        with file_lock(journal.root / "command.lock"):
+            previous = open_snapshot(record["checkpoint"])
+            current = open_snapshot(snapshot(journal.root))
+            active = current["calls"].pop(identifier, {})
+            if ((active.get("operation"), active.get("action")) in READ_ONLY_COMMANDS
+                    and active.get("intent_sha256") and not active.get("result_sha256")
+                    and current["calls"] == previous["calls"]
+                    and current["config_sha256"] == previous["config_sha256"]
+                    and current["transactions"] == previous["transactions"]
+                    and current["cart_dispatch"] == previous["cart_dispatch"]):
+                intent = _json(_read_file(journal.root / "calls" / identifier / "intent.json", 65536))
+                if dots.digest(dots.encoded(intent["input"])) == record["input_sha256"]:
+                    journal.publish("ready")
+                    return {"ok": True, "result": summary(journal.record)}
     if receipt.get("status") not in {"completed", "failed"}:
         raise ValueError("the original command has no verified ending; retain its private MENY journal")
     journal.finish()

@@ -125,7 +125,16 @@ class NativeLibraryLifecycleTest(unittest.TestCase):
     def test_witnesses_checkout_edit_and_cancellation_and_rejects_an_older_household(self):
         state_file = self.case.root / "state" / "state.json"
         older_state = state_file.read_bytes()
-        with patch.object(self.case, "call", side_effect=self.call):
+        def call(request, command_id=None, host=None):
+            if request.get("action") == "cancel_prepare" and not self.case.state()["pending_checkout"]:
+                state = state_file.read_bytes()
+                version = self.version
+                code, reply = self.call({"operation": "checkout", "action": "prepare_native"})
+                self.assertEqual(code, 1, reply)
+                self.assertIn("already issued", reply["error"])
+                self.assertEqual((version, state), (self.version, state_file.read_bytes()))
+            return self.call(request, command_id, host)
+        with patch.object(self.case, "call", side_effect=call):
             self.case.test_native_meny_checkout_edit_and_cancel_share_one_order()
         self.assertEqual(json.loads(self.latest)["phase"], "ready")
         self.assertNotEqual(state_file.read_bytes(), older_state)
