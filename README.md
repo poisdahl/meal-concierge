@@ -87,6 +87,11 @@ and approve payment requests privately in the Vipps app. Follow the
 [Dots store guide](docs/dots.md#store-availability) for the cloud browser and
 handoff steps.
 
+For a MENY trial registered in a private Library file, keep the original
+store tab. If the agreed delivery window stays selected after its reservation
+expires, the Dot can review that window for renewal and check the new expiry.
+[Renew a selected MENY delivery window](docs/dots.md#renew-a-selected-meny-delivery-window)
+
 If the original MENY tab disappears between turns and the household is idle,
 the Dot can read your orders in another tab after verifying the same account
 and ordinary cart.

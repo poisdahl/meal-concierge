@@ -702,12 +702,18 @@ class NativeHost:
         arguments = {"window": record["review"]["window"], "calendar_label": binding["calendar_label"],
                      "address_sha256": binding["address_sha256"], "goods_sha256": binding["goods_sha256"],
                      "original_selected": binding["selected"]}
-        frame = native_frame(self.command_id, "select_delivery_window", arguments,
-                             self.config["browser_binding"], deadline)
+        operation = "select_delivery_window"
+        if "renewal" in review:
+            operation = "renew_delivery_window"
+            arguments.update(keep_label=review["renewal"]["control"], previous_hold_expires_at=review["renewal"]["previous_hold_expires_at"],
+                             allowed_clicks=1)
+        frame = native_frame(self.command_id, operation, arguments, self.config["browser_binding"], deadline)
         frame.update(effect="delivery_selection", review_id=record["review_id"], review_digest=record["review_digest"],
                      stop_before_first_click_result=PRE_CLICK_STOP)
         pending = {**record, "status": "dispatching", "dispatch_command_id": self.command_id,
                    "call_id": frame["call_id"], "dispatch_expires_at": frame["expires_at"]}
+        if "renewal" in review:
+            pending["dispatch_emitted_at"] = frame["emitted_at"]
         with self.store.locked() as state:
             if (state.get(dots_meny_delivery.STATE_KEY) != record
                     or any(state.get(key) for key in dots_meny_delivery.ORDINARY)):
@@ -789,11 +795,14 @@ class NativeHost:
                           and self.request.get("action") in {"ensure", "clear"})
         journal = getattr(self.reader, "journal", None)
         scheduled_cart = ordinary_write and journal is not None
-        submit_history = (self.request.get("operation") == "checkout" and self.request.get("action") == "submit_native"
-                          and operation == "read_meny_checkout_history" and arguments == dots_meny_checkout.HISTORY_ARGUMENTS)
-        full_page_read = submit_history or operation in {"get_delivery_slots", "product_search", "recipe_search",
-                                                         "read_edit_receipt", "review_edit_checkout",
-                                                         "review_checkout", "review_meny_checkout"}
+        checkout_action = self.request.get("action") if self.request.get("operation") == "checkout" else None
+        checkout_cart = (checkout_action in {"prepare_native", "submit_native"}
+                         and operation == "get_cart" and arguments == {})
+        submit_history = (checkout_action == "submit_native" and operation == "read_meny_checkout_history"
+                          and arguments == dots_meny_checkout.HISTORY_ARGUMENTS)
+        full_page_read = checkout_cart or submit_history or operation in {
+            "get_delivery_slots", "product_search", "recipe_search", "read_edit_receipt", "review_edit_checkout",
+            "review_checkout", "review_meny_checkout"}
         reply_seconds = 120 if full_page_read and not write else 60
         if scheduled_cart:
             # The preceding acknowledged Library publication measures this runner's
@@ -1847,6 +1856,17 @@ def receipt_evidence(request, outcome, identifier, binding):
     payload = outcome["result"] if outcome["ok"] else outcome
     evidence = {}
     status = payload.get("status")
+    if (request["operation"] == "delivery" and outcome["ok"] is True
+            and isinstance(payload.get("review"), dict) and "renewal" in payload["review"]):
+        expected = identifier if request.get("action") == "prepare" else request.get("review_id")
+        if payload.get("review_id") != expected or status not in dots_meny_delivery.OBSERVATION_ENDINGS | {
+                "delivery_review", "delivery_selection_not_dispatched"}:
+            raise ValueError("the saved MENY renewal does not match its original delivery review")
+        evidence["recorded_status"] = status
+        for key in ("original_dispatch_outcome", "hold_expires_at", "hold_observed_at", "hold_observation_scope"):
+            if key in payload:
+                evidence[key] = payload[key]
+        return evidence
     if dots_meny_cancellation.is_command(request):
         order = request["order_id"]
         action = request["action"]

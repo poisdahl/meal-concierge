@@ -19,7 +19,7 @@ OPERATION_ID = re.compile(r"[0-9a-f]{32}")
 def validate_transfer(record, checkpoint):
     transfer = record["program_transfer"]
     keys = {"from_build", "from_release", "to_release", "past_commits", "receipt_commits"}
-    dots.object_fields(transfer, keys | {"cart_recovery", "checkout_retry"}, keys)
+    dots.object_fields(transfer, keys | {"cart_recovery", "checkout_retry", "checkout_continuation"}, keys)
     previous = library.build_identity({**transfer["from_build"], "source_modified": False})
     past = transfer["past_commits"]
     receipts = transfer["receipt_commits"]
@@ -38,6 +38,8 @@ def validate_transfer(record, checkpoint):
         checkout_retry.validate_original(stop, record, checkpoint)
         if any(receipts.get(stop[key]) != previous["source_commit"] for key in ("original_request_id", "checkout_id")):
             raise ValueError("the private stopped MENY checkout was not issued by the transferred build")
+    if "checkout_continuation" in transfer:
+        validate_continuation(record, checkpoint)
     if "cart_recovery" in transfer:
         proof = transfer["cart_recovery"]
         cart_issuer = previous["source_commit"]
@@ -77,6 +79,35 @@ def validate_transfer(record, checkpoint):
             raise ValueError("the private MENY cart recovery has no exact successful native receipt")
 
 
+def validate_continuation(record, checkpoint):
+    transfer = record["program_transfer"]
+    step = transfer["checkout_continuation"]
+    keys = {"from_build", "from_release", "to_release", "review_request_id", "receipts", "previous_transfer_sha256",
+            "source_version", "source_publication", "source_checkpoint"}
+    dots.object_fields(step, keys, keys)
+    issuer = library.build_identity({**step["from_build"], "source_modified": False})
+    prior = {k: v for k, v in transfer.items() if k != "checkout_continuation"}
+    receipts = step["receipts"]
+    review = checkpoint["calls"].get(step["review_request_id"], {})
+    if ("checkout_retry" not in prior or record.get("checkout_retry", {}).get("original") != prior["checkout_retry"]
+            or step["previous_transfer_sha256"] != dots.digest(dots.encoded(prior))
+            or issuer != step["from_build"] or issuer["source_commit"] in prior["past_commits"]
+            or record["build"]["source_commit"] == issuer["source_commit"]
+            or step["from_release"] != prior["to_release"] or not RELEASE.fullmatch(str(step["to_release"]))
+            or step["to_release"] in (prior["from_release"], step["from_release"])
+            or type(step["source_version"]) is not int or not 0 < step["source_version"] < record["version"]
+            or not all(journal.HEX.fullmatch(str(step[k])) for k in ("source_publication", "source_checkpoint"))
+            or not isinstance(receipts, dict) or not 0 < len(receipts) <= journal.MAX_COMMANDS
+            or receipts.keys() & prior["receipt_commits"].keys() or step["review_request_id"] not in receipts
+            or record["version"] == step["source_version"] + 1 and (
+                step["source_checkpoint"] != record["checkpoint"]["sha256"]
+                or receipts.keys() != checkpoint["calls"].keys() - prior["receipt_commits"].keys())
+            or (review.get("operation"), review.get("action")) != ("checkout", "prepare_native")
+            or any(not journal.UUID.fullmatch(identifier) or not journal.HEX.fullmatch(str(digest))
+                   or checkpoint["calls"].get(identifier, {}).get("result_sha256") != digest for identifier, digest in receipts.items())):
+        raise ValueError("the private MENY checkout continuation differs from its original transfer or sealed review receipts")
+
+
 def receipt_builds(record, request_id, found):
     current = record["build"]["source_commit"]
     history = record.get("program_transfer", {})
@@ -89,6 +120,9 @@ def receipt_builds(record, request_id, found):
     if (history or "pre_registration_requests" in record or request_id == record["request_id"]
             or any(stage["request_id"] == request_id for stage in record["spent"].values())):
         issuing = prior.get(request_id, current)
+        step = history.get("checkout_continuation", {})
+        if request_id in step.get("receipts", {}):
+            issuing = step["from_build"]["source_commit"]
         return {"issuing_build": issuing, "witnessing_build": issuing, "build_provenance": "registered_command"}
     # A legacy cold checkpoint has receipt hashes but no pre-enrollment UUID list or original seal bytes.
     return {"issuing_build": None, "witnessing_build": enrolled, "build_provenance": "issuer_unverified"}
@@ -316,13 +350,119 @@ def interrupted_acceptance(root, record, request, before, current):
     return False
 
 
+def selected_delivery_receipt(root, identifier, quote):
+    directory = root / "calls" / identifier
+    request = _json(_read_file(directory / "intent.json", native.MAX_LINE))["input"]["request"]
+    output = _json(_read_file(directory / "result.json", 8 * 1024 * 1024))
+    result = output.get("result", {})
+    review = result.get("review", {})
+    slot = quote["delivery"]["slot_ref"]
+    return (request == {"operation": "delivery", "action": "prepare", "slot_ref": slot} and output["ok"] is True
+            and result.get("status") == "delivery_already_selected" and result.get("dispatch") is False
+            and "review_id" not in result and review.get("window", {}).get("slot_ref") == slot
+            and review.get("delivery_address_sha256") == quote["address_sha256"]
+            and review.get("cart_count") == sum(item["quantity"] for item in quote["cart_items"]))
+
+
+def continued_review(root, config, state, record, stop_ids, review_id):
+    history = record["program_transfer"]
+    proof = history.get("checkout_retry") or {}
+    retry = record.get("checkout_retry") or {}
+    if (not proof or retry.get("original") != proof or any(proof.get(k) != v for k, v in stop_ids.items())
+            or not checkout_retry.available(record) or retry["checkout_id"] != review_id or "incomplete_review" in retry
+            or record["phase"] != "ready" or record["permit"] is not None or state.get("version") != native.STATE_VERSION
+            or proof["binding_sha256"] != dots.digest(dots.encoded(config["browser_binding"]))):
+        raise ValueError("continue only the exact original unused MENY checkout retry with a sealed read-only review")
+    checkout_retry.require_clear(state, record)
+    saved = journal.open_snapshot(record["checkpoint"])
+    calls = saved["calls"]
+    issuer = record["build"]["source_commit"]
+    new_receipts = {}
+    current = state.get(native.dots_meny_checkout.STATE_KEY) or {}
+    if dots.digest(dots.encoded(current.get("quote"))) != proof["quote_sha256"]:
+        raise ValueError("restore the exact original quoted MENY checkout before continuing its review")
+    # Each command since the preceding transfer must have its actual registered ending.
+    provenance = original_receipt_commits(root, record, calls)
+    for identifier in calls.keys() - history["receipt_commits"].keys():
+        entry = calls[identifier]
+        operation = entry.get("operation")
+        action = (operation, "show" if operation == "setup" and entry.get("action") is None else entry.get("action"))
+        if (provenance.get(identifier) != issuer or not entry.get("result_sha256")
+                or (action not in journal.READ_ONLY_COMMANDS and action != ("checkout", "prepare_native")
+                    and not (action == ("delivery", "prepare") and selected_delivery_receipt(root, identifier, current["quote"])))):
+            raise ValueError("another store operation or an unfinished receipt prevents this MENY checkout continuation")
+        new_receipts[identifier] = entry["result_sha256"]
+    entry = calls.get(review_id, {})
+    intent = {"input": {"request_id": review_id, "request": {"operation": "checkout", "action": "prepare_native"}},
+              "config_sha256": saved["config_sha256"]}
+    if (review_id not in new_receipts or entry.get("intent_sha256") != dots.digest(dots.encoded(intent))
+            or not (checkout_retry.completed_review(saved, review_id) or entry.get("ok") is False and not entry.get("evidence"))):
+        raise ValueError("verify the successful or failed read-only MENY preparation on its original issuing program")
+    current_id = current.get("checkout_id")
+    if current.get("status") == "checkout_not_submitted" and current_id == proof["checkout_id"] and entry["ok"] is False:
+        checkout_retry.validate_original(proof, record, saved)
+    else:
+        binding = config["browser_binding"]
+        expected = review_id if entry["ok"] else retry.get("previous_review")
+        if (current.get("status") != "checkout_review" or current_id != expected or not checkout_retry.completed_review(saved, current_id)
+                or current.get("tab") != binding["tab_id"] or current.get("account") != {k: v for k, v in binding.items() if k != "tab_id"}
+                or set(current) != {"status", "checkout_id", "quote", "account", "tab", "review_digest", "hold_expires_at", "expires_at"}):
+            raise ValueError("restore the exact original stopped MENY checkout or its sealed matching replacement review")
+        receipt = _json(_read_file(root / "calls" / current_id / "result.json", 8 * 1024 * 1024))
+        if receipt.get("result") != native.dots_meny_checkout.view(current):
+            raise ValueError("the current MENY review differs from its independently sealed original result")
+    return new_receipts
+
+
+def continue_checkout(root, config, state, record, target, local, pin, selected, source, stop_ids, review_id):
+    history = record.get("program_transfer", {})
+    step = history.get("checkout_continuation")
+    pinned = library.build_identity(pin["build"])
+    if record["checkpoint"]["sha256"] != journal.snapshot(root)["sha256"]:
+        raise ValueError("restore the exact private MENY checkout checkpoint before continuing the program")
+    if step is not None:
+        prior = step["from_build"]
+        if (record["build"] != target["build"] or prior["source_commit"] != source
+                or step["to_release"] != selected["release"] or step["review_request_id"] != review_id
+                or any(history["checkout_retry"][k] != v for k, v in stop_ids.items())
+                or not (pin == selected or pinned == prior and pin["release"] == step["from_release"])
+                or local not in (target, {**target, "build": prior})):
+            raise ValueError("resume the exact same private MENY checkout continuation")
+        return record
+    prior = record["build"]
+    if (not history.get("checkout_retry") or prior["source_commit"] != source or pinned != prior
+            or target["build"]["source_commit"] in history["past_commits"] or local != {**target, "build": prior}
+            or pin["release"] != history["to_release"] or selected["release"] in {pin["release"], history["from_release"]}):
+        raise ValueError("use the original transferred MENY checkout and a new verified program")
+    receipts = continued_review(root, config, state, record, stop_ids, review_id)
+    transfer = {**history, "checkout_continuation": {
+        "from_build": prior, "from_release": pin["release"], "to_release": selected["release"], "review_request_id": review_id,
+        "receipts": receipts, "previous_transfer_sha256": dots.digest(dots.encoded(history)), "source_version": record["version"],
+        "source_publication": record["publication"], "source_checkpoint": record["checkpoint"]["sha256"]}}
+    validate_transfer({**record, "version": record["version"] + 1, "build": target["build"], "program_transfer": transfer},
+                      journal.open_snapshot(record["checkpoint"]))
+    private = journal.Journal(root, record)
+    private.publish("ready", build=target["build"], program_transfer=transfer)
+    return private.record
+
+
 def select_current(root, pin_path, pin, selected, value):
     fields = {"library_file_id", "registration", "from_commit", "to_commit"}
-    dots.object_fields(value, fields | {"cart_recovery", "checkout_retry"}, fields)
-    if "checkout_retry" in value and "cart_recovery" in value:
+    modes = {"cart_recovery", "checkout_retry", "continue_checkout_retry"}
+    dots.object_fields(value, fields | modes, fields)
+    if len(modes & value.keys()) > 1:
         raise ValueError("select one exact original MENY operation for this program transfer")
     recovery = cart_recovery_input(value["cart_recovery"]) if "cart_recovery" in value else None
     retry = checkout_retry.retry_input(value["checkout_retry"]) if "checkout_retry" in value else None
+    continuation = None
+    if "continue_checkout_retry" in value:
+        continuation = value["continue_checkout_retry"]
+        fields = checkout_retry.IDS | {"original_executor_stopped", "review_request_id"}
+        dots.object_fields(continuation, fields, fields)
+        stop_ids = checkout_retry.retry_input({k: v for k, v in continuation.items() if k != "review_request_id"})
+        review_id = continuation["review_request_id"]
+        if not isinstance(review_id, str) or not journal.UUID.fullmatch(review_id):
+            raise ValueError("use the exact sealed MENY checkout review request UUID")
     old_commit, new_commit = value["from_commit"], value["to_commit"]
     if (not all(isinstance(v, str) and COMMIT.fullmatch(v) for v in (old_commit, new_commit))
             or old_commit == new_commit):
@@ -356,7 +496,11 @@ def select_current(root, pin_path, pin, selected, value):
         record = journal.read_record(root, target["file"], target["registration"])
         if any(record.get(key) != expected for key, expected in target.items() if key != "build"):
             raise ValueError("the selected private MENY file belongs to a different household")
-        if record["build"]["source_commit"] == old_commit:
+        if continuation is not None:
+            record = continue_checkout(root, config, state, record, target, local, pin, selected, old_commit, stop_ids, review_id)
+        elif "checkout_continuation" in record.get("program_transfer", {}):
+            raise ValueError("use the original verified MENY checkout continuation and its exact review")
+        elif record["build"]["source_commit"] == old_commit:
             previous = record["build"]
             history = record.get("program_transfer", {})
             past = [*history.get("past_commits", []), old_commit]

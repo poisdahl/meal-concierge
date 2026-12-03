@@ -1793,9 +1793,18 @@ file. The following fields identify the original receipt and permit.
    in the top-level `checkout_retry` field along with the original file,
    registration and the two full commit IDs. The conditional transfer
    preserves the used permit, its original receipt and issuing build.
-2. Check the delivery hold for the approved address and window. Renew that
-   same window through the ordinary delivery workflow if necessary. Start
-   `native-meny library-call` on the original root. Include the object in
+   If that transfer has already happened and the replacement preparation
+   needs a compatible program update, inspect its latest receipt. After
+   its executor stops, use `continue_checkout_retry` in place of
+   `checkout_retry`. Include the same four original fields and
+   `review_request_id` for the last registered replacement preparation.
+   Use the current issuing and newly selected commit IDs. The same-file
+   update retains the existing replacement opportunity. If local selection
+   is interrupted, repeat the identical transfer request.
+2. Check the delivery hold for the approved address and window. If MENY
+   still marks the same window as selected after its hold has expired,
+   [renew the selected window](#renew-a-selected-meny-delivery-window).
+   Start `native-meny library-call` on the original root. Include the object in
    `retry_stopped_checkout` alongside `command` in the Library envelope.
    Give `command` a fresh UUID and the native request
    `{"operation":"checkout","action":"prepare_native"}`.
@@ -2181,15 +2190,17 @@ the rendered picker with `delivery.list`. Select a calendar day tab only if
 it just displays its windows. Leave slot and confirmation controls untouched
 until the owner approves a specific reservation.
 
-If the original tab was retired and the original operations are settled, run
+Keep the original tab for a Library-registered household and for any pending
+same-window renewal. For an ordinary native household with settled operations,
+if the original tab was retired, run
 `clients/dots_session.py rebind-tab --root ORIGINAL_CORE_ROOT`. Supply the new
 `tab_id` in the same cloud browser, the retired `previous_tab_id` and
 `original_tab_retired: true`. Answer
 the fresh original-account and ordinary-cart observation frames as in
 [current MENY reads](#current-meny-reads-while-a-write-is-pending). A matching
 read keeps the original household and receipts and leaves item writes disabled.
-Review delivery again on the newly bound tab. If an expired delivery frame is
-still pending and the original tab is retired, include `delivery_recovery`
+Review delivery again on the newly bound tab. If an initial window selection
+has an expired frame still pending when its tab is retired, include `delivery_recovery`
 with the exact `review_id` and `review_digest`. The new tab only reads the
 original account, picker and cart until the original attempt is reconciled.
 Supply `owner_accepted_unknown: true` inside `delivery_recovery` only when the
@@ -2261,6 +2272,60 @@ window is absent before an inactive ending.
    ordinary-cart fingerprints plus `authenticated: true` and `new_cart: true`.
    Verify the original account again after the reads.
 
+#### Renew a selected MENY delivery window
+
+MENY can keep showing the selected time after the reservation expires.
+Check the original signed-in calendar, cart and checkout for a current
+countdown or expiry. If the slot is available and unselected, use ordinary
+`delivery.prepare` and `delivery.select` as above.
+
+For a still-selected slot, use `delivery.prepare` with the original
+`slot_ref` and `renew_selected:true`. The `read_meny_delivery_renewal`
+frame checks the original account, address, cart and exact priced calendar
+row. The selected row must match the single enabled **Behold levering …**
+control, down to the date and times. Report competing or missing controls
+before authorizing a click. Return the observed `source_url`, authenticated
+ordinary-cart state, account and address hashes, `dialog_count`,
+`selected_count`, `selected_slot_ref`, `selected_calendar_label`,
+`keep_controls` and `confirm_count`. Each keep control includes its
+visible label, enabled state and whether it is unobscured. If the picker
+shows no expiry, use `hold_expires_at:null`. The shopper can verify a
+previously witnessed expiry for this same checkout.
+
+Use the returned `review_id` and `review_digest` with `delivery.select`
+and `reservation_approved:true` when the owner has approved renewing
+that exact offer. If a Library-bound preparation stops after saving the
+review, inspect its original receipt. Once the executor has stopped,
+`library-finish` can recognize that exact unsubmitted preparation. Run a
+fresh `delivery.prepare` and verify its successful receipt before selection.
+The `renew_delivery_window` frame permits one click on
+the verified **Behold levering …** button. Leave the selected row in
+place. The original browser reports what it actually did before the frame
+expires.
+
+Immediately after acknowledging the click, read the current hold on
+`/varer` or `/kassen` before opening the picker again. The
+`read_meny_delivery_hold` frame takes the signed-in account and address
+hashes, ordinary-cart state, source URL and exact slot reference. In
+`hold`, report `status:"active"` with the displayed `expires_at` or
+the actual countdown in `remaining_seconds`. If MENY explicitly shows an
+expired hold, report `status:"expired"` and its displayed `expires_at`.
+Use `status:"not_shown"` when the page supplies neither. The runner saves a
+timestamped observation before checking the picker, address, price and cart.
+After an interruption, use the original review and `delivery.reconcile`
+for readback. A `delivery_hold_observed` result includes the observed
+expiry and identifies a current or earlier read. Keep that original result
+with the checkout. Checkout takes a fresh reading of its own.
+
+If the original window disappears, the owner can accept archiving the
+original attempt with its dispatch unknown as described above. When
+`read_meny_delivery_hold` asks for `observe_current_selection:true`, report
+the actual current address and selected slot (or `null` for no selection).
+The shopper checks this against the calendar, header and cart on the original
+account. Preserve evidence of any conflicting active hold.
+
+#### Review checkout
+
 For checkout, `checkout.prepare` checks the current cart and selected home
 delivery. The `review_checkout` frame has `effect: "checkout_review"`. It can
 open the verified same-tab shop checkout and follow documented non-binding
@@ -2309,7 +2374,11 @@ takeover, use its private handoff on the original verified tab.
   a request is already pending, reconcile the same attempt before any
   further submission.
 
-1. Call `checkout.prepare_native`. Answer `review_meny_checkout` with the
+1. Open the ordinary cart on the original signed-in tab and let all item
+   rows render. During `checkout.prepare_native` and `checkout.submit_native`,
+   `get_cart` accepts a fresh read of the complete cart for up to 120 seconds
+   within the original command deadline. Read the rows when the frame arrives.
+   Call `checkout.prepare_native`. Answer `review_meny_checkout` with the
    same visible fields as `review_checkout`, plus `authenticated`,
    `account_sha256`, `hold_expires_at`, `submit_label`, and `item_lines`.
    Verify an active hold for that exact window. Use the merchant's expiration

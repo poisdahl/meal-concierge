@@ -207,6 +207,8 @@ class Journal:
         action = (request["operation"], request.get("action"))
         if action in UNMETERED_HANDOFFS:
             raise ValueError("use the original witnessed merchant or wallet stage for a private handoff")
+        if action == ("delivery", "select"):
+            require_sealed_renewal(self.root, self.record, request)
         fields = {}
         if self.stopped_checkout is not None:
             fields["checkout_retry"] = dots_meny_checkout_retry.prepare(self.root, self.record, command, self.stopped_checkout)
@@ -228,12 +230,33 @@ class Journal:
     def check_checkout_retry(self, checkout_id, quote, orders, cart_sha256, binding):
         dots_meny_checkout_retry.check(self.record, checkout_id, quote, orders, cart_sha256, binding)
 
+    def retain_delivery_hold(self, pending):
+        prior = open_snapshot(self.record["checkpoint"])["transactions"].get(dots_meny_delivery.STATE_KEY) or {}
+        original = ("review_id", "review_digest", "review", "binding", "browser_binding_sha256",
+                    "dispatch_command_id", "call_id", "dispatch_emitted_at", "dispatch_expires_at")
+        request = _json(_read_file(self.root / "calls" / self.record["request_id"] / "intent.json", 65536))["input"]["request"]
+        if (self.record["phase"] not in {"permit", "command"} or request.get("operation") != "delivery"
+                or request.get("action") not in {"select", "reconcile", "accept_current"}
+                or any(request.get(k) != pending[k] for k in ("review_id", "review_digest"))
+                or any(k not in pending or prior.get(k) != pending[k] for k in original)
+                or not pending["review"].get("renewal") or pending.get("status") not in dots_meny_delivery.PENDING):
+            raise ValueError("retain a hold only on its exact witnessed pending MENY renewal")
+        self.publish(self.record["phase"], delivery_hold_evidence=pending["renewal_hold_observation"])
+
     def witness_checkout_review(self, review, binding):
         if self.record.get("checkout_retry"):
             from clients.dots_session import publish_native_record
             dots_meny_checkout_retry.check_review(self.record, review["checkout_id"], review["quote"], binding)
             publish_native_record(self.root / "calls" / review["checkout_id"] / "checkout-review.json",
                                   dots_meny_checkout_retry.review_witness(self.record, review))
+
+    def witness_delivery_review(self, review):
+        from clients.dots_session import publish_native_record
+        if (self.record["phase"] != "command" or self.record["permit"] is not None
+                or review["review_id"] != self.record["request_id"] or not review["review"].get("renewal")):
+            raise ValueError("witness only the renewal review prepared by the original read-only MENY command")
+        publish_native_record(self.root / "calls" / review["review_id"] / "delivery-review.json",
+                              dots_meny_checkout_retry.review_witness(self.record, review))
 
     def publish(self, phase, **fields):
         previous = self.record
@@ -595,6 +618,14 @@ def authorize_recovery(root, record, value, request, current):
             if (any(original_state.get(key) != prior[key] for key in ("dispatch_command_id", "call_id", "dispatch_expires_at"))
                     or original_state.get("status") == "delivery_review"):
                 raise ValueError("the original issued delivery permit is absent from this copy")
+            if prior.get("review", {}).get("renewal"):
+                saved_hold = prior.get("renewal_hold_observation")
+                local_hold = original_state.get("renewal_hold_observation")
+                if (any(original_state.get(k) != prior.get(k) for k in ("review", "review_digest", "binding", "browser_binding_sha256", "dispatch_emitted_at"))
+                        or prior.get("status") == "dispatched" and original_state.get("acknowledged_at") != prior.get("acknowledged_at")
+                        or saved_hold is not None and (saved_hold != record.get("delivery_hold_evidence")
+                                                       or local_hold is not None and local_hold != saved_hold)):
+                    raise ValueError("the witnessed MENY renewal, original acknowledgement or hold observation differs from this copy")
         if request["action"] == "cancel_reconcile":
             witnessed = before["transactions"].get(dots_meny_cancellation.FRAME_KEY) or {}
             current_frame = transactions.get(dots_meny_cancellation.FRAME_KEY) or {}
@@ -653,6 +684,69 @@ def original_edit_draft(root, native, record, request, previous, current):
     return dots.digest(data) == previous["state_sha256"]
 
 
+def require_sealed_renewal(root, record, request):
+    saved = open_snapshot(record["checkpoint"])
+    review = saved["transactions"].get(dots_meny_delivery.STATE_KEY) or {}
+    if review.get("status") != "delivery_review" or not review["review"].get("renewal"):
+        return
+    identifier = review["review_id"]
+    intent = {"config_sha256": saved["config_sha256"], "input": {"request_id": identifier, "request": {
+        "operation": "delivery", "action": "prepare", "renew_selected": True, "slot_ref": review["review"]["window"]["slot_ref"]}}}
+    entry = saved["calls"].get(identifier, {})
+    if (request.get("review_id") != identifier or request.get("review_digest") != review["review_digest"]
+            or entry.get("ok") is not True or entry.get("intent_sha256") != dots.digest(dots.encoded(intent))):
+        raise ValueError("prepare a fresh, successfully sealed MENY delivery renewal review before selection")
+    raw = _read_file(root / "calls" / identifier / "result.json", 8 * 1024 * 1024)
+    output = _json(raw)
+    seal = output.pop("native_library_ending", {})
+    if (dots.digest(raw) != entry.get("result_sha256") or seal.get("registration") != record["registration"]
+            or seal.get("request_id") != identifier or seal.get("result_sha256") != dots.digest(dots.encoded(output))
+            or dots.encoded(output) != dots.encoded({"ok": True, "result": dots_meny_delivery.view(review)})):
+        raise ValueError("the native MENY delivery renewal review has no matching original private ending")
+
+
+def interrupted_delivery_review(root, native, record, request, entry, previous, current):
+    key = dots_meny_delivery.STATE_KEY
+    review = current["transactions"].get(key) or {}
+    body = review.get("review") or {}
+    slot = body.get("window", {}).get("slot_ref")
+    identifier = record["request_id"]
+    expected = {"operation": "delivery", "action": "prepare", "slot_ref": slot, "renew_selected": True}
+    envelope = {"request_id": identifier, "request": expected}
+    digest = dots.digest(dots.encoded({"config_sha256": current["config_sha256"], "input": envelope}))
+    if (dots.encoded(request) != dots.encoded(expected)
+            or entry != {"operation": "delivery", "action": "prepare", "intent_sha256": digest}
+            or not isinstance(slot, str) or not body.get("renewal") or review.get("review_id") != identifier
+            or set(review) != {"status", "review_id", "review", "binding", "browser_binding_sha256", "review_digest", "expires_at"}
+            or review["status"] != "delivery_review" or review["binding"].get("selected") != slot
+            or (previous["transactions"].get(key) or {}).get("status") in dots_meny_delivery.PENDING
+            or any(previous["transactions"].get(k) for k in dots_meny_delivery.ORDINARY)):
+        return False
+    config = _read_file(root / "config.json", native.MAX_LINE)
+    _, state, active = native.load_bound_state(root, config, native.configuration(_json(config)))
+    binding = active["browser_binding"]
+    signed = {"review_id": identifier, "browser": binding, "review": body, "binding": review["binding"]}
+    if (review["browser_binding_sha256"] != dots.digest(dots.encoded(binding))
+            or review["review_digest"] != dots.digest(dots.encoded(signed))):
+        return False
+    try:
+        witnessed = _json(_read_file(root / "calls" / identifier / "delivery-review.json", 4096))
+    except FileNotFoundError:
+        return False
+    if witnessed != dots_meny_checkout_retry.review_witness(record, review):
+        return False
+    # Verify every original StateStore byte, including fields outside the archived transaction projection.
+    for checkpoint in (current, previous):
+        if key in checkpoint["transactions"]:
+            state[key] = checkpoint["transactions"][key]
+        else:
+            state.pop(key, None)
+        data = (json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
+        if dots.digest(data) != checkpoint["state_sha256"]:
+            return False
+    return True
+
+
 def finish_recorded_command(journal, native, stopped):
     record = journal.record
     identifier = record["request_id"]
@@ -689,6 +783,8 @@ def finish_recorded_command(journal, native, stopped):
                             and dots_meny_checkout_retry.interrupted_review(journal.root, native, record, request, previous, current)):
                         fields["checkout_retry"] = {**record["checkout_retry"], "incomplete_review": identifier}
                     elif not ((action in READ_ONLY_COMMANDS or unchanged_preparation) and current["transactions"] == previous["transactions"]
+                              or action == ("delivery", "prepare") and interrupted_delivery_review(
+                                  journal.root, native, record, request, active, previous, current)
                               or action == ("orders", "change_begin") and original_edit_draft(journal.root, native, record, request, previous, current)
                               or action == ("cart", "accept_current") and interrupted_acceptance(journal.root, record, request, previous, current)):
                         raise ValueError("the original command has no verified ending; retain its private MENY journal")

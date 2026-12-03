@@ -253,7 +253,9 @@ the schedule. Reuse the same installed paths on its later turn. Check the
 destination for the actual result. For the separate native MENY interface,
 follow account binding and receipt recovery in `native_meny.guide`. Review an
 exact calendar window and obtain reservation approval before
-`delivery.select`. Use the verified MENY tab for `checkout.prepare_native`,
+`delivery.select`. For an expired hold whose window still shows as selected,
+follow **Renew a selected MENY delivery window** in the installed guide.
+Read back the new hold before checkout. Use the verified MENY tab for `checkout.prepare_native`,
 `submit_native`, `request_vipps` and `reconcile_native` as described in the
 installed MENY Vipps protocol. When Dots requires owner takeover, use the
 private handoff for the same verified checkout. Check the fresh exact merchant

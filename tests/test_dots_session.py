@@ -67,6 +67,12 @@ class DotsSessionTests(unittest.TestCase):
         if operation == "product_search":
             self.assertGreater(lifetime, product_window_minimum)
             self.assertLessEqual(lifetime, 120)
+        elif operation == "get_cart" and lifetime > 60:
+            intent = self.root / "calls" / frame["command_id"] / "intent.json"
+            request = json.loads(intent.read_bytes())["input"]["request"]
+            self.assertEqual(request["operation"], "checkout")
+            self.assertIn(request["action"], {"prepare_native", "submit_native"})
+            self.assertLessEqual(lifetime, 120)
         else:
             self.assertLessEqual(lifetime, 60)
         if operation == "verify_new_cart":
@@ -3336,6 +3342,47 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
               self.assertRaisesRegex(HouseholdError, "observation expired before submission")):
             checkout.submit(host, None, record, {"review_digest": "approved-digest", "approved_reservation_ore": 6900})
         host.dispatch_payment.assert_not_called()
+
+    def test_native_checkout_cart_read_can_finish_after_a_minute_within_its_original_deadline(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from clients import dots_session as session
+        from core import HouseholdError
+
+        self.quantity = 7
+        start = datetime.now(timezone.utc)
+        store = Mock()
+        store.read.return_value = {"native_config_sha256": session.dots.digest(session.dots.encoded(self.config))}
+        cases = (("checkout", "prepare_native", 180, None, 120), ("checkout", "submit_native", 180, None, 120),
+                 ("checkout", "prepare_native", 65, None, 65), ("checkout", "submit_native", 180, 63, 63),
+                 ("cart", "get", 180, None, 60), ("checkout", "reconcile_native", 180, None, 60))
+        for operation, action, command_end, call_end, expected_end in cases:
+            with self.subTest(operation=operation, action=action, command_end=command_end, call_end=call_end):
+                elapsed = 0
+                frames = []
+
+                def read_cart(deadline):
+                    nonlocal elapsed
+                    frame, = frames
+                    self.assertEqual((frame["operation"], frame["effect"], frame["arguments"]), ("get_cart", "read", {}))
+                    self.assertEqual(deadline, expected_end)
+                    self.assertEqual(datetime.fromisoformat(frame["expires_at"]), start + timedelta(seconds=expected_end))
+                    elapsed = 67
+                    return {"reply_to": frame["call_id"], "browser_binding": self.binding,
+                            "observed_at": (start + timedelta(seconds=elapsed)).isoformat(), "result": self.snapshot()}
+
+                host = session.NativeHost(store, self.config, SimpleNamespace(line=read_cart), str(uuid.uuid4()),
+                                          command_end, {"operation": operation, "action": action})
+                with (patch.object(session.time, "monotonic", side_effect=lambda: elapsed),
+                      patch.object(session, "datetime") as clock, patch.object(session, "emit", side_effect=frames.append)):
+                    clock.now.side_effect = lambda zone: start + timedelta(seconds=elapsed)
+                    if expected_end > 67:
+                        cart = host.call("get_cart", {}, deadline=call_end)
+                        self.assertEqual(cart["items"][0]["quantity"], 7)
+                    else:
+                        with self.assertRaisesRegex(HouseholdError, "lifetime changed"):
+                            host.call("get_cart", {}, deadline=call_end)
+                self.assertEqual(len(frames), 1)
 
     def test_first_native_checkout_history_has_a_bounded_full_page_read_before_a_fresh_quote(self):
         from types import SimpleNamespace
