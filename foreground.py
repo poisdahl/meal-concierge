@@ -383,18 +383,33 @@ def execute(options):
             directory = receipt_directory(state)
             if options.action == "receipt":
                 return receipt_view(read_receipt(directory, options.request_id), options.request_id)
+            if options.action in {"library-bind", "library-cart"}:
+                if plugin is None:
+                    raise ValueError("the Library cart test requires the original hosted Oda installation")
+                import hosted_oda_library
+                if options.action == "library-bind":
+                    hosted_oda_library.build_identity(build)
+                    return hosted_oda_library.bind(state, options.library_file_id, options.registration, plugin,
+                                                   sys.stdin.buffer, sys.stdout), 0
+                from on_demand import _json, _read_file
+                original_path(options.input)
+                invocation = _json(_read_file(options.input, cli.MAX_INPUT))
+                result = hosted_oda_library.run(state, options.request_id, invocation, plugin, build,
+                                                sys.stdin.buffer, sys.stdout)
+                return result, 0 if result["ok"] else 1
             if options.action == "tools":
                 guides = {"dots": str(SOURCE / "docs/dots.md"), "reference": str(SOURCE / "docs/reference.md"),
                           "maintenance": str(SOURCE / "docs/maintenance.md"), "runtime": str(SOURCE / "docs/runtime.md")}
                 if plugin is not None:
                     from hosted_oda import TOOLS as ODA_TOOLS
-                    from hosted_oda_cart import in_dot_workspace
+                    from hosted_oda_cart import LIBRARY_BINDING, in_dot_workspace
 
                     discovered = {"ok": True, "provider": "oda", "household": settings["household"], "build": build,
                                   "transport": "hosted_mcp", "plugin_id": plugin, "operations": sorted(ODA_TOOLS),
                                   **{f"{op}_actions": sorted(actions) for op, actions in ODA_TOOLS.items()},
                                   "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}
-                    if in_dot_workspace(state):
+                    library_bound = os.path.lexists(state / LIBRARY_BINDING)
+                    if in_dot_workspace(state) and not library_bound:
                         discovered.update({
                             "cart_write_command": "hosted-cart",
                             "delivery_reservation_command": "hosted-cart",
@@ -412,7 +427,19 @@ def execute(options):
                         })
                     else:
                         discovered["orders_actions"].remove("change_handoff")
-                        discovered["cart_write_unavailable"] = "Hosted Oda writes require state under /workspace/shared"
+                        discovered["cart_write_unavailable"] = "Full hosted-cart operations require state under /workspace/shared"
+                        if library_bound:
+                            from hosted_oda_cart import read_private
+                            binding = read_private(state / LIBRARY_BINDING)
+                            if binding["version"]:
+                                discovered["library_cart_command"] = "library-cart"
+                                discovered["library_cart_retired"] = binding["retired"]
+                            else:
+                                discovered["library_cart_setup"] = "library-bind"
+                        else:
+                            from hosted_oda_library import SEED
+                            discovered.update(library_cart_setup="library-bind", library_cart_seed=SEED)
+                        discovered["library_cart_scope"] = "one fixed product in an exclusive empty cart, add then remove"
                     return discovered, 0
                 from meny_public import ACTIONS as MENY_CATALOG_ACTIONS
 
@@ -475,6 +502,12 @@ def main():
     subparsers.add_parser("complete-hosted").add_argument("request_id", type=request_id)
     cart = subparsers.add_parser("hosted-cart", help="prepare and apply an approved hosted Oda cart, delivery or checkout operation")
     cart.add_argument("request_id", type=request_id)
+    bind = subparsers.add_parser("library-bind", help="pin the owner's private Library file for a scratch Oda cart test")
+    bind.add_argument("library_file_id")
+    bind.add_argument("--registration", help="reopen the original private file using its enrollment receipt")
+    library = subparsers.add_parser("library-cart", help="coordinate a reversible Oda cart test through the pinned Library file")
+    library.add_argument("request_id", type=request_id)
+    library.add_argument("--input", required=True, type=Path, help="private JSON file containing the cart action")
     native = subparsers.add_parser("native-meny", help="run the pinned MENY native-browser protocol")
     native.add_argument("native_action", choices=installed_dots.ACTIONS)
     native.add_argument("--root", type=Path, help="the separate native MENY root returned by tools")

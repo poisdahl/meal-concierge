@@ -23,6 +23,7 @@ REGISTRY_NAME = ".meal-concierge-oda-carts"
 ANCHOR_NAME = REGISTRY_NAME + "-identity.json"
 DOT_WORKSPACE = Path("/workspace/shared")
 BINDING_NAME = "hosted-oda-cart-binding.json"
+LIBRARY_BINDING = "hosted-oda-library-binding.json"
 GENERATION_NAME = "hosted-oda-cart-generation.json"
 ORDER_CHANGES = {"reduction": hosted_oda_reduction, "move": hosted_oda_move}
 FINISHED = ({"restored", "aborted", "reconciled_empty", "reconciled_baseline", "applied", "unchanged"}
@@ -73,6 +74,8 @@ def in_dot_workspace(state):
 
 
 def workspace_registry(state):
+    if os.path.lexists(state / LIBRARY_BINDING):
+        raise ValueError("use this household's original Library cart register")
     if not in_dot_workspace(state):
         raise ValueError("hosted Oda cart writes require a household in the retained Dot workspace")
     return DOT_WORKSPACE / REGISTRY_NAME
@@ -195,6 +198,10 @@ def supports_checkout_journal(target):
 
 def require_idle(state, *, target_program=None, check_target_later=False, activate_checkout=False):
     """Keep the issuing program selectable until its original cart is settled."""
+    if os.path.lexists(state / LIBRARY_BINDING):
+        if read_private(state / LIBRARY_BINDING).get("retired") is not True:
+            raise ValueError("settle the cart and retire the original Library register before changing its program")
+        return
     bound = os.path.lexists(state / BINDING_NAME) or os.path.lexists(state / GENERATION_NAME)
     if not bound and not state.is_relative_to(DOT_WORKSPACE):
         return
@@ -862,6 +869,30 @@ def write_record(ledger, authority, record, *, recovery_version=hosted_oda_deliv
     write_json(ledger, value)
 
 
+def advance_cart(record, value, key, locks):
+    action = value["action"]
+    if action == "observe":
+        observe(record, value, key, locks)
+    elif action == "observe_menu_search":
+        observe_menu_search(record, value, key, locks)
+    elif action == "select_menu":
+        select_menu(record, value["choices"], locks)
+    elif action == "approve_menu":
+        approve_menu(record, value, locks)
+    elif action == "acknowledge":
+        acknowledge(record, value)
+    elif action == "recheck" and record["status"] in NEEDS_RECOVERY | READBACK | {"added"}:
+        if record["status"] in READBACK:
+            record.pop("frame", None)
+        record["recovery_read"] = frame(record)
+    elif action == "observe_recovery":
+        observe_recovery(record, value, key)
+    elif action == "defer":
+        defer_maintenance(record)
+    else:
+        advance(record, action)
+
+
 def run(state, directory, operation_id, value, plugin, build):
     action = value.get("action") if isinstance(value, dict) else None
     checkout = hosted_oda_delivery.checkout
@@ -1025,26 +1056,8 @@ def run(state, directory, operation_id, value, plugin, build):
                     record["build"] = build
             else:
                 raise ValueError("observe the Oda retry from the installed build that issued its read frame")
-        elif action == "observe":
-            observe(record, value, saved["key"], locks)
-        elif action == "observe_menu_search":
-            observe_menu_search(record, value, saved["key"], locks)
-        elif action == "select_menu":
-            select_menu(record, value["choices"], locks)
-        elif action == "approve_menu":
-            approve_menu(record, value, locks)
-        elif action == "acknowledge":
-            acknowledge(record, value)
-        elif action == "recheck" and record["status"] in NEEDS_RECOVERY | READBACK | {"added"}:
-            if record["status"] in READBACK:
-                record.pop("frame", None)
-            record["recovery_read"] = frame(record)
-        elif action == "observe_recovery":
-            observe_recovery(record, value, saved["key"])
-        elif action == "defer":
-            defer_maintenance(record)
         else:
-            advance(record, action)
+            advance_cart(record, value, saved["key"], locks)
 
         dispatch = delivery_dispatch or (action == "observe" and record["status"] in WRITE_PHASES)
         owner_handoff_ready = action == "observe_delivery" and record["status"] == "checkout_owner_pending"

@@ -183,10 +183,11 @@ fresh read. The Dot uses the connection ChatGPT holds for this plugin.
 
 Install a **separate** external Oda home and program. Use the plugin ID from the
 connected entry’s ChatGPT `/plugins/<plugin_id>` page. The ID identifies the
-entry. Keep the original planning installation. Oda cart, checkout, delivery
-reservation and order changes require the Oda state under the canonical
-`/workspace/shared` on the Dot. Elsewhere, discovery reports
-`cart_write_unavailable` and lists the available MCP reads. Before a transaction,
+entry. Keep the original planning installation. Saved-menu shopping, checkout,
+delivery reservations and order changes use Oda state under the canonical
+`/workspace/shared` on the Dot. On a scratch-only computer, discovery lists
+the available MCP reads and a [one-product Library cart test](#one-product-cart-in-chatgpt-library)
+when the Dot can operate a private versioned file. Before a transaction,
 match the selected address ID from the attached app to the address edit link in
 the signed-in cloud browser and verify the approved ordinary cart or exact order.
 
@@ -820,6 +821,70 @@ The attached plugin supplies the mutation results, account markers and times.
 It exposes neither a cart selector nor a provider idempotency key here. This
 check is limited to one ordinary item in an initially empty cart. Checkout stays
 on Oda’s site.
+
+#### One-product cart in ChatGPT Library
+
+A Dot with writable task-local storage can use one private Library file for the
+one-product test above. This requires the **owner to designate one exclusive
+ordinary cart and one stable private Library file**. All other shoppers, Dots
+and installations must leave that cart alone until the test is settled. Library
+serializes replacements on the same file. Other files and merchant clients can
+act independently. Use the Dot's registered computer, its authenticated native
+Library tools and its attached official Oda connection throughout.
+
+1. On first use, create one unshared plain-text file in the owner's Library with
+   exactly the `library_cart_seed` returned by `tools`, including its original
+   whitespace. Pin the stable `library_file_id`. Use the real owner-approved
+   Oda account and match the selected address in the signed-in store. Check
+   that the ordinary new-order cart is empty and has no selected window.
+2. From the clean published commit, run the installed foreground command with
+   `library-bind LIBRARY_FILE_ID`. Keep that foreground process alive on the
+   cloud computer, using an interactive terminal or native bidirectional pipe.
+   Carry its successful enrollment receipt (file ID and registration) and the
+   canonical operation UUID in the original private setup context. The same
+   file can be reopened after total scratch loss using an independently verified
+   install of the exact source, dependencies, Python and interface versions and
+   `library-bind LIBRARY_FILE_ID --registration ORIGINAL_REGISTRATION`. This
+   reads the current registration. Never enroll a new file to recover a cart.
+3. Run `library-cart OPERATION_UUID --input /private/path/to/action.json` in
+   place of `hosted-cart` for each of the four steps under **Oda one-item test
+   cart**. Supply only that step's cart action in a private mode-0600 JSON
+   file. Process each Library request printed on stdout, then send one
+   compact JSON line back to the **same waiting process**.
+4. For `read_current_library_file`, read the **latest** version via the native
+   Library API for the exact pinned file. Write its returned bytes unchanged
+   to the generated `download_path`. Reply with `library_file_id`,
+   `version_id` as a decimal string and the `sha256` of those bytes.
+   For text returned inline, use the original unmodified UTF-8 text. A
+   preview, earlier attachment or cached candidate cannot establish the current
+   bytes. Stop if the native tool cannot return the complete file.
+5. For `replace_library_file`, upload the exact bytes at `upload_path` to
+   that stable ID with the printed integer `expected_current_version`. Finish
+   the native upload. Return the **finalization result** with `status`,
+   `library_file_id` and integer `current_version_number`. A staged content
+   `file_id` identifies an upload. Continue only on confirmed publication.
+   On the following read, download the latest version again from Library.
+   The runner checks the new revision and compares all bytes with its unique
+   proposal. The Dot attests to the native provider replies.
+6. Only the live process's **final** `dispatch:true` result authorizes the
+   exact Oda call before its deadline. No Library request or saved file
+   authorizes an Oda call. Supply the original mutation response and finish
+   each separate cart read, including the one after removal. Use the original
+   operation's `status` after a dropped reply or conflict. A pending write
+   requires its original Oda response. Follow the one-item `recheck` procedure
+   when it is missing. A still-running process can withdraw its own expired,
+   unissued permit. On `permit_expired_before_release`, repeat the indicated
+   pre-dispatch checks with fresh observations.
+
+An active registration keeps the issuing program selectable. After a verified
+terminal result, `{"action":"retire"}` permanently closes this file for writes
+and permits maintenance. The receipt remains readable. Preserve the original
+file and registration for later inspection. The private journal contains product
+and operation references, timestamps, status, build identity, and fingerprints
+of the connection, selected address context and original store responses. Keep
+it in the owner's private Library and avoid editing or sharing it. The separate
+checkout, delivery, saved-menu and order-change workflows require the canonical
+workspace.
 
 #### Oda reductions and delivery moves
 

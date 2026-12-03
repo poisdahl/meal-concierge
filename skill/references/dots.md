@@ -125,6 +125,16 @@ ChatGPT authorization for that original entry. Checkout uses the Dot's
 signed-in Oda cloud browser.
 
 If discovery returns `cart_write_unavailable`, use the listed Oda reads.
+For a reversible one-package test, `library_cart_setup` or `library_cart_command`
+opens the installed guide's **One-product cart in ChatGPT Library**. Confirm
+the exclusive ordinary Oda cart, the selected-address match, and one private
+stable file. Keep the original registration and operation UUID. Service each
+read and conditional finalization in the same running foreground process.
+Download the current version independently before and after replacement.
+Execute the attached Oda tool only on the resulting fresh `dispatch:true`.
+Preserve both original mutation responses and verify the empty unreserved
+cart after removal. If scratch disappears, reopen the original registration
+on the same clean program build and inspect the original operation.
 For new shopping installations, keep the Oda state and the source planning
 home and program beneath the canonical `/workspace/shared` on the Dot.
 

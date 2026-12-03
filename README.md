@@ -25,7 +25,9 @@ It runs on the computer hosting your agent. ChatGPT Dots can run meal planning
 and shopping lists on their own cloud computer through the foreground runner.
 For a new Dot, verify the saved menu and its receipt in a later task. If the
 Dot has only task-local storage, keep a private planning backup in its chat.
-[Continue a saved menu](docs/dots.md#recover-a-store-free-planning-household)
+[Continue a saved menu](docs/dots.md#recover-a-store-free-planning-household).
+For an exclusive empty Oda cart, a Dot can use one private versioned Library
+file to add and remove one package. [Test an Oda cart on a scratch-only Dot](docs/dots.md#one-product-cart-in-chatgpt-library)
 
 [Install](#installation) · [First use](#first-use) ·
 [Update](#update-meal-concierge) · [Recipe collection](#add-or-update-the-recipe-collection) ·
