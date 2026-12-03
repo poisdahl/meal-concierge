@@ -109,7 +109,11 @@ this installation to its reported official Oda plugin. Use the discovered
 cart, catalog, delivery and order read actions in `guides.dots`. Start with
 `call` and the exact read request.
 Invoke only the emitted tool in the attached plugin. Run `complete-hosted
-REQUEST_UUID` with the structured reply on stdin. For a `cart.get` read in
+REQUEST_UUID` with the structured reply on stdin. Use `reply_result_field`
+when present for the main result. For `get_delivery_slots`, put the complete
+response in `delivery` and echo the requested `arguments`. An incorrectly
+wrapped response can be corrected with the same UUID and original observation
+time before expiry. For a `cart.get` read in
 `awaiting_hosted_read`, copy only the fields listed in `reply_projection.cart`
 into `cart`. For older frames, use the five fields from the installed guide.
 Complete the read on the build that issued it. The response and observation time

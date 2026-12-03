@@ -260,7 +260,11 @@ the current Oda delivery context. Use `orders.list` to read recent order
 summaries, then `orders.get` or `orders.track` with the exact `order_id` from
 the list. Echo the frame’s exact `arguments` and put the structured response
 in `delivery` or `orders`, respectively, when completing the original request.
-Each call has a new request ID.
+The frame names the response field in `reply_result_field`. For example, pass
+the entire `get_delivery_slots` result, including `deliveryDate` and `slots`,
+in `delivery`. If the wrapper was rejected, use the original response and its
+actual observation time to correct `complete-hosted` before the frame expires.
+Use a new UUID for each new foreground read request.
 `orders.track` reports the status supplied by the Oda plugin. Keep the results
 in the owner’s chat. The receipt stores request fingerprints and metadata.
 These private fingerprints may be guessable for short order IDs or queries.

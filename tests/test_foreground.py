@@ -503,6 +503,7 @@ class HostedOdaForegroundTests(unittest.TestCase):
         request = {"operation": "delivery", "action": "list", "date": day, "response_view": "agent"}
         frame = self.begin(request)[0]["hosted_request"]
         self.assertEqual(frame["tool"], "get_delivery_slots")
+        self.assertEqual(frame["reply_result_field"], "delivery")
         self.assertEqual(frame["arguments"], {"delivery_date": day})
         binding = {key: frame[key] for key in ("read_id", "plugin_id", "tool", "arguments")}
         binding["observed_at"] = datetime.now(timezone.utc).isoformat()
@@ -512,7 +513,11 @@ class HostedOdaForegroundTests(unittest.TestCase):
             self.finish({**binding, "delivery": {"deliveryDate": day, "slots": [{"isFull": True}]}})
         slot = {"id": 22, "openDatetime": f"{day}T11:00:00+01:00", "closeDatetime": f"{day}T12:00:00+01:00",
                 "price": "kr\u00a039", "isSelected": False, "isFull": False, "isUnavailable": False}
-        ending, code = self.finish({**binding, "delivery": {"deliveryDate": day, "slots": [slot]}})
+        provider_reply = {"deliveryDate": day, "slots": [slot]}
+        with self.assertRaisesRegex(ValueError, "expected Oda success fields .*delivery"):
+            self.finish({**binding, "slots": provider_reply})
+        self.assertEqual(self.begin(request)[0]["status"], "incomplete")
+        ending, code = self.finish({**binding, frame["reply_result_field"]: provider_reply})
         self.assertEqual(code, 0, ending)
         self.assertEqual(ending["status"], "delivery_read")
         self.assertEqual(ending["result"]["slots"][0]["price_ore"], 3900)

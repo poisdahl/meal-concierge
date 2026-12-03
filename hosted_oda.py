@@ -352,7 +352,8 @@ def complete(frame, reply):
     elif field == "cart":
         result_shapes.append(common | {field})
     if not isinstance(reply, dict) or set(reply) not in result_shapes:
-        raise ValueError("expected one structured Oda read result or a hosted-unavailable ending")
+        fields = ", ".join(sorted(result_shapes[0]))
+        raise ValueError(f"expected Oda success fields ({fields}) or a hosted-unavailable ending")
     if any(reply[key] != frame[key] for key in ("read_id", "plugin_id", "tool")):
         raise ValueError("reply does not match the original hosted Oda request")
     observation = response_time(reply["observed_at"])

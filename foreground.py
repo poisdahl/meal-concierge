@@ -292,6 +292,7 @@ def hosted_call(directory, identifier, request, plugin, build, *, selection=None
               "source_sha256": build["source_sha256"],
               "build": {key: build.get(key) for key in ("source_commit", "release_tag", "source_modified")}}
     install.write_json(directory / f"{identifier}.json", record)
+    frame["reply_result_field"] = hosted_oda.PAYLOAD_FIELDS[tool]
     if tool == "get_cart":
         frame["reply_projection"] = {"cart": sorted(hosted_oda.CART_FIELDS)}
     return {"ok": True, "status": "awaiting_hosted_read", f"{request['operation']}_read": False, "hosted_request": frame,
