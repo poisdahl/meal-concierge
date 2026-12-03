@@ -3337,6 +3337,68 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
             checkout.submit(host, None, record, {"review_digest": "approved-digest", "approved_reservation_ore": 6900})
         host.dispatch_payment.assert_not_called()
 
+    def test_first_native_checkout_history_has_a_bounded_full_page_read_before_a_fresh_quote(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from clients import dots_meny_checkout as checkout, dots_session as session
+        from core import HouseholdError
+
+        start = datetime.now(timezone.utc)
+        observed = start + timedelta(seconds=75)
+        hold = start + timedelta(minutes=5)
+        request = {"operation": "checkout", "action": "submit_native", "review_digest": "approved",
+                   "approved_reservation_ore": 6900}
+        record = {"status": "checkout_review", "checkout_id": "synthetic-checkout", "review_digest": "approved",
+                  "quote": {"reservation_ore": 6900}, "tab": self.binding["tab_id"], "hold_expires_at": hold.isoformat()}
+        store = Mock()
+        store.read.return_value = {"native_config_sha256": session.dots.digest(session.dots.encoded(self.config))}
+        cases = ((200, 180, 7000, "checkout changed"), (65, 180, 6900, "lifetime changed"),
+                 (200, 74, 6900, "observation expired before submission"), (200, 76, 6900, None))
+        for remaining, approval_seconds, reservation, error in cases:
+            with self.subTest(command_seconds=remaining, approval_seconds=approval_seconds, reservation=reservation):
+                elapsed = 0
+                frames = []
+                approval_expires = start + timedelta(seconds=approval_seconds)
+                record["expires_at"] = approval_expires.isoformat()
+                review = {"quote": {"reservation_ore": reservation}, "hold_expires_at": hold.isoformat(), "observed_at": observed}
+
+                def reply(deadline):
+                    nonlocal elapsed
+                    frame, = frames
+                    self.assertEqual((frame["operation"], frame["effect"], deadline),
+                                     ("read_meny_checkout_history", "read", min(remaining, 120)))
+                    self.assertEqual(frame["arguments"], {"page": 1, "limit": 1000})
+                    elapsed = 75
+                    facts = {"source_origin": "https://meny.no", "source_path": "/trumf-profil/nettbutikk",
+                             "authenticated": True, "account_sha256": self.binding["account_sha256"], "ready": True,
+                             "order_ids": ["123456"], "empty_verified": False, "page": 1, "newest_first": True,
+                             "unfiltered": True, "rows_complete": True, "rendered_row_count": 1}
+                    return {"reply_to": frame["call_id"], "browser_binding": self.binding,
+                            "observed_at": (start + timedelta(seconds=elapsed)).isoformat(), "result": facts}
+
+                host = session.NativeHost(store, self.config, SimpleNamespace(line=reply), str(uuid.uuid4()), remaining, request)
+                host.last_cart = {"items": []}
+                with (patch.object(session.time, "monotonic", side_effect=lambda: elapsed),
+                      patch.object(session, "datetime") as clock, patch.object(checkout, "datetime", clock),
+                      patch.object(session, "emit", side_effect=frames.append),
+                      patch.object(checkout.handoff, "checkout", return_value=review) as quote,
+                      patch.object(host, "dispatch_payment") as dispatch):
+                    clock.now.side_effect = lambda zone: start + timedelta(seconds=elapsed)
+                    if error:
+                        with self.assertRaisesRegex(HouseholdError, error):
+                            checkout.submit(host, store, record, request)
+                        dispatch.assert_not_called()
+                    else:
+                        dispatch.return_value = {"status": "checkout_pending", "checkout_id": record["checkout_id"],
+                                                 "merchant": {"ending": "dispatched"}}
+                        checkout.submit(host, store, record, request)
+                        dispatch.assert_called_once()
+                        self.assertEqual(dispatch.call_args.args[4:6], ("merchant", "submit_meny_checkout"))
+                        self.assertEqual(dispatch.call_args.args[-1], approval_expires)
+                        self.assertEqual(dispatch.call_args.kwargs["payment_expires"], hold)
+                self.assertEqual(quote.call_count, int(remaining > 75))
+                self.assertEqual([frame["effect"] for frame in frames], ["read"])
+
     def test_native_meny_checkout_keeps_time_for_the_original_vipps_form(self):
         from unittest.mock import Mock, patch
 

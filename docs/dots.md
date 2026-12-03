@@ -2278,7 +2278,24 @@ takeover, use its private handoff on the original verified tab.
    `rows_complete:true`, the actual `rendered_row_count`, the ordered
    `order_ids`, and `empty_verified`. Include every status that appears on
    the ordinary signed-in page. Use an empty list only with positive
-   empty-history evidence.
+   empty-history evidence. Before the first submit, the Dot may open the
+   signed-in history in the original tab and let the first page load. When
+   the read frame arrives, verify its tab and account and read the currently
+   rendered, unfiltered rows at `/trumf-profil/nettbutikk`. Return to the
+   reviewed checkout on that tab for the fresh quote. This initial read
+   allows up to 120 seconds within the original command deadline.
+
+   If the history read expires, inspect the original command receipt and
+   checkout journal before navigating. Preserve the original gateway or
+   return tab for reconciliation if merchant or phone dispatch is uncertain.
+   Preload history again or use a new submit command UUID only after the
+   original executor has stopped and its verified read-only ending shows a
+   retained `checkout_review`, no merchant or phone permit and no pending
+   payment guard. For a Library-bound household, verify `ready` on the same
+   private file, the sealed `result.json` for the original command, and that
+   neither checkout stage was spent. If a stopped process left only an intent,
+   preserve the claim for recovery. Verify that the same approval and hold
+   still apply.
 3. The fresh `submit_meny_checkout` frame authorizes one native click before
    `expires_at`. Recheck the original account, tab, active hold, complete quote,
    and unique control on the reviewed shop page immediately before clicking.

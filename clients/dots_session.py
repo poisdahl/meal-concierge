@@ -789,9 +789,12 @@ class NativeHost:
                           and self.request.get("action") in {"ensure", "clear"})
         journal = getattr(self.reader, "journal", None)
         scheduled_cart = ordinary_write and journal is not None
-        reply_seconds = 120 if operation in {"get_delivery_slots", "product_search", "recipe_search",
-                                              "read_edit_receipt", "review_edit_checkout",
-                                              "review_checkout", "review_meny_checkout"} and not write else 60
+        submit_history = (self.request.get("operation") == "checkout" and self.request.get("action") == "submit_native"
+                          and operation == "read_meny_checkout_history" and arguments == dots_meny_checkout.HISTORY_ARGUMENTS)
+        full_page_read = submit_history or operation in {"get_delivery_slots", "product_search", "recipe_search",
+                                                         "read_edit_receipt", "review_edit_checkout",
+                                                         "review_checkout", "review_meny_checkout"}
+        reply_seconds = 120 if full_page_read and not write else 60
         if scheduled_cart:
             # The preceding acknowledged Library publication measures this runner's
             # storage route. Leave room for a slower CAS while preserving the
