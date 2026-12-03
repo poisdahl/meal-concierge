@@ -9,7 +9,7 @@
   <a href="#agent-support"><img src="assets/icons/codex.png" alt="Codex" title="Codex" width="48" height="48"></a>
   <a href="#agent-support"><img src="assets/icons/claude-code.png" alt="Claude Code" title="Claude Code" width="48" height="48"></a>
   <a href="#agent-support"><img src="assets/icons/grok-bot.png" alt="Grok Bot" title="Grok Bot" width="48" height="48"></a>
-  <a href="#set-up-with-a-chatgpt-dot"><img src="assets/icons/dots.png" alt="ChatGPT Dots" title="ChatGPT Dots" width="108" height="36"></a>
+  <a href="#set-up-with-a-chatgpt-dot"><img src="assets/icons/dots.png" alt="ChatGPT Dots" title="ChatGPT Dots" width="48" height="48"></a>
 </p>
 
 <p align="center">
