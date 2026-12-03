@@ -313,6 +313,8 @@ class LibraryCartTest(unittest.TestCase):
             return self.exchange(frame, stdin, stdout)
 
         scenarios = (
+            lambda j: j.update(current=None),
+            lambda j: j.update(current=None, history={self.operation: j["current"]}),
             lambda j: j["current"].update(owner="different"),
             lambda j: j["current"].update(menu={}),
             lambda j: j["current"].update(account="a" * 64),
@@ -321,6 +323,9 @@ class LibraryCartTest(unittest.TestCase):
             lambda j: j["history"].update({self.operation: j["current"]}),
             lambda j: j.update(retired=True),
             lambda j: j["current"].update(status="restored"),
+            lambda j: j["current"].update(recovery_observation={"observed_at": library.cart.now().isoformat(),
+                                                                "cart": "unexpected details"}),
+            lambda j: j["current"].update(withdrawn_before_release={"frame_id": "a" * 32, "extra": 2}),
         )
         for damage in scenarios:
             journal = deepcopy(prior)

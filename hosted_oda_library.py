@@ -100,6 +100,18 @@ def validate_record(record, journal):
     cart.verify_record(record)
     build_identity({**record["build"], "source_modified": False})
     status = record["status"]
+    if "recovery_observation" in record:
+        observation = record["recovery_observation"]
+        cart.require_fields(observation, ("observed_at", "cart"))
+        hosted_oda.response_time(observation["observed_at"])
+        if observation["cart"] not in {"empty_unreserved", "single_test_unit_unreserved", "other_cart"}:
+            raise ValueError("invalid Library recovery observation")
+    if "withdrawn_before_release" in record:
+        expired = record["withdrawn_before_release"]
+        cart.require_fields(expired, ("frame_id", "expires_at"))
+        if not re.fullmatch(r"[0-9a-f]{32}", str(expired["frame_id"])):
+            raise ValueError("invalid unissued Library cart frame")
+        hosted_oda.response_time(expired["expires_at"])
     add_received = status in {"added", "checking_remove", "awaiting_remove_response", "reconciled_empty",
                               "restored", *cart.READBACK, *cart.UNVERIFIED}
     remove_received = status in {"restored", "verify_remove", "remove_response_unverified"}
@@ -159,11 +171,18 @@ def open_checkpoint(binding, version, data):
             or (version == binding["version"] and binding.get("digest") != digest(data))):
         raise ValueError("the Library checkpoint differs from the original verified revision")
     validate_record(journal["current"], journal)
+    current = journal["current"]
+    if current is None:
+        empty_version = 2 if journal["retired"] else 1
+        if journal["account"] is not None or journal["history"] or version != empty_version:
+            raise ValueError("the Library register is missing its original cart operation")
+    elif current["operation_id"] in journal["history"]:
+        raise ValueError("the current Library operation is already archived")
     for operation, record in journal["history"].items():
         validate_record(record, journal)
         if not record or record["operation_id"] != operation or record["status"] not in ENDED:
             raise ValueError("invalid archived one-product Library cart operation")
-    if journal["retired"] and journal["current"] and journal["current"]["status"] not in ENDED:
+    if journal["retired"] and current and current["status"] not in ENDED:
         raise ValueError("the retired Library register still contains an unfinished operation")
     return journal
 
