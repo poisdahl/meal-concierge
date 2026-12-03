@@ -31,22 +31,28 @@ target. A separate test account can use its own cart and supported browser
 session. On an existing account, follow [starting a new MENY test](#starting-a-new-meny-test)
 before making a store change.
 
-Select the Dot’s registered cloud computer when the platform offers a choice.
-In that Dot task, run `pwd` in the cloud shell to confirm that it can execute
-commands. If the conversation shows the computer as offline or has no cloud
-shell, ask the Dot in that same private conversation to start a separate
-task on its own cloud computer and run the check there. Wait for the working
-directory returned by the shell. If neither task can execute the check, report
-that setup is waiting for cloud access. Resume with the selected commit when
-a task can run the check. If an earlier installation started, check its original
-paths and
+Find this Dot’s own registered cloud computer in the platform’s computer list.
+Even if the list shows it as offline, use the platform’s connect action with
+that computer’s exact registered ID. Keep the ID in the private conversation.
+Check that the connection reports the selected computer as attached, then run
+`pwd` through that connection to verify shell access.
+
+If the conversation has no computer tools, ask the Dot in the same private
+conversation to start a separate cloud task. Its initial shell can belong to
+a different environment. Inside that task, discover and connect to the Dot’s
+registered computer as above before checking paths or installing. If the
+registered computer still cannot execute the shell check, report that setup is
+waiting for access to it. Resume at the selected commit when connected. If an
+earlier installation started, check its original paths and
 [recover the interrupted attempt](runtime.md#recover-an-interrupted-attempt)
 before rerunning the installer.
 
-Check which workspace is actually mounted in that task. A task can expose
-only its private scratch directory. Store-free planning can run there. Save
-and deliver a verified private planning backup before ending a scratch-only
-task if the household should be used again.
+Check which workspace is actually mounted on the attached computer.
+The registered computer can lack `/workspace/shared` even when a delegated
+task has that directory in its initial shell. Store-free planning can use
+private writable scratch on the attached computer. Save and deliver a verified
+private planning backup before ending a scratch-only task if the household
+should be used again.
 
 Use a private owned directory in a cloud workspace that the Dot can reopen,
 such as `/workspace/shared/meal-concierge`, with separate directories for the
