@@ -1,10 +1,10 @@
-"""Select an installed build for a pre-shopping MENY registration or one fenced cart recovery."""
+"""Select an installed build for the original private MENY registration."""
 from contextlib import ExitStack
 import json
 import re
 import time
 
-from clients import dots, dots_meny_library as journal, dots_session as native
+from clients import dots, dots_meny_checkout_retry as checkout_retry, dots_meny_library as journal, dots_session as native
 import hosted_oda_library as library
 import install
 from on_demand import _json, _read_file
@@ -19,7 +19,7 @@ OPERATION_ID = re.compile(r"[0-9a-f]{32}")
 def validate_transfer(record, checkpoint):
     transfer = record["program_transfer"]
     keys = {"from_build", "from_release", "to_release", "past_commits", "receipt_commits"}
-    dots.object_fields(transfer, keys | {"cart_recovery"}, keys)
+    dots.object_fields(transfer, keys | {"cart_recovery", "checkout_retry"}, keys)
     previous = library.build_identity({**transfer["from_build"], "source_modified": False})
     past = transfer["past_commits"]
     receipts = transfer["receipt_commits"]
@@ -33,15 +33,26 @@ def validate_transfer(record, checkpoint):
             or any(not journal.UUID.fullmatch(identifier) or (commit is not None and commit not in past)
                    for identifier, commit in receipts.items())):
         raise ValueError("the original private MENY program transfer could not be verified")
+    if "checkout_retry" in transfer:
+        stop = transfer["checkout_retry"]
+        checkout_retry.validate_original(stop, record, checkpoint)
+        if any(receipts.get(stop[key]) != previous["source_commit"] for key in ("original_request_id", "checkout_id")):
+            raise ValueError("the private stopped MENY checkout was not issued by the transferred build")
     if "cart_recovery" in transfer:
         proof = transfer["cart_recovery"]
+        cart_issuer = previous["source_commit"]
+        if "checkout_retry" in transfer:
+            # The preceding transfer already verified and retired this earlier cart add.
+            if len(past) < 2 or "cart_recovery_ending" not in record:
+                raise ValueError("restore the prior completed MENY cart recovery before a checkout transfer")
+            cart_issuer = past[-2]
         fields = {"original_request_id", "operation_id", "call_id", "batch_sha256", "intent_sha256",
                   "result_sha256", "original_publication"}
         dots.object_fields(proof, fields, fields)
         if (not journal.UUID.fullmatch(str(proof["original_request_id"])) or not OPERATION_ID.fullmatch(str(proof["operation_id"]))
                 or not journal.UUID.fullmatch(str(proof["call_id"])) or any(not journal.HEX.fullmatch(str(proof[k]))
                     for k in ("batch_sha256", "intent_sha256", "result_sha256", "original_publication"))
-                or receipts.get(proof["original_request_id"]) != previous["source_commit"]):
+                or receipts.get(proof["original_request_id"]) != cart_issuer):
             raise ValueError("the recovery transfer does not identify one original registered MENY cart addition")
         original = checkpoint["calls"].get(proof["original_request_id"], {})
         attempt = checkpoint["cart_dispatch"].get(proof["batch_sha256"], {})
@@ -61,7 +72,8 @@ def validate_transfer(record, checkpoint):
                   "config_sha256": checkpoint["config_sha256"]}
         if (entry.get("ok") is not True or entry.get("operation") != "cart" or entry.get("action") != "accept_current"
                 or entry.get("intent_sha256") != dots.digest(dots.encoded(intent)) or not journal.HEX.fullmatch(str(ending["result_sha256"]))
-                or entry.get("result_sha256") != ending["result_sha256"]):
+                or entry.get("result_sha256") != ending["result_sha256"]
+                or "checkout_retry" in transfer and receipts.get(ending["request_id"]) != previous["source_commit"]):
             raise ValueError("the private MENY cart recovery has no exact successful native receipt")
 
 
@@ -106,6 +118,68 @@ def cart_recovery_input(value):
             or value["original_executor_retired"] is not True):
         raise ValueError("use the exact retired MENY add command and its cart operation ID")
     return value
+
+
+def stopped_checkout_history(root, config, state, record, retry):
+    from clients.dots_meny_cart_retirement import archived_singleton
+
+    proof = checkout_retry.original_stop(root, config, state, record, **retry)
+    saved = journal.open_snapshot(record["checkpoint"])
+    previous = record.get("program_transfer", {})
+    if ("checkout_retry" in previous or state.get("version") != native.STATE_VERSION or not native.native_household_idle(state)
+            or any(state.get(key) for key in ("protected_results", "protected_requests", "native_cart_legacy_reset",
+                                               native.TAB_REBIND, native.TAB_HISTORY))):
+        raise ValueError("only an idle original MENY household with one stopped checkout can change programs")
+    older_cart = previous.get("cart_recovery")
+    if older_cart and ("cart_recovery_ending" not in record or not archived_singleton(state, older_cart)):
+        raise ValueError("retain the exact completed earlier MENY cart recovery")
+    calls = saved["calls"]
+    if not all("result_sha256" in entry for entry in calls.values()):
+        raise ValueError("a MENY command without a verified ending prevents a program transfer")
+    issuers = original_receipt_commits(root, record, calls)
+    for identifier, entry in calls.items():
+        operation, action = entry["operation"], entry["action"]
+        if (operation, action or journal.DEFAULT_READ_ACTIONS.get(operation)) in journal.READ_ONLY_COMMANDS:
+            continue
+        request = _json(_read_file(root / "calls" / identifier / "intent.json", native.MAX_LINE))["input"]["request"]
+        if operation == "setup" and (action in (None, "show")
+                                     or request == {"operation": "setup", "action": "apply", "keep_current": True}):
+            continue
+        if issuers[identifier] is not None:
+            if (operation, action) == ("native_cart_policy", "set"):
+                native.validate_cart_policy(request, config)
+                continue
+            if (operation, action) == ("cart", "accept_current"):
+                if entry["ok"] is False and not entry["evidence"]:
+                    continue
+                if entry["ok"] is True and older_cart and dots.encoded(request) == dots.encoded(acceptance(older_cart)):
+                    continue
+            if ((operation == "cart" and action in {"ensure", "clear", "reconcile_change"})
+                    or (operation == "delivery" and action in {"prepare", "select", "reconcile", "accept_current"})
+                    or (operation, action) == ("checkout", "prepare_native")):
+                continue
+            if operation == "checkout":
+                # The sole consumed merchant stage belongs to the identified positive stop.
+                # Earlier history timeouts and negative observation commands issued no permit.
+                if (action == "submit_native" and identifier == retry["original_request_id"]
+                        or (action in {"submit_native", "inspect_pending", "reconcile_native", "review_unknown"}
+                            and entry["ok"] is False and not entry["evidence"])
+                        or (action == "reconcile_native" and request.get("checkout_id") == retry["checkout_id"]
+                            and entry["evidence"].get("recorded_status") == "checkout_not_submitted")):
+                    continue
+        raise ValueError("unrelated original MENY shopping history prevents the stopped checkout transfer")
+    for batch, attempt in saved["cart_dispatch"].items():
+        if older_cart and batch == older_cart["batch_sha256"]:
+            continue
+        frame = attempt.get("frame.json", {})
+        ack = attempt.get("ack.json", {})
+        origin = calls.get(frame.get("command_id"), {})
+        if (not ack or frame.get("batch_sha256") != batch or not journal.UUID.fullmatch(str(frame.get("call_id")))
+                or (origin.get("operation"), origin.get("action")) not in {("cart", "ensure"), ("cart", "clear")}
+                or any(ack.get(key) != frame.get(key) for key in ("command_id", "call_id"))
+                or "frame_sha256" in ack and ack["frame_sha256"] != frame.get("frame_sha256")):
+            raise ValueError("an unresolved MENY cart dispatch prevents the stopped checkout transfer")
+    return issuers, proof
 
 
 def cart_history_request(request, identifier, recovery, config):
@@ -244,8 +318,11 @@ def interrupted_acceptance(root, record, request, before, current):
 
 def select_current(root, pin_path, pin, selected, value):
     fields = {"library_file_id", "registration", "from_commit", "to_commit"}
-    dots.object_fields(value, fields | {"cart_recovery"}, fields)
+    dots.object_fields(value, fields | {"cart_recovery", "checkout_retry"}, fields)
+    if "checkout_retry" in value and "cart_recovery" in value:
+        raise ValueError("select one exact original MENY operation for this program transfer")
     recovery = cart_recovery_input(value["cart_recovery"]) if "cart_recovery" in value else None
+    retry = checkout_retry.retry_input(value["checkout_retry"]) if "checkout_retry" in value else None
     old_commit, new_commit = value["from_commit"], value["to_commit"]
     if (not all(isinstance(v, str) and COMMIT.fullmatch(v) for v in (old_commit, new_commit))
             or old_commit == new_commit):
@@ -280,7 +357,6 @@ def select_current(root, pin_path, pin, selected, value):
         if any(record.get(key) != expected for key, expected in target.items() if key != "build"):
             raise ValueError("the selected private MENY file belongs to a different household")
         if record["build"]["source_commit"] == old_commit:
-            calls, proof = transferable_history(root, config, state, record, recovery)
             previous = record["build"]
             history = record.get("program_transfer", {})
             past = [*history.get("past_commits", []), old_commit]
@@ -288,27 +364,41 @@ def select_current(root, pin_path, pin, selected, value):
                     or pin["release"] == selected["release"]
                     or history and history["to_release"] != pin["release"]):
                 raise ValueError("use the original issuing MENY pin and a newly selected verified program")
+            if retry is not None:
+                issuers, stopped = stopped_checkout_history(root, config, state, record, retry)
+            else:
+                calls, proof = transferable_history(root, config, state, record, recovery)
+                issuers = original_receipt_commits(root, record, calls)
             transfer = {"from_build": previous, "from_release": pin["release"], "to_release": selected["release"],
-                        "past_commits": past, "receipt_commits": original_receipt_commits(root, record, calls)}
+                        "past_commits": past, "receipt_commits": issuers}
             if recovery is not None:
                 if transfer["receipt_commits"].get(proof["original_request_id"]) != old_commit:
                     raise ValueError("only the exact original registered MENY add can transfer for recovery")
                 transfer["cart_recovery"] = proof
+            if retry is not None:
+                if "cart_recovery" in history:
+                    transfer["cart_recovery"] = history["cart_recovery"]
+                transfer["checkout_retry"] = stopped
+                validate_transfer({**record, "build": target["build"], "program_transfer": transfer},
+                                  journal.open_snapshot(record["checkpoint"]))
             private = journal.Journal(root, record)
             private.publish("ready", build=target["build"], program_transfer=transfer)
             record = private.record
         else:
             transfer = record.get("program_transfer", {})
             previous = transfer.get("from_build", {})
-            proof = transfer.get("cart_recovery")
+            stopped = transfer.get("checkout_retry")
+            proof = transfer.get("cart_recovery") if stopped is None else None
             if (record["build"] != target["build"] or previous.get("source_commit") != old_commit
                     or transfer.get("to_release") != selected["release"]
+                    or (retry is None) != (stopped is None)
+                    or (stopped and any(stopped[key] != retry[key] for key in checkout_retry.IDS))
                     or (recovery is None) != (proof is None)
                     or (proof and any(proof[key] != recovery[key] for key in ("original_request_id", "operation_id")))
                     or not (pin == selected or (pinned == previous and pin["release"] == transfer.get("from_release")))
                     or local not in (target, {**target, "build": previous})):
                 raise ValueError("resume the original verified MENY program transfer with its exact commits")
-            if recovery is None:
+            if recovery is None and retry is None:
                 transferable_history(root, config, state, record, None)
             elif record["checkpoint"]["sha256"] != journal.snapshot(root)["sha256"]:
                 raise ValueError("restore the exact current MENY recovery checkpoint before repairing its local pin")

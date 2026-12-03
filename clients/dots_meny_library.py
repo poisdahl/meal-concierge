@@ -12,7 +12,7 @@ import sys
 import time
 import uuid
 
-from clients import dots, dots_meny_cancellation, dots_meny_checkout, dots_meny_delivery, dots_meny_edit
+from clients import dots, dots_meny_cancellation, dots_meny_checkout, dots_meny_checkout_retry, dots_meny_delivery, dots_meny_edit
 import hosted_oda_library as library
 from on_demand import _json, _read_file
 from runtime_ownership import file_lock
@@ -174,6 +174,8 @@ def read_record(staging, file_id, registration):
         raise ValueError("invalid linked MENY order receipt")
     library.build_identity({**record["build"], "source_modified": False})
     saved = open_snapshot(record["checkpoint"])
+    if "checkout_retry" in record:
+        dots_meny_checkout_retry.validate_retry(record, saved)
     if "pre_registration_requests" in record:
         original = record["pre_registration_requests"]
         if (not isinstance(original, list) or len(original) > MAX_COMMANDS
@@ -193,6 +195,7 @@ class Journal:
         self.root = root
         self.record = record
         self.recovery_checkpoint = None
+        self.stopped_checkout = None
         self.publication_seconds = 0.0
 
     def start(self, command):
@@ -204,8 +207,12 @@ class Journal:
         action = (request["operation"], request.get("action"))
         if action in UNMETERED_HANDOFFS:
             raise ValueError("use the original witnessed merchant or wallet stage for a private handoff")
-        if STAGES.get(action) in self.record["spent"]:
-            raise ValueError("this single-order MENY trial already issued that store or wallet stage")
+        fields = {}
+        if self.stopped_checkout is not None:
+            fields["checkout_retry"] = dots_meny_checkout_retry.prepare(self.root, self.record, command, self.stopped_checkout)
+        elif STAGES.get(action) in self.record["spent"]:
+            if not (action == ("checkout", "submit_native") and dots_meny_checkout_retry.admits_submit(self.record, request)):
+                raise ValueError("this single-order MENY trial already issued that store or wallet stage")
         if request["operation"] == "orders" and request.get("action", "list") not in {"list", "get"}:
             order = self.record.get("verified_order")
             transactions = open_snapshot(self.record["checkpoint"])["transactions"]
@@ -216,7 +223,17 @@ class Journal:
                     or "edit_id" in request and request["edit_id"] != edit.get("edit_id")):
                 raise ValueError("this test may change or cancel only its independently verified new MENY order")
         self.publish("command", request_id=command["request_id"], input_sha256=dots.digest(dots.encoded(command)),
-                     previous_request_id=self.record["request_id"] if self.recovery_checkpoint else None, permit=None)
+                     previous_request_id=self.record["request_id"] if self.recovery_checkpoint else None, permit=None, **fields)
+
+    def check_checkout_retry(self, checkout_id, quote, orders, cart_sha256, binding):
+        dots_meny_checkout_retry.check(self.record, checkout_id, quote, orders, cart_sha256, binding)
+
+    def witness_checkout_review(self, review, binding):
+        if self.record.get("checkout_retry"):
+            from clients.dots_session import publish_native_record
+            dots_meny_checkout_retry.check_review(self.record, review["checkout_id"], review["quote"], binding)
+            publish_native_record(self.root / "calls" / review["checkout_id"] / "checkout-review.json",
+                                  dots_meny_checkout_retry.review_witness(self.record, review))
 
     def publish(self, phase, **fields):
         previous = self.record
@@ -263,15 +280,28 @@ class Journal:
             permit.update(storage_prepared_at=frame["storage_prepared_at"], click_not_before=frame["click_not_before"])
         permit["frame_sha256"] = dots.digest(dots.encoded(frame))
         spent = self.record["spent"].copy()
+        fields = {}
         stage = None
         if frame["effect"] in {"merchant_submission", "vipps_phone_request", "order_cancellation"}:
             command = _json(_read_file(self.root / "calls" / frame["command_id"] / "intent.json", 65536))
             stage = command["input"]["request"]["operation"] + "_" + frame["effect"]
         if stage is not None:
+            next_stage = {"request_id": frame["command_id"], "call_id": frame["call_id"]}
             if stage in spent:
-                raise ValueError("this single-order MENY trial already issued that store or wallet stage")
-            spent[stage] = {"request_id": frame["command_id"], "call_id": frame["call_id"]}
-        self.publish("permit", permit=permit, spent=spent)
+                request = command["input"]["request"]
+                if (stage != dots_meny_checkout_retry.STAGE or not dots_meny_checkout_retry.admits_submit(self.record, request)
+                        or frame["operation"] != "submit_meny_checkout" or frame["command_id"] != self.record["request_id"]
+                        or request.get("action") != "submit_native" or request["checkout_id"] != frame["arguments"]["checkout_id"]
+                        or request.get("review_digest") != frame["arguments"].get("review_digest")
+                        or request.get("approved_reservation_ore") != frame["arguments"]["quote"].get("reservation_ore")
+                        or self.record.get("input_sha256") != dots.digest(dots.encoded(command["input"]))):
+                    raise ValueError("this single-order MENY trial already issued that store or wallet stage")
+                args = frame["arguments"]
+                self.check_checkout_retry(args["checkout_id"], args["quote"], args["before_orders"],
+                                          args["original_cart_sha256"], frame["browser_binding"])
+                fields["checkout_retry"] = {**self.record["checkout_retry"], "replacement": next_stage}
+            spent[stage] = next_stage
+        self.publish("permit", permit=permit, spent=spent, **fields)
         # The live ordinary-cart sender can durably withdraw its own never-emitted
         # frame after a confirmed publication, including after its window closes.
         if not scheduled_cart and (time.monotonic() >= deadline or datetime.now(timezone.utc) >= dots.timestamp(frame["expires_at"])):
@@ -397,6 +427,8 @@ def execute(root, action, value, reader, native):
     if recovering:
         fields |= {"original_request_id", "original_executor_stopped"}
     allowed = fields | ({"original_executor_stopped"} if action == "library-finish" else set())
+    if action == "library-call":
+        allowed.add("retry_stopped_checkout")
     dots.object_fields(value, allowed, fields)
     marker = binding(root, value["library_file_id"], value["registration"])
     if marker != _json(_read_file(root / MARKER, 4096)):
@@ -408,6 +440,9 @@ def execute(root, action, value, reader, native):
         if action == "library-inspect":
             return {"ok": True, "result": summary(record)}
         journal = Journal(root, record)
+        if "retry_stopped_checkout" in value:
+            dots_meny_checkout_retry.retry_input(value["retry_stopped_checkout"])
+            journal.stopped_checkout = value["retry_stopped_checkout"]
         if action == "library-finish":
             # Only seal an actual ending of the exact already witnessed command.
             # No native call, browser request or payment permission can be emitted here.
@@ -647,14 +682,17 @@ def finish_recorded_command(journal, native, stopped):
                     and current["cart_dispatch"] == previous["cart_dispatch"]):
                 intent = _json(_read_file(journal.root / "calls" / identifier / "intent.json", 65536))
                 from clients.dots_meny_upgrade import interrupted_acceptance
-                if (dots.digest(dots.encoded(intent["input"])) == record["input_sha256"]
-                        and ((action in READ_ONLY_COMMANDS or unchanged_preparation)
-                             and current["transactions"] == previous["transactions"]
-                             or action == ("orders", "change_begin")
-                             and original_edit_draft(journal.root, native, record, intent["input"]["request"], previous, current)
-                             or action == ("cart", "accept_current")
-                             and interrupted_acceptance(journal.root, record, intent["input"]["request"], previous, current))):
-                    journal.publish("ready")
+                if dots.digest(dots.encoded(intent["input"])) == record["input_sha256"]:
+                    request = intent["input"]["request"]
+                    fields = {}
+                    if (not unchanged_preparation and dots_meny_checkout_retry.incomplete_review(active, current["config_sha256"], identifier)
+                            and dots_meny_checkout_retry.interrupted_review(journal.root, native, record, request, previous, current)):
+                        fields["checkout_retry"] = {**record["checkout_retry"], "incomplete_review": identifier}
+                    elif not ((action in READ_ONLY_COMMANDS or unchanged_preparation) and current["transactions"] == previous["transactions"]
+                              or action == ("orders", "change_begin") and original_edit_draft(journal.root, native, record, request, previous, current)
+                              or action == ("cart", "accept_current") and interrupted_acceptance(journal.root, record, request, previous, current)):
+                        raise ValueError("the original command has no verified ending; retain its private MENY journal")
+                    journal.publish("ready", **fields)
                     return {"ok": True, "result": summary(journal.record)}
     if receipt.get("status") not in {"completed", "failed"}:
         raise ValueError("the original command has no verified ending; retain its private MENY journal")

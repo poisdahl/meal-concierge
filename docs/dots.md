@@ -39,10 +39,12 @@ task if the household should be used again.
 
 Use a private owned directory in a cloud workspace that the Dot can reopen,
 such as `/workspace/shared/meal-concierge`, with separate directories for the
-source checkout, program and household. For later Oda saved-menu shopping,
-place both the planning home and its program under the canonical
-`/workspace/shared`. Use an explicit home on every command.
-Avoid `/tmp` for anything needed between turns. Check the intended home and established
+source checkout, program and household. For Oda saved-menu shopping with
+the filesystem journal, keep the planning home and its program under the
+canonical `/workspace/shared`. On a scratch-only Dot, bind the planning home
+to the [ordinary Oda Library register](#ordinary-oda-shopping-with-a-private-library-file)
+and preserve its private planning backup. Use an explicit home on every command.
+Check the intended home and established
 Dot installation locations before creating one. If the existing home has the
 foreground runner, discover its tools and reuse it. For a requested update of
 an older store-free external installation, use the update procedure below. A legacy `dots_session.py`
@@ -115,6 +117,9 @@ and removed a real package. A separate installation later opened both
 original acknowledgements. The ordinary Library shopping register has
 installed-process coverage with synthetic store responses for saved-menu
 shopping, delivery review and a Vipps checkout that lost its response.
+A cloud test also wrote a synthetic order eligibility result to a real
+private Library file. A second, clean installation reopened that exact
+operation using the original private key and its latest verified checkpoint.
 
 The separate [MENY native-browser interface](#native-browser-requests-over-stdinstdout)
 supports native-browser reads and guarded cart changes where an operator can
@@ -985,9 +990,10 @@ and permits maintenance. The receipt remains readable. Preserve the original
 file and registration for later inspection. The private journal contains product
 and operation references, timestamps, status, build identity, and fingerprints
 of the connection, selected address context and original store responses. Keep
-it in the owner's private Library and avoid editing or sharing it. The separate
-checkout, delivery, saved-menu and order-change workflows require the canonical
-workspace.
+it in the owner's private Library and avoid editing or sharing it. For
+checkout, delivery, saved-menu shopping or order changes, use the ordinary
+Oda household with its canonical workspace or the
+[ordinary Oda Library register](#ordinary-oda-shopping-with-a-private-library-file).
 
 #### Oda reductions and delivery moves
 
@@ -1760,6 +1766,56 @@ configuration, state and command files. The recipe database, unrelated
 planning data, browser session and raw transcript stay out of this journal.
 Preserve the original native household for continued shopping.
 
+#### Continue after a verified merchant stop before the first click
+
+If the registered browser stopped before clicking the merchant payment
+control, inspect the original private file and native receipt. The
+successful `submit_native` receipt must say `checkout_not_submitted` and
+the original merchant ending must be `not_dispatched`. Check that the
+original executor stopped and has no queued click. Preserve the original
+tab and reconcile any uncertain merchant or phone action.
+
+One more attempt at the same authorized purchase can use this exact
+stopping evidence. Keep the original account, tab, root, registration and
+file. The following fields identify the original receipt and permit.
+
+```json
+{
+  "original_request_id": "ORIGINAL_SUBMIT_COMMAND_UUID",
+  "checkout_id": "ORIGINAL_CHECKOUT_ID",
+  "merchant_call_id": "ORIGINAL_MERCHANT_CALL_UUID",
+  "original_executor_stopped": true
+}
+```
+
+1. If the issuing program needs an update, run `native-meny
+   library-use-current --root ORIGINAL_ROOT` as above. Include the object
+   in the top-level `checkout_retry` field along with the original file,
+   registration and the two full commit IDs. The conditional transfer
+   preserves the used permit, its original receipt and issuing build.
+2. Check the delivery hold for the approved address and window. Renew that
+   same window through the ordinary delivery workflow if necessary. Start
+   `native-meny library-call` on the original root. Include the object in
+   `retry_stopped_checkout` alongside `command` in the Library envelope.
+   Give `command` a fresh UUID and the native request
+   `{"operation":"checkout","action":"prepare_native"}`.
+   If preparation stops after saving a review, inspect its original command.
+   With the executor stopped, `library-finish` can verify the isolated
+   read-only update. An incomplete review needs a fresh preparation and
+   a successful, sealed receipt before submission.
+3. Review the resulting `checkout_review` and its complete quote. Use the
+   new checkout ID, digest and approved reservation in the ordinary
+   `checkout.submit_native` flow. The original basket, signed-in order
+   history and complete purchase terms must still match. Read the final
+   quote on the loaded checkout page and return it promptly. Keep the
+   original browser and reply writer ready. When the verified permit
+   arrives, check the binding, terms, unique enabled control and remaining
+   time. Acknowledge an actual click immediately. The runner needs the
+   acknowledgement before the same deadline.
+   The register permits one replacement merchant stage. After any
+   interruption, inspect that exact attempt, including its phone stage
+   and merchant return, before another store action.
+
 ### Inspect an exact local MENY receipt
 
 When a reply is lost or the Dot reopens an older cloud workspace, look up
@@ -2237,8 +2293,10 @@ takeover, use its private handoff on the original verified tab.
 
 - If the host positively verifies that the merchant click was never issued
   and none is pending, return the frame’s pre-click stop result. When the runner
-  reports `checkout_not_submitted`, use the owner checkout review above and
-  recheck the original cart, delivery hold and quote.
+  reports `checkout_not_submitted`, check the original cart, delivery hold
+  and quote. A Library-bound test retains its spent permit. Use its
+  [verified pre-click stop procedure](#continue-after-a-verified-merchant-stop-before-the-first-click).
+  A household using the ordinary native protocol can use the owner checkout review above.
 - If MENY already opened the original Vipps form, keep the merchant
   submission. When the host verifies no phone click was issued or queued,
   answer any current `send_meny_vipps_request` frame with its exact

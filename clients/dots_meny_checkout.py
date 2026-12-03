@@ -132,6 +132,9 @@ def handle(host, store, request, command_id):
                     "review_digest": delivery.digest({
                         "checkout_id": command_id, "quote": quote, "account": context, "tab": tab,
                     })}
+        journal = getattr(getattr(host, "reader", None), "journal", None)
+        if journal is not None:
+            journal.witness_checkout_review(prepared, host.config["browser_binding"])
         payment.replace(store, STATE_KEY, record, prepared)
         return view(prepared)
     if not record or record["checkout_id"] != request["checkout_id"] or record["account"] != context:
@@ -205,11 +208,15 @@ def submit(host, store, record, request):
     admit_by = min(expires, latest_submit, reviewed["observed_at"] + timedelta(seconds=45))
     if now >= admit_by:
         raise HouseholdError("the fresh MENY checkout observation expired before submission")
+    cart_sha256 = cart_digest(host.last_cart)
+    journal = getattr(getattr(host, "reader", None), "journal", None)
+    if journal is not None:
+        journal.check_checkout_retry(record["checkout_id"], quote, original_orders, cart_sha256, host.config["browser_binding"])
     result = host.dispatch_payment(STATE_KEY, record, record["checkout_id"], "checkout_pending", "merchant",
                                    "submit_meny_checkout", {"url": CHECKOUT_URL, "control": payment.CHECKOUT_CONTROL,
                                     "checkout_id": record["checkout_id"], "review_digest": record["review_digest"],
                                     "quote": quote, "before_orders": original_orders,
-                                    "original_cart_sha256": cart_digest(host.last_cart)}, admit_by, payment_expires=hold)
+                                    "original_cart_sha256": cart_sha256}, admit_by, payment_expires=hold)
     if result["merchant"]["ending"] == "not_dispatched":
         return close_stopped_checkout(store, result)
     return view(result)

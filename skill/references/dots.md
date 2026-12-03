@@ -58,6 +58,12 @@ For a timed-out one-package add, keep the original guard and receipt.
 Use the guide's restricted recovery only after the owner accepts closing
 that operation and the original executor has stopped. Verify the fresh
 empty cart and the saved historical outcome before any new shopping.
+A successful `checkout_not_submitted` receipt with a timely merchant
+stop before the first click can support one more attempt at the same
+purchase. Follow **Continue after a verified merchant stop before the
+first click** in the installed guide. Keep the original private file,
+spent permit and receipt through the fresh checkout review. Inspect and
+reconcile an uncertain merchant or phone action on its original tab.
 A fresh store-free installation can read the exact historical command with
 `meny-library-receipt`. Keep all account and payment evidence private.
 
