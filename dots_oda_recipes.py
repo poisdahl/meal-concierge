@@ -7,6 +7,7 @@ import os
 import hosted_oda
 import install
 from core import HouseholdError, StateStore
+from dots_onboarding import ODA_PAIR_PENDING
 from on_demand import _private_directory, _read_file, _json
 from runtime_ownership import file_lock
 
@@ -122,7 +123,7 @@ def pair_status(home, state, build):
     from foreground import hosted_shopping_discovery
 
     if not os.path.lexists(home / PAIR):
-        return {"status": "unpaired"}
+        return {"status": "unpaired", "next": ODA_PAIR_PENDING}
     try:
         record = _json(_read_file(home / PAIR, 16384))
         with hosted_home(record["hosted"]["home"], build) as (remote, directory, _):
@@ -132,7 +133,7 @@ def pair_status(home, state, build):
             except (KeyError, OSError, TypeError, ValueError, RuntimeError):
                 shopping = {"cart_write_unavailable": "Recover the original Oda shopping journal"}
             return {"status": "verified", "request_id": record["cart_receipt"], "observed_at": cart["response"]["observed_at"],
-                    "shopping": shopping}
+                    "hosted_home": remote["home"], "plugin_id": remote["plugin"], "shopping": shopping}
     except (argparse.ArgumentTypeError, KeyError, OSError, TypeError, ValueError, RuntimeError):
         return {"status": "unavailable", "next": "Reopen the original private planning and hosted Oda homes on matching program releases and restore their original registration."}
 

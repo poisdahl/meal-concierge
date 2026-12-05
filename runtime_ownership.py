@@ -11,6 +11,7 @@ from pathlib import Path
 import socket
 import stat
 import subprocess
+import time
 
 
 @contextmanager
@@ -31,8 +32,12 @@ def effective_owner(uid=None, gid=None):
             os.setegid(old_gid)
 
 
+class OwnershipLockTimeout(RuntimeError):
+    """Another owner held the lock through the requested wait."""
+
+
 @contextmanager
-def file_lock(path, uid=None, gid=None, *, read_only=False):
+def file_lock(path, uid=None, gid=None, *, read_only=False, wait_seconds=0):
     path = Path(path)
     with effective_owner(uid, gid):
         if read_only:
@@ -44,11 +49,19 @@ def file_lock(path, uid=None, gid=None, *, read_only=False):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise RuntimeError('ownership lock is not a regular file')
-        try:
-            mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
-            fcntl.flock(fd, mode | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError(f'target already owned: {path}') from exc
+        mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if wait_seconds:
+                        raise OwnershipLockTimeout(f'target still owned: {path}') from exc
+                    raise RuntimeError(f'target already owned: {path}') from exc
+                time.sleep(min(0.1, remaining))
         yield
     finally:
         os.close(fd)

@@ -41,6 +41,27 @@ class NoStoreInstallTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(install.argparse.ArgumentTypeError):
                 install.oda_plugin_argument(value)
 
+    def test_personal_desktop_details_link_pins_only_the_named_entry(self):
+        plugin = 'plugin_asdk_app_' + 'a' * 32
+        uuid = '12345678-1234-4abc-8def-123456789abc'
+        page = 'app://-/plugins/dev-' + uuid.replace('-', '') + '@created-by-me-remote'
+        fields = ['directoryTab=personal', 'remoteMarketplaceName=created-by-me-remote',
+                  'pluginName=' + plugin, 'hostId=local']
+        link = page + '?' + '&'.join(fields)
+        for value in (link, link.replace(uuid.replace('-', ''), uuid), page + '?' + '&'.join(reversed(fields))):
+            self.assertEqual(install.oda_plugin_argument(value), plugin)
+        for value in (link.replace('app://-', 'https://example.com'), link.replace('app://-', 'app://user@-'),
+                      link.replace('/dev-', '/dot-'), link.replace('4abc', 'INVALID'),
+                      link.replace('@created-by-me', '@external'), link.replace('=created-by-me', '=other'),
+                      link.replace('personal', 'public'), link.replace('local', 'cloud'),
+                      link.replace('pluginName=', ''), link.replace('pluginName=', 'pluginName=%2F'),
+                      link.replace('5678', '567'), link.replace('4abc', '-4abc'), link.replace(plugin, plugin + 'a'),
+                      link.replace(plugin, 'plugin_fixture'), link.replace(plugin, 'plugin_asdk_app_' + 'g' * 32),
+                      link.replace('hostId=local', 'pluginName=plugin_asdk_app_second'), link + '#ignored',
+                      link + '&extra=1', link.replace('hostId=local', 'directoryTab=personal')):
+            with self.subTest(value=value), self.assertRaises(install.argparse.ArgumentTypeError):
+                install.oda_plugin_argument(value)
+
     def test_planning_install_can_carry_an_explicit_store_answer_without_connecting(self):
         args = self.install_arguments() + ['--initial-store-choice', 'mathem']
         with patch.object(sys, 'argv', args), patch.object(install, 'publish') as publish:
@@ -114,14 +135,17 @@ class NoStoreInstallTests(unittest.TestCase):
 
     def test_hosted_oda_is_browser_free_and_retains_binding_during_update(self):
         args = [value if value != 'none' else 'oda' for value in self.install_arguments()]
-        args += ['--oda-plugin', 'https://chatgpt.com/plugins/plugin_fixture_oda?directoryTab=personal']
+        plugin = 'plugin_asdk_app_' + 'a' * 32
+        link = ('app://-/plugins/dev-' + 'b' * 32 + '@created-by-me-remote'
+                '?directoryTab=personal&remoteMarketplaceName=created-by-me-remote&pluginName=' + plugin + '&hostId=local')
+        args += ['--oda-plugin', link]
         with patch.object(sys, 'argv', args), \
              patch.object(install, 'discover_browser_paths', side_effect=AssertionError('browser discovery')), \
              patch.object(install, 'publish') as publish:
             install.main()
         meta, _, _, settings = publish.call_args.args
         self.assertEqual(settings['provider'], 'oda')
-        self.assertEqual(install.hosted_oda_plugin(meta, settings), 'plugin_fixture_oda')
+        self.assertEqual(install.hosted_oda_plugin(meta, settings), plugin)
         self.assertEqual(set(meta['paths']), {'config', 'state', 'socket'})
         self.assertNotIn('browser_launch', meta)
 

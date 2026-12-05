@@ -499,7 +499,25 @@ def chatgpt_plugin_id(value):
     if re.fullmatch(CHATGPT_PLUGIN_ID, value):
         return value
     link = re.fullmatch(r'https://chatgpt\.com/plugins/(' + CHATGPT_PLUGIN_ID + r')/?(?:\?directoryTab=personal)?', value)
-    return link.group(1) if link else None
+    if link:
+        return link.group(1)
+
+    # Personal plugin details copied by the desktop app identify the attached
+    # entry in pluginName. The dev UUID in the route identifies its UI page.
+    desktop = re.fullmatch(
+        r'app://-/plugins/dev-(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})'
+        r'@created-by-me-remote\?([A-Za-z0-9_=&-]{1,256})', value)
+    if not desktop:
+        return None
+    fields = desktop.group(1).split('&')
+    if len(fields) != 4:
+        return None
+    fixed = {'directoryTab=personal', 'remoteMarketplaceName=created-by-me-remote', 'hostId=local'}
+    entry = set(fields) - fixed
+    if len(entry) != 1 or not fixed.issubset(fields):
+        return None
+    name = re.fullmatch(r'pluginName=(plugin_asdk_app_[0-9a-f]{32})', entry.pop())
+    return name[1] if name else None
 
 
 def oda_plugin_argument(value):

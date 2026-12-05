@@ -91,6 +91,8 @@ class DirectSearchTests(unittest.TestCase):
                 result = search_web(settings, 'linsegryte')
                 self.assertEqual(result['status'], 'unavailable')
                 self.assertFalse(result['searched'])
+                self.assertEqual(result['coverage'], 'none')
+                self.assertIn('ask before', result['next'])
                 firecrawl.assert_not_called()
 
     def test_malformed_success_is_not_no_matches(self):
@@ -394,6 +396,9 @@ class WebRecipeTests(unittest.TestCase):
                 'interpretation': interpretation})
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(imported['recipe']['source']['kind'], 'pasted_text')
+        self.assertEqual(imported['recipe']['source']['relationship'], 'original')
+        self.assertEqual(imported['recipe']['source']['title'], 'Soup')
+        self.assertEqual(imported['recipe']['source']['publisher'], 'www.matprat.no')
         self.assertEqual(imported['recipe']['source']['url'], url)
         self.assertEqual(imported['recipe']['source']['original']['url'], url)
         from recipe_selection import source_group
@@ -575,6 +580,111 @@ class WebRecipeTests(unittest.TestCase):
             self.plan([{'discovery_ref': imported['discovery_ref']}],
                 {'status': 'completed', 'settings_digest': self.scopes()['settings_digest']})
 
+    def host_read_request(self):
+        original = {"publisher": "Synthetic Kitchen", "title": "Carrot dinner",
+                    "url": "https://www.matprat.no/synthetic-host-read"}
+        return {"operation": "recipes", "action": "import", "source_kind": "transcript",
+                "storage_decision": DECISION, "web_discovery": True,
+                "search_context": self.scopes()["search_context"],
+                "transcript": {"kind": "host_web_transcript", "attribution": original,
+                    "pages": [{"page": 1, "text": "Carrot dinner\nServes 2\n200 g gulrot\nStek gulrøttene."}],
+                    "interpretation": {"name": "Carrot dinner", "language": "nb",
+                        "ingredients": [{"page": 1, "quote": "200 g gulrot"}],
+                        "steps": [{"page": 1, "quote": "Stek gulrøttene."}],
+                        "yield": {"page": 1, "quote": "Serves 2"}}}}
+
+    def test_host_read_publisher_attribution_and_exact_ref_reach_the_saved_menu(self):
+        from product_planner import menu_requirements
+        from recipe_selection import source_group
+
+        request = self.host_read_request()
+        with patch('recipe_operations.fetch_public_webpage') as fetch:
+            imported = self.app.handle(request)
+            fetch.assert_not_called()
+        recipe = imported['recipe']
+        self.assertEqual(source_group(recipe), 'web')
+        self.assertEqual(recipe['source']['relationship'], 'original')
+        self.assertIsNone(recipe['source']['url'])
+        self.assertIsNone(recipe.get('external_snapshot'))
+        self.assertEqual(imported['import_report']['source_context']['attribution_status'], 'declared')
+        self.assertEqual(imported['import_report']['source_context']['source_mode'], 'host_transcript')
+        reference = {'discovery_ref': imported['discovery_ref']}
+        with self.assertRaisesRegex(RecipeError, 'enabled source and assessed full storage'):
+            self.plan([reference], {'status': 'completed', **request['search_context']})
+        plan, _, _ = self.app._plan_menu({'week': '2026-W37', 'dates': ['2026-09-07'],
+                                          'portions': 4, 'candidates': [reference]})
+        saved = self.app.handle({'operation': 'menu', 'action': 'save', 'planner_handoff': plan['save_handoff']})
+        read = self.app.handle({'operation': 'menu', 'action': 'get', 'response_view': 'agent'})
+        self.assertEqual(read['menu_ref']['digest'], saved['menu']['digest'])
+        slot, = read['slots']['items']
+        self.assertEqual(slot['reference'], reference)
+        self.assertEqual(slot['portions'], 4)
+        self.assertEqual(slot['source']['kind'], 'host_web_transcript')
+        for key, val in request['transcript']['attribution'].items():
+            self.assertEqual(slot['source']['original'][key], val)
+        rows, unresolved = menu_requirements(saved['menu'])
+        self.assertEqual(unresolved, [])
+        self.assertEqual(rows[0]['quantity'], {'numerator': 400, 'denominator': 1})
+        self.assertEqual(self.app.recipes.search(), [])
+
+    def test_host_read_checks_scope_storage_attribution_and_quotes(self):
+        request = self.host_read_request()
+        self.assertEqual(self.app.handle({**request, 'storage_decision': None})['status'], 'storage_decision_required')
+        for decision in ({'storage': 'link_only'}, {**DECISION, 'basis': 'own_recipe'}):
+            with self.subTest(decision=decision), self.assertRaises(RecipeError):
+                self.app.handle({**request, 'storage_decision': decision})
+        for key, val in (('publisher', ''), ('title', 'Invented title'), ('url', 'https://other.example/carrot'),
+                         ('url', 'https://reader:pass@www.matprat.no/carrot'), ('url', 'http://www.matprat.no/carrot'),
+                         ('url', 'https://www.matprat.no/carrot?api_key=example')):
+            bad = deepcopy(request)
+            bad['transcript']['attribution'][key] = val
+            with self.subTest(key=key, val=val), self.assertRaises(RecipeError):
+                self.app.handle(bad)
+        bad = deepcopy(request)
+        bad['transcript']['interpretation']['steps'][0]['quote'] = 'Use a different method.'
+        with self.assertRaises(RecipeError):
+            self.app.handle(bad)
+        self.settings(enabled=False)
+        with self.assertRaisesRegex(RecipeError, 'stale'):
+            self.app.handle(request)
+        self.assertEqual(self.app.recipes.search(), [])
+
+    def test_limited_publisher_reads_report_unavailable_and_preserve_denials(self):
+        import socket
+        from recipe_import_sources import RecipeImportSourceError
+
+        request = {'operation': 'recipes', 'action': 'import', 'source_kind': 'url',
+                   'url': 'https://www.matprat.no/synthetic', 'web_discovery': True, 'storage_decision': DECISION}
+        oversized = b'<main><p>' + b'x' * 65537 + b'</p></main>'
+        for action in ('web_read', 'import'):
+            with self.subTest(action=action), patch('recipe_import_sources._get_bytes', return_value=(oversized, 'text/html')):
+                with self.assertRaisesRegex(RecipeError, 'source_read_unavailable.*suitability is unknown.*host_web_transcript'):
+                    self.app.handle({**request, 'action': action})
+        with patch('recipe_import_sources.socket.getaddrinfo', side_effect=socket.gaierror('synthetic DNS failure')):
+            with self.assertRaisesRegex(RecipeError, 'source_read_unavailable.*DNS'):
+                self.app.handle(request)
+        from recipe_import_sources import _PinnedConnection
+        import errno
+        import ssl
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
+        for error in [ConnectionRefusedError(), OSError(errno.ENETUNREACH, "offline"), TimeoutError(),
+                      ssl.SSLCertVerificationError(), PermissionError()]:
+            with (self.subTest(error=type(error).__name__), patch('recipe_import_sources._public_dns', return_value=addresses),
+                  patch('recipe_import_sources.socket.socket') as transport):
+                transport.return_value.connect.side_effect = error
+                with self.assertRaises(RecipeError) as failed:
+                    self.app.handle(request)
+                self.assertEqual("source_read_unavailable" in str(failed.exception),
+                                 not isinstance(error, (ssl.SSLError, PermissionError)))
+        with patch.object(_PinnedConnection, 'request'), patch.object(_PinnedConnection, 'getresponse', side_effect=TimeoutError()):
+            with self.assertRaisesRegex(RecipeError, 'source_read_unavailable.*response'):
+                self.app.handle(request)
+        for reason in ['public recipe URLs cannot resolve to nonpublic addresses', 'source request failed with HTTP 403']:
+            with patch('recipe_import_sources._get_bytes', side_effect=RecipeImportSourceError(reason)):
+                with self.assertRaises(RecipeError) as denied:
+                    self.app.handle(request)
+            self.assertEqual(str(denied.exception), reason)
+
     def test_semantic_ambiguity_is_rejected_before_web_discovery(self):
         for ingredient, step, error in (
                 ('200 g hummus', 'Fold in hummus from yesterday menu.', 'cross-meal'),
@@ -653,6 +763,9 @@ class WebRecipeTests(unittest.TestCase):
         self.assertEqual(requirements[0]['unit'], 'g')
         self.assertEqual(requirements[0]['quantity'], {'numerator': 400, 'denominator': 1})
         self.assertIn('https://www.matprat.no/synthetic-test', json.dumps(menu))
+        self.assertEqual(menu['dishes'][0]['source']['relationship'], 'original')
+        self.assertEqual(menu['dishes'][0]['source']['publisher'], 'www.matprat.no')
+        self.assertEqual(self.imported(web_discovery=False)['recipe']['source']['relationship'], 'user_supplied')
         self.assertIn('storage_decision', json.dumps(menu))
         self.assertEqual(self.app.recipes.search(), [])
 

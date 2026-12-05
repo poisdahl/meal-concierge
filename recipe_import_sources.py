@@ -13,6 +13,7 @@ interpretation remain in recipe_import_readers and the shared source parsers.
 
 from __future__ import annotations
 
+import errno
 import http.client
 from concurrent.futures import Future
 from datetime import datetime, timezone
@@ -29,7 +30,7 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from recipe_import_readers import (
     MAX_EXPORT_BYTES, MAX_RECORD_BYTES, MAX_RECORDS, MAX_WEBPAGE_BYTES, MAX_MEALIE_COVER_BYTES,
-    RecipeImportReaderError, _extract, _input_text, _json, _text, _url,
+    RecipeImportReaderError, RecipePageTextLimit, _extract, _input_text, _json, _text, _url,
     read_mealie_json, read_recipesage_export, read_webpage, source_candidate,
 )
 from recipe_libraries import (
@@ -55,6 +56,16 @@ _FIELD_NAMES = {
 
 class RecipeImportSourceError(ValueError):
     """Source retrieval is incomplete, incompatible or outside its boundary."""
+
+
+class _SourceReadLimited(RecipeImportSourceError):
+    """This transport could not read within its DNS, time or size bounds."""
+
+
+def _unreachable(exc: BaseException) -> bool:
+    # TLS, permission and malformed response errors need their own treatment.
+    return (isinstance(exc, (TimeoutError, ConnectionRefusedError, ConnectionResetError))
+            or getattr(exc, "errno", None) in {errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN})
 
 
 def _wire_json(value: Any) -> bytes:
@@ -94,7 +105,7 @@ def _public_dns(host: str, port: int, deadline: float) -> list:
     # The system resolver has no cancellation API. A timed-out worker may
     # finish only its lookup, and holds its slot until the resolver returns.
     if time.monotonic() >= deadline or not _PUBLIC_DNS_SLOTS.acquire(blocking=False):
-        raise RecipeImportSourceError("public source DNS unavailable within the deadline")
+        raise _SourceReadLimited("public source DNS unavailable within the deadline")
     result = Future()
 
     def resolve():
@@ -109,11 +120,13 @@ def _public_dns(host: str, port: int, deadline: float) -> list:
         threading.Thread(target=resolve, daemon=True).start()
     except RuntimeError as exc:
         _PUBLIC_DNS_SLOTS.release()
-        raise RecipeImportSourceError("public source DNS is unavailable") from exc
+        raise _SourceReadLimited("public source DNS is unavailable") from exc
     try:
         return result.result(timeout=max(0.0, deadline - time.monotonic()))
+    except socket.gaierror as exc:
+        raise _SourceReadLimited("public source DNS is unavailable") from exc
     except TimeoutError as exc:
-        raise RecipeImportSourceError("public source DNS timed out") from exc
+        raise _SourceReadLimited("public source DNS timed out") from exc
 
 
 class _PinnedConnection(http.client.HTTPConnection):
@@ -149,6 +162,7 @@ class _PinnedConnection(http.client.HTTPConnection):
                 if self._public_only and not _public_address(address[0]):
                     raise RecipeImportSourceError("public recipe URLs cannot resolve to nonpublic addresses")
             deadline = self._deadline
+            only_unreachable = True
             for family, socktype, protocol, _name, address in addresses:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -169,8 +183,11 @@ class _PinnedConnection(http.client.HTTPConnection):
                         self._transport = transport
                     self.sock = transport
                     return
-                except (OSError, ssl.SSLError):
+                except OSError as exc:
+                    only_unreachable &= _unreachable(exc)
                     transport.close()
+            if only_unreachable:
+                raise _SourceReadLimited("source connection is unreachable or timed out")
             raise RecipeImportSourceError("source connection or TLS verification failed")
         except (OSError, ValueError) as exc:
             if isinstance(exc, RecipeImportSourceError):
@@ -299,14 +316,17 @@ def _get_bytes(url: str, *, maximum: int, configured_origin: str | None = None,
         if response.headers.get("Content-Encoding", "identity").casefold() != "identity":
             raise RecipeImportSourceError("compressed source responses are unsupported")
         lengths = response.headers.get_all("Content-Length", [])
-        if lengths and (len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]) or len(lengths[0]) > 12 or int(lengths[0]) > maximum):
-            raise RecipeImportSourceError("source response size is invalid or too large")
+        if lengths:
+            if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,12}", lengths[0]):
+                raise RecipeImportSourceError("source response size is invalid")
+            if int(lengths[0]) > maximum:
+                raise _SourceReadLimited("source response is too large")
         chunks, size = [], 0
         deadline = connection._deadline
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RecipeImportSourceError("source response timed out")
+                raise _SourceReadLimited("source response timed out")
             if connection.sock is not None:
                 connection.sock.settimeout(remaining)
             chunk = response.read1(min(64 * 1024, maximum - size + 1))
@@ -314,7 +334,7 @@ def _get_bytes(url: str, *, maximum: int, configured_origin: str | None = None,
                 break
             size += len(chunk)
             if size > maximum:
-                raise RecipeImportSourceError("source response is too large")
+                raise _SourceReadLimited("source response is too large")
             chunks.append(chunk)
         if lengths and size != int(lengths[0]):
             raise RecipeImportSourceError("source response is incomplete")
@@ -324,6 +344,8 @@ def _get_bytes(url: str, *, maximum: int, configured_origin: str | None = None,
             raise RecipeImportSourceError("source response encoding is unsupported")
         return b"".join(chunks), content_type
     except (OSError, http.client.HTTPException, UnicodeError) as exc:
+        if _unreachable(exc):
+            raise _SourceReadLimited("source response is unreachable or timed out") from None
         raise RecipeImportSourceError("source response is unavailable or malformed") from None
     finally:
         timer.cancel()
@@ -357,6 +379,8 @@ def _firecrawl_page(url: str) -> bytes:
         addresses = socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)
         if not addresses or len(addresses) > 32 or any(not _public_address(a[4][0]) for a in addresses):
             raise RecipeImportSourceError("public recipe URLs cannot resolve to nonpublic addresses")
+    except _SourceReadLimited:
+        raise
     except (OSError, ValueError) as exc:
         raise RecipeImportSourceError("public recipe URL DNS is unavailable or nonpublic") from exc
     data = firecrawl_request("scrape", {"url": checked, "formats": ["rawHtml"],
@@ -377,15 +401,23 @@ def fetch_public_webpage(url: str, *, fetch_method: str = "direct") -> dict[str,
     Embedded contexts, images and links stay inert. Malformed JSON-LD returns an
     explicit structured_error with visible text requiring host interpretation.
     """
-    if fetch_method == "firecrawl":
-        raw = _firecrawl_page(url)
-    elif fetch_method == "direct":
-        raw, content_type = _get_bytes(url, maximum=MAX_WEBPAGE_BYTES, accept="text/html, application/xhtml+xml")
-        if content_type not in {"text/html", "application/xhtml+xml"}:
-            raise RecipeImportSourceError("public recipe source must return HTML")
-    else:
-        raise RecipeImportSourceError("fetch_method must be direct or firecrawl")
-    result = read_webpage(raw, source_url=url)
+    try:
+        if fetch_method == "firecrawl":
+            raw = _firecrawl_page(url)
+        elif fetch_method == "direct":
+            raw, content_type = _get_bytes(url, maximum=MAX_WEBPAGE_BYTES, accept="text/html, application/xhtml+xml")
+            if content_type not in {"text/html", "application/xhtml+xml"}:
+                raise RecipeImportSourceError("public recipe source must return HTML")
+        else:
+            raise RecipeImportSourceError("fetch_method must be direct or firecrawl")
+        result = read_webpage(raw, source_url=url)
+    except (_SourceReadLimited, RecipePageTextLimit) as exc:
+        raise RecipeImportSourceError(
+            f"source_read_unavailable ({exc}). The recipe's suitability is unknown. "
+            "Use the host's permitted public reader to open the exact publisher page. If the complete recipe "
+            "is visible, import its quoted text as a host_web_transcript with attribution and a storage decision. "
+            "Otherwise try another enabled source. Ask before filling a source shortfall with generated recipes."
+        ) from exc
     result["recipes"] = [_source_result(record, {"kind": "web", "url": url, "source_sha256": result["source_sha256"]})
                          for record in result["recipes"]]
     result["fetch_method"] = fetch_method

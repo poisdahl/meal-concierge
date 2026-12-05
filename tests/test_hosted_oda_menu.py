@@ -130,6 +130,18 @@ class HostedOdaMenuTests(unittest.TestCase):
                 fields["catalog"] = [{"observed_at": observed, "response": reply} for _, reply in searches]
         return fields
 
+    def test_fresh_root_search_keeps_the_saved_ingredient_and_original_query_receipts(self):
+        labels = ("Finrevet fersk ingefær", "revet gulrot", "malt ingefær", "revet ost")
+        context = {"requirements": [{"item": label, "requirement_id": str(i), "quantity": 1, "unit": "g"}
+                                    for i, label in enumerate(labels)]}
+        queries = menu.search_arguments(context)["queries"]
+        self.assertEqual(queries, ["ingefær", "gulrot", "malt ingefær", "revet ost"])
+        views = {query: {"scope": {"has_more": False}, "products": []} for query in queries}
+        self.assertEqual([row["ingredient"] for row in menu.candidates(context, views)], list(labels))
+        old_view = {"scope": {"has_more": True}, "products": []}
+        views["finrevet fersk ingefær"] = old_view
+        self.assertIs(menu.observed_ingredient(context["requirements"][0], views), old_view)
+
     def test_weekly_menu_one_review_and_write_across_search_batches(self):
         count = 64
         rows = [{"item": f"Fixture grain {i}", "quantity": 600, "unit": "g", "scalable": True}
@@ -851,6 +863,198 @@ class HostedOdaMenuTests(unittest.TestCase):
             self.step("select_menu", choices=self.choices)
         self.assertEqual(self.step("status"), original)
         self.assertEqual(self.step("abort")["status"], "aborted")
+
+    def priced_cart(self):
+        filled = cart_data({TOMATO: 2, PASTA: 1}, tomato_price=TOMATO_PRICE + 100)
+        lines = filled["groups"][0]["items"]
+        lines[0]["totalGrossAmount"] = amount(2 * (TOMATO_PRICE + 100) - 50)
+        net = 2 * (TOMATO_PRICE + 100) + PASTA_PRICE - 50 - 25 + 200
+        filled["totalGrossAmount"] = amount(net)
+        filled["totalBreakdown"].update(productDiscounts="-0.50", couponDiscount="-0.25",
+                                        surcharge="2.00", total=amount(net))
+        return filled
+
+    def added_at_changed_prices(self):
+        write = self.step("observe", **self.reads(self.pre_add(mode="keep")))
+        filled = self.priced_cart()
+        added = self.step("observe", **self.reads(self.ack(write, filled), data=filled))
+        self.assertEqual(added["status"], "added")
+        self.assertEqual(added["cart_price_review_start"], "review_cart_prices")
+        return filled
+
+    def test_price_review_uses_exact_accepted_cart_without_another_mutation(self):
+        filled = self.added_at_changed_prices()
+        original_id = self.identifier
+        self.identifier = str(uuid.uuid4())
+        with self.assertRaisesRegex(ValueError, "still owns"):
+            self.begin()
+        self.identifier = original_id
+        read = self.step("review_cart_prices")
+        facts = self.reads(read, data=filled)
+        with self.assertRaisesRegex(ValueError, "context changed"):
+            self.step("observe_cart_prices", **{**facts, "addresses": [{"id": 100, "isSelected": True}]})
+        for bad in (cart_data({TOMATO: 2}), cart_data({TOMATO: 1, PASTA: 1}),
+                    cart_data({TOMATO: 2, PASTA: 1}, grouped=True), {**filled, "deliverySlot": {"id": 42}}):
+            with self.assertRaisesRegex(ValueError, "products and quantities"):
+                self.step("observe_cart_prices", **self.reads(read, data=bad))
+        for field, bad_value in (("name", "Unreviewed"), ("description", "Premium, 400 g"), ("price", "unknown")):
+            bad = deepcopy(filled)
+            bad["groups"][0]["items"][0]["product"][field] = bad_value
+            with self.assertRaisesRegex(ValueError, "identities, packages or itemized prices"):
+                self.step("observe_cart_prices", **self.reads(read, data=bad))
+        bad = deepcopy(filled)
+        bad["groups"][0]["items"][0]["totalGrossAmount"] = "20.00"
+        with self.assertRaisesRegex(ValueError, "itemized prices"):
+            self.step("observe_cart_prices", **self.reads(read, data=bad))
+        review = self.step("observe_cart_prices", **facts)["cart_price_review"]
+        self.assertEqual(review["line_amount_basis"], "subtotal_after_product_discounts")
+        total = review["cart_payable_ore"]
+        self.assertEqual(total, 2 * (TOMATO_PRICE + 100) + PASTA_PRICE - 75 + 200)
+        self.assertEqual(self.step("status")["cart_price_review"], review)
+        for digest, price in (("0" * 64, total), (review["review_digest"], total + 1), (review["review_digest"], True)):
+            with self.assertRaisesRegex(ValueError, "exact cart payable"):
+                self.step("approve_cart_prices", review_digest=digest, approved_cart_total_ore=price)
+        def approve(review):
+            return self.step("approve_cart_prices", review_digest=review["review_digest"],
+                             approved_cart_total_ore=review["cart_payable_ore"])
+        approved = approve(review)
+        self.assertEqual([t["tool"] for t in approved["hosted_request"]["tools"]], list(cart.READ_TOOLS))
+        with self.assertRaisesRegex(ValueError, "changed after price approval"):
+            self.step("observe_cart_prices", **self.reads(approved, data=cart_data({TOMATO: 2, PASTA: 1})))
+        newer_read = self.step("review_cart_prices")
+        with self.assertRaisesRegex(ValueError, "different hosted Oda frame"):
+            self.step("observe_cart_prices", **self.reads(approved, data=filled))
+        newer = self.step("observe_cart_prices", **self.reads(newer_read, data=filled))["cart_price_review"]
+        with self.assertRaisesRegex(ValueError, "exact cart payable"):
+            approve(review)
+        with patch.object(cart, "now", return_value=hosted_oda.response_time(newer["expires_at"])), \
+                self.assertRaisesRegex(ValueError, "exact cart payable"):
+            approve(newer)
+        settled = self.step("observe_cart_prices", **self.reads(approve(newer), data=filled))
+        self.assertEqual((settled["status"], settled["dispatch"], settled["cart_price_review"]["approved"]),
+                         ("applied", False, True))
+        self.assertEqual(cart.read_private(self.registry / "ledger.json")["write_generation"], 1)
+        self.assertEqual(self.step("status")["cart_review"]["breakdown_ore"]["total"], total)
+        self.identifier = str(uuid.uuid4())
+        delivery_read = self.step("begin_delivery", slot_ref="oda:2027-01-04:4", authorized_addresses=self.addresses)
+        self.assertEqual(delivery_read["status"], "delivery_read")
+        self.step("abort")
+        self.identifier = str(uuid.uuid4())
+        undo = self.step("restore_menu", applied_operation_id=original_id)
+        with self.assertRaisesRegex(ValueError, "since the applied menu receipt"):
+            self.step("observe", **self.reads(undo, data=cart_data({TOMATO: 2, PASTA: 1})))
+        self.assertEqual(self.step("observe", **self.reads(undo, data=filled))["hosted_request"]["arguments"]["operations"],
+                         [{"productId": op["productId"], "quantity": -op["quantity"]} for op in
+                          cart.mutation_arguments(cart.read_private(self.registry / (original_id + ".json")), 1)["operations"]])
+
+    def test_existing_cart_price_acceptance_preserves_packages_and_original_inverse(self):
+        baseline = cart_data({OATS: 1, TOMATO: 1})
+        baseline["groups"][0]["items"][0]["product"]["description"] = "Oatmeal, 1 kg"
+        filled = cart_data({OATS: 1, TOMATO: 2, PASTA: 1}, oats_price=OATS_PRICE + 50)
+        filled["groups"][0]["items"][0]["product"]["description"] = "Oatmeal, 1 kg"
+        write = self.step("observe", **self.reads(self.pre_add_existing(baseline), data=baseline))
+        self.step("observe", **self.reads(self.ack(write, filled), data=filled))
+        read = self.step("review_cart_prices")
+        substituted = deepcopy(filled)
+        substituted["groups"][0]["items"][0]["product"]["description"] = "Sweet oats, 1 kg"
+        with self.assertRaisesRegex(ValueError, "identities, packages"):
+            self.step("observe_cart_prices", **self.reads(read, data=substituted))
+        review = self.step("observe_cart_prices", **self.reads(read, data=filled))["cart_price_review"]
+        check = self.step("approve_cart_prices", review_digest=review["review_digest"],
+                          approved_cart_total_ore=review["cart_payable_ore"])
+        self.assertEqual(self.step("observe_cart_prices", **self.reads(check, data=filled))["status"], "applied")
+        original, self.identifier = self.identifier, str(uuid.uuid4())
+        undo = self.step("restore_menu", applied_operation_id=original)
+        inverse = self.step("observe", **self.reads(undo, data=filled))["hosted_request"]["arguments"]["operations"]
+        self.assertCountEqual(inverse, [{"productId": TOMATO, "quantity": -1}, {"productId": PASTA, "quantity": -1}])
+
+    def test_matching_itemized_discounts_need_no_revised_merchandise_approval(self):
+        for lines_are_promotional in (False, True):
+            with self.subTest(lines_are_promotional=lines_are_promotional):
+                write = self.step("observe", **self.reads(self.pre_add(mode="keep")))
+                filled = cart_data({TOMATO: 2, PASTA: 1})
+                subtotal = 2 * TOMATO_PRICE + PASTA_PRICE
+                if lines_are_promotional:
+                    subtotal += 50
+                else:
+                    filled["groups"][0]["items"][0]["totalGrossAmount"] = amount(2 * TOMATO_PRICE - 50)
+                filled["totalGrossAmount"] = amount(subtotal - 50)
+                filled["totalBreakdown"].update(subtotal=amount(subtotal), productDiscounts="-0.50",
+                                                total=filled["totalGrossAmount"])
+                checked = self.step("observe", **self.reads(self.ack(write, filled), data=filled))
+                self.assertEqual((checked["status"], checked["dispatch"]), ("applied", False))
+                self.assertTrue(checked["cart_review"]["matches_itemized_discount"])
+                self.identifier = str(uuid.uuid4())
+
+    def test_reprice_cannot_settle_a_partial_restore_or_an_unverified_original_product(self):
+        filled = self.priced_cart()
+        for mode, partial, changed_product in (("keep", True, False), ("restore", False, False), ("keep", False, True)):
+            with self.subTest(mode=mode, partial=partial, changed_product=changed_product):
+                write = self.step("observe", **self.reads(self.pre_add(mode=mode)))
+                original = cart_data({TOMATO: 2}) if partial else deepcopy(filled)
+                if changed_product:
+                    original["groups"][0]["items"][0]["product"]["description"] = "2 kg"
+                receipt = self.ack(write, original)
+                actual = original if partial else filled
+                self.step("observe", **self.reads(receipt, data=actual))
+                if changed_product:
+                    with self.assertRaisesRegex(ValueError, "insufficient matching product evidence"):
+                        self.step("observe_cart_prices", **self.reads(self.step("review_cart_prices"), data=actual))
+                else:
+                    with self.assertRaisesRegex(ValueError, "complete saved-menu keep addition"):
+                        self.step("review_cart_prices")
+                self.step("observe_recovery", **self.reads(self.step("recheck")))
+                self.identifier = str(uuid.uuid4())
+
+    def test_old_price_receipt_remains_readable_and_eligible_for_cleanup(self):
+        filled = self.added_at_changed_prices()
+        path = self.registry / "ledger.json"
+        ledger = cart.read_private(path)
+        menu = ledger["current"]["menu"]
+        menu.pop("package_descriptions")
+        for key in ("cart_review", "add_reply_prices"):
+            # The first saved-menu journal had no separate quantity proof.
+            menu[key] = {name: value for name, value in menu[key].items()
+                         if name in ("currency", "line_amounts_ore", "breakdown_ore", "product_details_match",
+                                     "matches_review")}
+        install.write_json(path, ledger)
+        self.assertNotIn("cart_price_review_start", self.step("status"))
+        with self.assertRaisesRegex(ValueError, "complete saved-menu keep addition"):
+            self.step("review_cart_prices")
+        inverse = self.step("observe", **self.reads(self.step("remove"), data=filled))
+        restored = self.step("observe", **self.reads(self.ack(inverse, cart_data())))
+        self.assertEqual(restored["status"], "restored")
+
+    def test_same_size_replacement_label_at_quoted_price_requires_reconciliation(self):
+        write = self.step("observe", **self.reads(self.pre_add(mode="keep")))
+        filled = cart_data({TOMATO: 2, PASTA: 1})
+        altered = deepcopy(filled)
+        altered["groups"][0]["items"][0]["product"]["description"] = "Chilli-flavoured, 400 g"
+        result = self.step("observe", **self.reads(self.ack(write, filled), data=altered))
+        self.assertEqual(result["status"], "added")
+        self.assertFalse(result["cart_review"]["product_identity_match"])
+        self.assertFalse(result["cart_review"]["matches_review"])
+
+    def test_legacy_added_record_reprices_only_with_original_product_evidence(self):
+        filled = self.added_at_changed_prices()
+        path = self.registry / "ledger.json"
+        ledger = cart.read_private(path)
+        legacy = ledger["current"]["menu"]
+        legacy.pop("package_descriptions")
+        old_fields = {"currency", "line_amounts_ore", "breakdown_ore", "product_details_match",
+                      "quantities_match", "matches_review"}
+        for field in ("add_reply_prices", "cart_review"):
+            legacy[field] = {k: v for k, v in legacy[field].items() if k in old_fields}
+        install.write_json(path, ledger)
+        self.step("defer")
+        self.build["installed_runtime_sha256"] = "e" * 64
+        read = self.step("review_cart_prices")
+        with self.assertRaisesRegex(ValueError, "insufficient matching product evidence"):
+            self.step("observe_cart_prices", **self.reads(read, data=cart_data({TOMATO: 2, PASTA: 1})))
+        review = self.step("observe_cart_prices", **self.reads(read, data=filled))["cart_price_review"]
+        final = self.step("approve_cart_prices", review_digest=review["review_digest"],
+                          approved_cart_total_ore=review["cart_payable_ore"])
+        self.assertEqual(self.step("observe_cart_prices", **self.reads(final, data=filled))["status"], "applied")
 
     def test_keep_mode_checks_original_and_fresh_prices_and_preserves_cleanup(self):
         write = self.step("observe", **self.reads(self.pre_add(mode="keep")))

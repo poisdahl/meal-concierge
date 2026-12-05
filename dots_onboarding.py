@@ -1,6 +1,29 @@
 """Report what the planning household knows about its separately connected store."""
 
 
+ODA_RECIPE_BIND = "oda-recipes-bind --hosted-home PATH --receipt CART_READ_UUID"
+ODA_PAIR_PENDING = (
+    "Pairing with this planning household is pending. A cart read directly in the attached app confirms app access only. "
+    "Reopen the known hosted Oda home or follow tools.oda_setup for first enrollment. Use its installed cart get "
+    "receipt. If needed, issue cart get there, call the attached get_cart and finish complete-hosted with that "
+    "request UUID. In the planning home run "
+    + ODA_RECIPE_BIND + ". Add --enable-recipes when the owner has chosen Oda recipes."
+)
+ODA_RECIPE_SEARCH = (
+    "In the linked hosted home call catalog recipes with a query, run the attached recipe_search and finish "
+    "complete-hosted. Pass its request UUID and complete result to planning recipes oda_candidates as receipt "
+    "and catalog, then call recipes detail with each selected discovery_ref."
+)
+
+ODA_FIRST_SHOPPING_SETUP = (
+    "For an ordinary shopping request, reuse the verified account, cart and its original workspace or Library "
+    "journal. If this is known first enrollment for that cart, create the owner-only shopping file and retain "
+    "its recovery key separately in the household's approved private storage as part of setup. No separate "
+    "file-creation or routine cart-use question is needed. A fresh scratch directory cannot establish first "
+    "use or exclusive custody. If an existing journal, another shopper or the private recovery destination "
+    "is in doubt, resolve that specific issue before making changes."
+)
+
 ODA_LIBRARY_PENDING = (
     "For an unconfirmed first bind, check the original Library file's revision, its local registration "
     "and ownership marker, and any saved checkpoint. If the file is still the original version-zero seed "
@@ -25,6 +48,8 @@ def preference_question(current, schedule):
                  f"with {portions} {'portion' if portions == 1 else 'portions'} per dish.")
     enabled = schedule.get("enabled")
     weekly = f" The saved weekly planning schedule is {'on' if enabled else 'off'}." if isinstance(enabled, bool) else ""
+    if people != portions:
+        household += " You can set dinner servings to match the household size."
     return f"You chose {names[choice]}. {household}{weekly} Keep these settings or change them?"
 
 
@@ -69,7 +94,7 @@ def mathem_readiness(registration):
             "shopping_storage": {"status": storage}}
 
 
-def store_readiness(setup, oda_status, mathem_status=None):
+def store_readiness(setup, oda_status, mathem_status=None, *, oda_recipes_enabled):
     choice = setup.get("store_choice")
     result = {
         "provider": "none",
@@ -101,9 +126,10 @@ def store_readiness(setup, oda_status, mathem_status=None):
                             "cart-read receipt on matching builds after any active command finishes. If the records "
                             "are confirmed missing, restore them from the original private backup if available. "
                             "Use a fresh installed cart read to check current app access." if pair["status"] == "unavailable"
-                            else "Use a successful installed hosted Oda cart read to link its home with oda-recipes-bind."),
+                            else ODA_PAIR_PENDING),
         }
         if pair["status"] == "unavailable":
+            result["recipe_source"] = {"status": "requires_recovery"}
             result["shopping_storage"]["next_action"] = (
                 "Shopping storage could not be checked from this planning home. If the original shopping journal "
                 "is already open, continue eligible operations through its discovered commands. Workspace shopping "
@@ -111,11 +137,20 @@ def store_readiness(setup, oda_status, mathem_status=None):
                 "Library register needs recovery."
             )
             result["shopping_storage"]["existing_library_recovery"] = ODA_LIBRARY_RECOVERY
+        else:
+            result["recipe_source"] = {"status": "pairing_pending",
+                                       "next_action": "After binding with Oda recipes enabled, use this workflow. " + ODA_RECIPE_SEARCH}
         return result
     result["connection_check"] = {
-        "status": "historical_read_verified", "request_id": pair["request_id"], "observed_at": pair["observed_at"],
+        "status": "historical_read_verified", "pairing": pair["status"],
+        "request_id": pair["request_id"], "observed_at": pair["observed_at"],
         "scope": "Original installed Oda cart read reported by ChatGPT. Run a fresh read to check current access.",
+        "next_action": "Reuse the hosted_home and plugin_id from tools.oda_recipe_source for this household.",
     }
+    result["recipe_source"] = {"status": "enabled" if oda_recipes_enabled else "disabled",
+                               "next_action": (ODA_RECIPE_SEARCH if oda_recipes_enabled else
+                                               "Oda recipes are off. If requested, enable them with setup apply "
+                                               "using changes.recipe_sources.oda=true. " + ODA_RECIPE_SEARCH)}
     shopping = pair.get("shopping", {})
     command = shopping.get("cart_write_command")
     if command in ("hosted-cart", "library-shopping"):
@@ -135,10 +170,7 @@ def store_readiness(setup, oda_status, mathem_status=None):
             storage["next_action"] = (ODA_LIBRARY_PENDING + " If already published, rerun the same bind with "
                                       "the original local registration to authenticate the current revision.")
         else:
-            storage["next_action"] = ("Reopen an existing workspace journal in its original workspace. For an "
-                                      "ordinary shopping register, follow existing_library_recovery. For a "
-                                      "one-product register or transfer, follow its separate installed procedure. "
-                                      "Use a new file only for first enrollment of the designated exclusive cart.")
+            storage["next_action"] = ODA_FIRST_SHOPPING_SETUP
             storage["existing_library_recovery"] = ODA_LIBRARY_RECOVERY
         result["shopping_storage"] = storage
     elif shopping.get("library_shopping_retired") is True:

@@ -332,6 +332,7 @@ def menu_email_html(menu: Mapping[str, Any], *, test: bool = False, image_cids: 
         publisher = str(metadata.get("publisher") or "").strip()
         if not publisher:
             publisher = {
+                "host_web_transcript": tr("Nettside lest av verten", "Page read by the host"),
                 "pasted_text": tr("Innsendt oppskrift", "Supplied recipe"),
                 "user": tr("Innsendt oppskrift", "Supplied recipe"),
                 "generated": tr("Generert oppskrift", "Generated recipe"),

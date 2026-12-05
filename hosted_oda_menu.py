@@ -11,7 +11,7 @@ import install
 import menu_planning as mp
 from on_demand import MAX_MENU, _private_directory, _read_file, _json
 from planner import saved_menu_minimum_evaluation
-from product_observations import _oda_ore, parse_package
+from product_observations import _display_text, _oda_ore, parse_package
 from product_planner import MAX_REQUIREMENTS, build_product_plan, ingredient_search, menu_requirements, selected_measured_requirements
 from runtime_ownership import file_lock
 from shopping_lists import build_list, effective_ingredient_decisions
@@ -314,8 +314,21 @@ def menu_source(state, home, selected_requirement_ids=None, expected_binding=Non
             "decisions": decisions, "unanswered_stock": unanswered}
 
 
+def produce_query(query):
+    # For these fresh roots, grating is done in the kitchen. Keep processed
+    # products, blends and preparations such as ground ginger distinct.
+    match = re.fullmatch(r"(?:finrevet|revet|grovrevet) (?:fersk )?(ingefær|gulrot|pepperrot)", query)
+    return match.group(1) if match else query
+
+
+def observed_ingredient(row, views):
+    query = ingredient_search(row["item"], "oda")
+    # An in-progress operation may have issued the original preparation wording.
+    return views[query] if query in views else views[produce_query(query)]
+
+
 def search_arguments(context):
-    queries = dict.fromkeys(ingredient_search(row["item"], "oda") for row in context["requirements"])
+    queries = dict.fromkeys(produce_query(ingredient_search(row["item"], "oda")) for row in context["requirements"])
     return {"queries": list(queries), "page": 1, "size": 5}
 
 
@@ -328,7 +341,7 @@ def search_batches(arguments):
 def candidates(context, views):
     rows = []
     for row in context["requirements"]:
-        view = views[ingredient_search(row["item"], "oda")]
+        view = observed_ingredient(row, views)
         rows.append({"requirement_id": row["requirement_id"], "ingredient": row["item"],
                      "required": row["quantity"], "unit": row["unit"], "has_more": view["scope"]["has_more"],
                      "products": [{key: product[key] for key in ("product_id", "name", "availability", "display")}
@@ -338,8 +351,7 @@ def candidates(context, views):
 
 def quote(context, views, choices):
     binding = context["binding"]
-    observed = {row["requirement_id"]: views[ingredient_search(row["item"], "oda")]
-                for row in context["requirements"]}
+    observed = {row["requirement_id"]: observed_ingredient(row, views) for row in context["requirements"]}
     if not isinstance(choices, dict) or choices.keys() != observed.keys():
         raise ValueError("select one distinct observed Oda product for each measured requirement")
     approvals, selected = [], {}
@@ -489,10 +501,13 @@ def quote_with_baseline(quote, baseline, *, comparison=False):
                                           sum(row["additional_merchandise_ore"] for row in additions))}
 
 
-def cart_prices(cart, quote, baseline=None):
+def cart_prices(cart, quote, baseline=None, descriptions=None):
     snapshot = cart_snapshot(cart, baseline=baseline)
     expected, actual = quoted_cart_lines(quote, baseline), snapshot["lines"]
+    products = {str(line["product"]["id"]): line["product"]
+                for group in cart["groups"] for line in group["items"]}
     observed_amounts = {key: row["amount_ore"] for key, row in actual.items()}
+    quoted_amounts = {key: row["amount_ore"] for key, row in expected.items()}
     breakdown = snapshot["amounts_ore"]
     line_fields = {"quantity", "amount_ore"}
     product_details_match = (actual.keys() == expected.keys()
@@ -500,8 +515,50 @@ def cart_prices(cart, quote, baseline=None):
                                      for identity, row in expected.items()))
     quantities_match = ({key: row["quantity"] for key, row in actual.items()}
                         == {key: row["quantity"] for key, row in expected.items()})
+    identity_matches = quantities_match and all(
+        price_independent_identity(products[key], actual[key], row, (descriptions or {}).get(key))
+        for key, row in expected.items())
+    line_sum = sum(observed_amounts.values())
+    subtotal = breakdown["subtotal"]
+    net_goods = subtotal + breakdown["productDiscounts"]
+    basis = ("subtotal" if line_sum == subtotal else
+             "subtotal_after_product_discounts" if line_sum == net_goods else None)
+    # The displayed unit and extended line prices can straddle a product promotion.
+    # Every discrepancy must fit within the retailer's itemized product discounts.
+    unit_differences = sum(abs(row["package_price_ore"] * row["quantity"] - row["amount_ore"])
+                           for row in actual.values() if row["package_price_ore"] is not None)
+    prices_explained = (basis is not None and unit_differences <= -breakdown["productDiscounts"]
+                        and all(product.get("price") is None or actual[key]["package_price_ore"] is not None
+                                for key, product in products.items()))
+    discount_matches = (identity_matches and product_details_match and prices_explained and line_sum == net_goods
+                        and breakdown["productDiscounts"] < 0
+                        and (observed_amounts == quoted_amounts
+                             or sum(quoted_amounts.values()) == subtotal
+                             and all(observed_amounts[key] <= price for key, price in quoted_amounts.items())))
     return {"currency": "NOK", "line_amounts_ore": observed_amounts, "breakdown_ore": breakdown,
             "product_details_match": product_details_match, "quantities_match": quantities_match,
-            "matches_review": (product_details_match and quantities_match
-                               and observed_amounts == {key: row["amount_ore"] for key, row in expected.items()}
-                               and breakdown["subtotal"] == sum(row["amount_ore"] for row in expected.values()))}
+            "product_identity_match": identity_matches, "line_amount_basis": basis,
+            "price_review_eligible": identity_matches and prices_explained,
+            "cart_sha256": hosted_oda.arguments_digest(snapshot),
+            "matches_itemized_discount": discount_matches,
+            "matches_review": (product_details_match and identity_matches and observed_amounts == quoted_amounts
+                               and subtotal == sum(quoted_amounts.values()))}
+
+
+def price_independent_identity(product, actual, expected, description_digest):
+    if actual["name"] != expected["name"]:
+        return False
+    description = product.get("description")
+    if description_digest:
+        catalog_label = _display_text(description, maximum=300)
+        if hosted_oda.arguments_digest(catalog_label) != description_digest:
+            return False
+    # Baseline and estimated packages bind the literal description and original price
+    # together. Reconstruct that price to verify the same description after repricing.
+    details = expected.get("details_sha256")
+    if details and actual["details_sha256"] != details:
+        price = expected["package_price_ore"]
+        original = None if price is None else f"{price // 100}.{price % 100:02}"
+        if hosted_oda.arguments_digest({"description": description, "price": original}) != details:
+            return False
+    return actual["package"] == expected["package"] or expected["package"] is None and bool(details)

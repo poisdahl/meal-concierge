@@ -29,7 +29,7 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.build = {"format": 1, "identity_status": "recorded", "source_commit": "a"*40, "source_sha256": "b"*64,
                       "installed_runtime_sha256": "c"*64, "source_modified": False}
-        self.plugin = "plugin_guest-test"
+        self.plugin = "plugin_asdk_app_" + "a" * 32
         self.plan, self.plan_release = self.install_home("weekly planner", "none")
         self.shop, self.shop_release = self.install_home("My Oda household", "oda")
         self.fixture = retailer.RetailerPublicDetailTests()
@@ -53,7 +53,9 @@ class DotsOdaRecipesTests(unittest.TestCase):
                                                           "socket": str(home / "s.sock")}}
         settings = {"household": name, "provider": provider}
         if provider == "oda":
-            settings["hosted_oda_plugin"] = meta["hosted_oda_plugin"] = self.plugin
+            link = ("app://-/plugins/dev-" + "b" * 32 + "@created-by-me-remote"
+                    "?directoryTab=personal&remoteMarketplaceName=created-by-me-remote&pluginName=" + self.plugin + "&hostId=local")
+            settings["hosted_oda_plugin"] = meta["hosted_oda_plugin"] = install.oda_plugin_argument(link)
         install.write_json(home / "runtime.json", meta)
         install.write_json(home / "config.json", settings)
         StateStore(state, settings)
@@ -99,6 +101,38 @@ class DotsOdaRecipesTests(unittest.TestCase):
             "hasMore": False, "recipes": [{"id": int(s["source"]["external_id"]), "title": s["name"],
                                            "url": s["source"]["url"]} for s in sources]})
 
+    def test_installed_cart_receipt_needs_a_planning_bind_to_enable_oda_recipes(self):
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda", "recipe_sources": {"oda": False}})
+        receipt = self.cart_receipt()
+
+        def status():
+            return self.call("setup", "show")["result"]["store_readiness"]
+
+        self.assertEqual(self.execute(self.shop, self.shop_release, "tools")["plugin_id"], self.plugin)
+        unpaired = self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]
+        self.assertIn("complete-hosted", unpaired["next"])
+        self.assertNotIn("plugin_id", unpaired)
+        pending = status()
+        self.assertEqual(pending["connection_check"]["pairing"], "unpaired")
+        self.assertEqual(pending["recipe_source"]["status"], "pairing_pending")
+        self.assertIn("complete-hosted", pending["connection_check"]["next_action"])
+        self.assertIn("oda-recipes-bind", pending["connection_check"]["next_action"])
+        self.assertFalse(self.bind(receipt, False)["recipe_source_enabled"])
+        linked = self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]
+        self.assertEqual((linked["status"], linked["hosted_home"], linked["plugin_id"]), ("verified", str(self.shop), self.plugin))
+        self.assertEqual(status()["recipe_source"]["status"], "disabled")
+        self.assertTrue(self.bind(receipt, True)["recipe_source_enabled"])
+        ready = status()
+        self.assertEqual(ready["connection_check"]["pairing"], "verified")
+        self.assertEqual(ready["recipe_source"]["status"], "enabled")
+        self.assertIn("recipes oda_candidates", ready["recipe_source"]["next_action"])
+        self.shop.rename(self.root / "detached-shop")
+        damaged = self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]
+        self.assertEqual(damaged["status"], "unavailable")
+        self.assertNotIn("hosted_home", damaged)
+        self.assertNotIn("plugin_id", damaged)
+        self.assertEqual(status()["recipe_source"]["status"], "requires_recovery")
+
     def test_readiness_recovers_the_existing_shopping_journal_after_local_metadata_loss(self):
         import hosted_oda_cart as cart
         import hosted_oda_library_cart as shopping
@@ -111,7 +145,8 @@ class DotsOdaRecipesTests(unittest.TestCase):
 
         empty = readiness()["shopping_storage"]
         self.assertEqual(empty["status"], "requires_registration")
-        self.assertIn("only for first enrollment", empty["next_action"])
+        self.assertIn("known first enrollment", empty["next_action"])
+        self.assertIn("fresh scratch directory cannot establish first use", empty["next_action"])
         recovery = empty["existing_library_recovery"]
         self.assertIn("library-shopping-bind FILE_ID --registration-file PRIVATE_KEY_FILE", recovery)
         self.assertIn("--checkpoint-file", recovery)

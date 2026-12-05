@@ -58,7 +58,12 @@ even in broad search. These are search preferences, not licensed integrations.
 By default, Meal Concierge searches the enabled sites directly. An installation
 can also use the agent’s own search tool or a configured search provider.
 The agent reads the selected recipes for their portions and ingredients before
-planning alongside local and store recipes. It reports search or page failures.
+planning alongside local and store recipes. If the importer cannot reach a
+publisher but the agent can open the actual page, it can import the observed
+recipe with its publisher, original link and quoted ingredient and method
+evidence. If reading still fails, the agent explains which source is missing.
+You can choose from the sourced dishes it found or ask it to fill a gap with
+clearly labelled original recipes.
 You can still give it recipe links and text when automatic web search is off.
 See [recipe search](recipe-search.md#choose-a-backend).
 

@@ -28,6 +28,46 @@ from service import Application
 
 
 class ForegroundTests(unittest.TestCase):
+    def test_planning_calls_wait_for_the_current_household_owner(self):
+        from contextlib import ExitStack
+
+        home = self.state.resolve()
+        for operation in ("recipes", "menu", "status"):
+            with self.subTest(operation=operation), ExitStack() as owner:
+                owner.enter_context(runtime_ownership.file_lock(home / ".installer.lock"))
+                options = Namespace(home=home, action="call", request_id=str(uuid.uuid4()))
+                body = json.dumps({"operation": operation}).encode()
+                with (patch.object(sys, "stdin", Namespace(buffer=io.BytesIO(body))),
+                      patch.object(runtime_ownership.time, "sleep", side_effect=lambda _delay: owner.close()) as wait,
+                      patch.object(foreground.install, "completed_manifest", side_effect=ValueError("acquired")) as manifest):
+                    if operation == "status":
+                        with self.assertRaisesRegex(RuntimeError, "already owned"):
+                            foreground.execute(options)
+                        wait.assert_not_called()
+                        manifest.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "acquired"):
+                            foreground.execute(options)
+                        wait.assert_called_once()
+                        manifest.assert_called_once_with(home)
+
+    def test_planning_lock_timeout_preserves_uuid_for_receipt_recovery(self):
+        identifier = str(uuid.uuid4())
+        argv = ["foreground.py", "--home", str(self.state), "call", identifier]
+        body = json.dumps({"operation": "recipes", "action": "import"}).encode()
+        stdout = io.StringIO()
+        with (runtime_ownership.file_lock(self.state / ".installer.lock"),
+              patch.object(runtime_ownership.time, "monotonic", side_effect=[100, 116]),
+              patch.object(sys, "argv", argv), patch.object(sys, "stdin", Namespace(buffer=io.BytesIO(body))),
+              patch.object(foreground.install, "completed_manifest") as manifest,
+              redirect_stdout(stdout)):
+            self.assertEqual(foreground.main(), 1)
+            manifest.assert_not_called()
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["status"], "household_busy")
+        self.assertIn("receipt " + identifier, result["next"])
+        self.assertEqual(result["request_id"], identifier)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -67,6 +107,7 @@ class ForegroundTests(unittest.TestCase):
         self.assertFalse(chosen["configured"])
         self.assertEqual(chosen["current"]["store_choice"], "oda")
         self.assertIn("3 people, with 5 portions per dish", chosen["question"])
+        self.assertIn("set dinner servings to match the household size", chosen["question"])
         self.assertIn("saved weekly planning schedule is on", chosen["question"])
         self.assertIn("Keep these settings or change them?", chosen["question"])
         self.assertIsNone(chosen["setup"]["reviewed_at"])
@@ -80,6 +121,19 @@ class ForegroundTests(unittest.TestCase):
         self.assertEqual(switched["setup"]["reviewed_at"], completed["setup"]["reviewed_at"])
         skipped = self.result({**request, "changes": {"store_choice": "none"}})
         self.assertEqual(skipped["store_readiness"]["connection_check"]["status"], "skipped")
+
+    def test_changing_only_headcount_surfaces_the_saved_servings(self):
+        setup = {"operation": "setup", "action": "apply", "keep_current": False, "response_view": "agent"}
+        self.result({**setup, "changes": {"store_choice": "none"}})
+        result = self.result({**setup, "changes": {"people": 3}})
+        self.assertEqual((result["current"]["people"], result["current"]["portions"]), (3, 2))
+        self.assertIn("still set to 2", result["question"])
+        self.assertIn("all 3", result["question"])
+        adjusted = self.result({**setup, "changes": {"portions": 3}})
+        self.assertEqual(adjusted["current"]["portions"], 3)
+        self.assertNotIn("question", adjusted)
+        explicit = self.result({**setup, "changes": {"people": 4, "portions": 6}})
+        self.assertNotIn("question", explicit)
 
     def test_setup_reports_only_the_selected_stores_verified_installed_evidence(self):
         self.result({"operation": "setup", "action": "apply", "keep_current": False,
@@ -173,6 +227,9 @@ class ForegroundTests(unittest.TestCase):
                          "compare the signed-in account with the attached", "during setup or checkout",
                          "Ask again only if that tab still shows sign-in"):
                 self.assertIn(step, guides[store])
+        self.assertLess(guides["oda"].index("tools.oda_recipe_source"), guides["oda"].index("ask once"))
+        self.assertIn("reopen its installed tools for its plugin_id", guides["oda"])
+        self.assertIn("app://-/plugins/dev-", guides["oda"])
         self.assertNotIn("Return control", guides["none"])
         self.assertIn("open https://www.mathem.se/ there if no Mathem tab is selected", guides["mathem"])
         self.assertIn("https://oda.com/mcp", original["result"]["guide"]["oda_on_this_dot"])

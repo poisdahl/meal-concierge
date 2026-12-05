@@ -38,13 +38,17 @@ Never present your own rewritten recipe as a user-supplied transcript.
 Preserve the original title and link. Record added sides, substitutions and
 new quantities through adaptation. Check that the saved servings, cooking
 steps, time estimates and measured shopping requirements describe the same
-version. Keep dry lentils distinct from cooked drained lentils when matching
+version. If a requested source is inaccessible, try a supported full-page read or
+use another enabled source within the request. Explain any remaining gap before
+offering an original dish, and label original recipes in the menu. Keep dry lentils distinct from cooked drained lentils when matching
 packages.
 
 At first setup present the store question and all four choices in the owner's
 language. Reuse any explicit selection from installation. After a store-only
 answer, present the next household question with the saved people, servings
 and weekly schedule. Offer to keep or change these and other preferences.
+If headcount changes, state the actual dinner servings and offer to adjust a
+mismatch. Use the agreed serving count for the saved menu and list.
 If they skip the store, finish this review and continue with menus and lists. A later
 request to connect a store opens that store's own setup path.
 
@@ -57,7 +61,7 @@ guide. Give the chosen retailer's name, description, server URL, OAuth,
 private retailer sign-in, tool review, installation and enabling for this Dot.
 Reuse a working entry. If its ID is hidden, ask once for the installed entry's
 ChatGPT details link from the owner's usual window. Oda installation and
-initial Mathem enrollment both accept that link.
+initial Mathem enrollment accept both the web and personal desktop details links.
 If the store website shows a login challenge during setup or checkout, open a private
 handoff for that exact tab. Give the name of the Dot's browser. Ask the owner
 to sign in there, check that their delivery addresses page opens and choose
@@ -88,7 +92,11 @@ searches** in the installed guide to link the original homes. Offer to
 include Oda recipes in the household's sources. Use the completed catalog
 response with `recipes.oda_candidates`, read each chosen `recipes.detail`,
 and save the measured menu and shopping list before shopping. On scratch, bind the saved
-plan to the ordinary shopping register. If the hosted directory is missing,
+plan to the ordinary shopping register. Reuse the identified account, cart and
+original journal. For known first use, create the private register and retain
+its separate key in approved private storage as part of the shopping request.
+Resolve a specific custody, competing shopper or storage uncertainty with the
+owner if needed. If the hosted directory is missing,
 recover the original workspace or follow **Ordinary Oda shopping with a
 private Library file**. Keep using an already open shopping journal for
 eligible operations while the original planning pairing is checked. For
@@ -104,7 +112,9 @@ cannot be matched, identify the ingredient and the decision that resolves it.
 For a purchase, continue past the cart link to the installed native checkout
 for the requested method. Use the required purchase review and approvals.
 If the installed operation or its private journal is unavailable, explain
-what can be verified before offering an independent merchant checkout.
+which receipt or private storage must be recovered. Reconcile any pending
+cart or payment through its original operation. A cart link or a standalone
+app action cannot settle that operation.
 For Vipps, initiate the matching merchant and phone steps when permitted.
 Name the precise action if private takeover is required, then read back the
 same attempt and verify its order. Unattended ordering is a separate choice.
@@ -248,8 +258,8 @@ cart after removal. If scratch disappears, reopen the original registration
 on the same clean program build and inspect the original operation.
 For ordinary shopping, use the canonical `/workspace/shared` setup or the
 guide's **Ordinary Oda shopping with a private Library file**. When
-`library_shopping_setup` is offered, enroll one owner-designated exclusive
-cart and private file. Bind the original store-free planning home for menu
+`library_shopping_setup` is offered, follow its first-enrollment guidance
+for the verified cart and private file. Bind the original store-free planning home for menu
 shopping. Protect the private recovery-key file separately. Use
 `library-shopping` with the usual shopping actions and preserve their
 original UUIDs. Check every live permit or private handoff after the
@@ -321,13 +331,22 @@ use the quote's exclusion counts and flag any unmeasured amount that could be
 part of a requested ingredient. Resolve or review
 its stock rows, select exact Oda matches for measured requirements, and
 show the packages already in the cart, the proposed additions, merchandise
-prices and named unanswered stock rows. For a fixed pack with uncertain yield
+prices and named unanswered stock rows inline in chat. Match the food itself:
+for grated fresh ginger, select ginger root and retain grating as preparation.
+If the observed candidates are a different food, leave the row unresolved. For a fixed pack with uncertain yield
 (such as drained beans), give the proposed whole-pack count, its basis and
 the remaining uncertainty in this same review. Check the owner's limits,
 including delivery and fees at checkout. Use only the owner's explicit reply to
 that quote to approve a cart write. Continue in the separate Oda home with
 `preserve_existing:true` on the same authorized unreserved cart. Revalidate
 the baseline and prices with the emitted reads before applying the shortfall.
+After an acknowledged addition, itemized discounts may already reconcile the
+receipt. If the journal leaves an otherwise matching keep plan in `added`
+because prices changed, use `menu_shopping_price_review` on the same operation.
+Show the fresh itemized changes, discounts, fees and exact cart payable inline.
+Use its digest and exact amount only after acceptance within the owner's limit.
+Complete its independent verification before continuing to delivery or checkout.
+Keep the existing goods in place and operate through the journal.
 Use `menu_shopping_restore` only at the owner's request, with the exact latest
 verified application and a fresh matching cart. After `verify_remove`, complete
 the independent cart read before checking the final restoration flags. Keep

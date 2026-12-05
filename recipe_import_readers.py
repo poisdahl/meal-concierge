@@ -58,6 +58,10 @@ class RecipeImportReaderError(ValueError):
     """The source cannot be read completely under the declared input contract."""
 
 
+class RecipePageTextLimit(RecipeImportReaderError):
+    """An exact page exceeded the size or depth this reader supports."""
+
+
 def _input_text(data: bytes | str, maximum: int) -> str:
     try:
         raw = data.encode("utf-8") if isinstance(data, str) else data
@@ -413,7 +417,7 @@ class _WebpageText(HTMLParser):
             return
         self.size += len(data.encode("utf-8"))
         if self.size > MAX_WEBPAGE_TEXT_BYTES:
-            raise RecipeImportReaderError("webpage text exceeds the supported interpretation limit")
+            raise RecipePageTextLimit("webpage text exceeds the supported interpretation limit")
         self.parts.append(data)
 
     @property
@@ -498,7 +502,7 @@ class _WebpageText(HTMLParser):
             self._boundary(tag)
         if tag not in self._void:
             if len(self.stack) >= 128:
-                raise RecipeImportReaderError("webpage nesting exceeds the supported text limit")
+                raise RecipePageTextLimit("webpage nesting exceeds the supported text limit")
             self.stack.append((tag, ignored))
 
     def handle_endtag(self, tag: str) -> None:
@@ -585,7 +589,7 @@ def read_webpage(data: bytes | str, *, source_url: str) -> dict[str, Any]:
                 continue
             encoded = len((line + "\n").encode("utf-8"))
             if size + encoded > MAX_WEBPAGE_TEXT_BYTES:
-                break
+                raise RecipePageTextLimit("selected recipe text exceeds the supported interpretation limit")
             retained.append(line)
             size += encoded
         if not retained:
@@ -760,7 +764,7 @@ def read_transcript(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) - {"kind", "pages", "interpretation", "attribution"}:
         raise RecipeImportReaderError("transcript contains unsupported fields")
     kind = value.get("kind")
-    if not isinstance(kind, str) or kind not in {"pasted_text", "photo_transcript", "pdf_transcript"}:
+    if not isinstance(kind, str) or kind not in {"pasted_text", "photo_transcript", "pdf_transcript", "host_web_transcript"}:
         raise RecipeImportReaderError("transcript kind is unsupported")
     pages = value.get("pages")
     if not isinstance(pages, list) or not 1 <= len(pages) <= 20:
@@ -787,6 +791,14 @@ def read_transcript(value: Any) -> dict[str, Any]:
     attribution = {key: _url(attribution.get(key), "attribution URL") if key == "url" else
                    _text(attribution.get(key), "attribution " + key, 200 if key in {"publisher", "author"} else 300) or None
                    for key in ("url", "publisher", "title", "author")}
+    if kind == "host_web_transcript":
+        from web_recipes import url_enabled
+
+        if (not attribution["publisher"] or not attribution["title"]
+                or not url_enabled(attribution["url"], {"enabled": True, "broad": True, "sites": []})):
+            raise RecipeImportReaderError("a host web transcript requires the public HTTPS page URL, publisher and original title")
+        if page_issues or not any(attribution["title"] in text for text in page_text.values()):
+            raise RecipeImportReaderError("read the complete selected recipe and include its original title in the host web transcript")
     interpretation = value.get("interpretation")
     if not isinstance(interpretation, dict) or set(interpretation) - {"name", "language", "ingredients", "steps", "yield", "notes", "tags", "categories"}:
         raise RecipeImportReaderError("transcript requires an allowlisted interpretation")
@@ -986,7 +998,8 @@ def read_transcript(value: Any) -> dict[str, Any]:
         "schema_version": 2, "name": name,
         "language": language,
         "source": {"kind": kind, "external_id": "sha256:" + source_digest,
-                   "relationship": "user_supplied", "original": attribution},
+                   "relationship": "original" if kind == "host_web_transcript" else "user_supplied",
+                   "original": attribution},
         "rights": {"storage": "full"}, "ingredients": ingredients, "steps": steps,
         "yield": yield_value, "portions": portions, "portions_evidence": portions_evidence,
         "tags": tags, "notes": notes,

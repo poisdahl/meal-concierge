@@ -251,8 +251,11 @@ before offering actions; a historical order date alone is not an active order.
    Start with one focused query, refine once only for a clear gap, retain at
    most eight candidates, and stop when enough suitable choices exist. Read
    [recipe sources](references/recipe-sources.md) for web extraction and review.
-   Exact user URLs need no global search-setting change. Prefer sourced recipes; generate a recipe only when the user wants
-   that or the available real recipes cannot reasonably meet the request.
+   Exact user URLs need no global search-setting change. Prefer sourced recipes.
+   If a requested source cannot be read, try the documented source recovery,
+   then tell the user what is missing. Offer the available sourced dishes or ask
+   whether they want original recipes to fill the gap. When the user wants
+   original dishes, label each as agent-created in the menu.
 3. Choose the menu yourself. Before `plan`, compare the full recipe methods
    with the saved equipment list. If required equipment is missing, adapt the
    method coherently to available equipment or choose another recipe. Never

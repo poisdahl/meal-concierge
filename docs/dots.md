@@ -85,7 +85,10 @@ Save that answer with `setup.apply`, `keep_current=false` and
 Choosing the store alone leaves the household review open. Present the next
 `setup.show` question with the saved people, portions and weekly schedule.
 Offer to keep the settings or change them, including diet, pantry and recipe
-sources. Apply the owner's answer. An already completed household can reopen
+sources. Household size and dinner servings are separate settings. If a change
+in headcount leaves a different serving count, say how many the menu will feed
+and offer to adjust it. Carry the agreed servings through to the shopping list.
+Apply the owner's answer. An already completed household can reopen
 its preferences on request with `setup.rerun`.
 
 On the attached computer, open the selected Git checkout. Run
@@ -183,6 +186,9 @@ the owner which saved menu or shopping operation still needs verification.
 Use the planning home's saved recipe preferences. Offer Oda recipes alongside
 the bank and enabled websites when setting up Oda. Link the two homes using
 the [verified recipe search workflow](#oda-product-and-recipe-searches).
+If a source the owner requested still needs pairing or cannot be read, explain
+what is missing while choosing the menu. Use another enabled source or offer
+original dishes for the owner to choose. Label original dishes when presented.
 Ranking follows the household's source preferences. Present the reopened
 menu and quantified shopping list inline, including publisher links, changed
 portions and significant substitutions.
@@ -452,8 +458,9 @@ Install a **separate** external Oda home and program. Use the plugin ID from the
 connected entry’s ChatGPT `/plugins/<plugin_id>` page. The ID identifies the
 entry. Reuse the ID from trusted host connection metadata when available.
 If it is missing, ask once for the connected app's details link from the
-owner's ChatGPT Plugins page. A link ending in `?directoryTab=personal`
-also identifies the entry. Keep the original planning installation. For saved-menu shopping,
+owner's ChatGPT Plugins page. They can copy the personal details link in the
+web client or the personal desktop link beginning with `app://-/plugins/dev-`.
+Pass the copied link intact to the installer. Keep the original planning installation. For saved-menu shopping,
 checkout, delivery reservations and order changes, keep Oda state under the
 canonical `/workspace/shared`, or enroll an exclusive cart in a
 [private Oda shopping register](#ordinary-oda-shopping-with-a-private-library-file).
@@ -1076,9 +1083,19 @@ stage below runs on the selected Oda program with private JSON on stdin:
 5. Use the original mutation result and a new independent cart read to verify
    all product details, quantities and merchandise amounts. A matching keep
    plan ends as `applied`. A fully covered plan ends as `unchanged`, with no
-   cart write. Share the Oda cart link. If a price or product detail differs
-   and the quantities are verified, show the difference and ask before
-   restoring the additions. In restore mode, use `remove` only after reading
+   cart write. Share the itemized result in chat with the Oda cart link.
+   An itemized discount that reconciles the reviewed products and quantities
+   can settle directly. For a price difference on an otherwise verified keep
+   plan in `added`, run `review_cart_prices` on the original operation. Return
+   the fresh address and cart observations with `observe_cart_prices`. Show the
+   changed products, discounts, fees and current `cart_payable_ore` from
+   `cart_price_review`. Check the owner's limit. If they accept, pass the exact
+   `review_digest` and `approved_cart_total_ore` to `approve_cart_prices` and
+   complete its independent read with `observe_cart_prices`. This settles
+   the existing addition without adding the goods again. Delivery and purchase
+   retain their own checks. If identity, quantities or the approved terms
+   change, follow the journal's reported next step. In restore mode, use
+   `remove` only after reading
    the original result and verifying the new quantities independently. Invoke
    the resulting inverse once. Check both `restored_lines_match` and
    `restoration_amounts_match` before reporting that the original cart and
@@ -1200,9 +1217,12 @@ on Oda’s site.
 #### Ordinary Oda shopping with a private Library file
 
 On a Dot with writable scratch, keep the ordinary Oda shopping journal
-in one unshared Library file. The owner designates the file, the account
-and exclusive use of its cart. A conditional write coordinates everyone
-using that file. Oda can also be changed by shoppers outside this register.
+in one unshared Library file. Reuse the verified account, cart and original
+journal. When first use is established and the private file and key can be
+retained, set them up as part of the ordinary shopping request. Ask about
+a specific uncertainty, such as another shopper using the cart or where to
+retain the private key. A conditional write coordinates everyone using that
+file. Oda can also be changed by shoppers outside this register.
 When designating a different file, settle the original operation, retire
 its registration and verify retirement. Retain it for receipt lookup.
 A new empty home cannot
