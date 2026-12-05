@@ -112,7 +112,9 @@ changing the cart or checking out, the Dot verifies the same Oda account and
 cart in its cloud browser.
 [Connect Oda or Mathem in ChatGPT](docs/dots.md#connect-a-store-app-in-chatgpt).
 MENY uses its signed-in website in the Dot's cloud browser. You can also start
-with menus and lists and choose a store later.
+with menus and lists and choose a store later. To shop an existing plan with
+MENY, save its recipes and menu in the signed-in MENY household. Mathem copies
+the current plan and recipe bank once at setup.
 When setting up Oda, you can also include its published recipes in the same
 saved menu and measured shopping list as recipes from other enabled sources.
 [Oda setup](https://oda.com/mcp) · [Mathem setup](https://www.mathem.se/mcp) · [First use on a Dot](docs/dots.md#first-use)
@@ -232,7 +234,8 @@ retire the old register and use a new one. Keep the original file, key,
 checkpoint and build for the old receipts. Mathem and MENY have their own
 update procedures. [Update a Dot household](docs/dots.md#updates-and-troubleshooting)
 
-To update **both program and collection**, replace the last sentence with:
+To update **both program and collection** on a managed service, replace
+“Do not update the recipe collection” in the update request above with:
 
 > Then synchronize the latest Optional Recipe Collection. Show the withdrawal
 > preview if any entries, local edits or favorites would be removed. Apply the
@@ -272,7 +275,8 @@ To add it or synchronize the latest published version, ask:
 Your agent prepares the collection and checks the preview of any withdrawals
 against your approval before importing. A managed service stops briefly when
 idle for the import. A Dot imports into its planning home between foreground
-calls. No GitHub account or API token is needed.
+calls. An enrolled Mathem or MENY household keeps its own recipe bank.
+No GitHub account or API token is needed.
 [Collection import and recovery](docs/recipe-import.md#add-or-update-the-recipe-collection)
 · [Collections on Dots](docs/dots.md#updates-and-troubleshooting)
 

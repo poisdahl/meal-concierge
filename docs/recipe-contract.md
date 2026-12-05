@@ -42,7 +42,7 @@ search results and discovery summaries expose the saved classification.
 
 Classification is separate from a scheduled meal: a recipe can be both breakfast
 and dinner, while one saved slot names a specific date, meal type and person
-count. See [explicit meal additions](reference.md#exact-meal-occurrence-edits).
+count. See [editing individual meals](reference.md#exact-meal-occurrence-edits).
 
 ## Quantities and matching
 
