@@ -363,7 +363,8 @@ reconcile the original operation first.
 > Synchronize the latest Optional Recipe Collection into my existing Meal
 > Concierge installation using the installer’s pack operation in docs/maintenance.md.
 > Show the withdrawal preview if any entries, edits or favorites would be removed.
-> Apply the withdrawals I approve, then tell me the imported version and any conflicts.
+> If there are withdrawals, import only if I approve the whole preview. Tell me
+> the imported version and any conflicts.
 
 The same request **adds the collection for the first time or updates it later**.
 If you have an older program version, update the program first. This also applies

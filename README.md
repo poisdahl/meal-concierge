@@ -238,8 +238,9 @@ To update **both program and collection** on a managed service, replace
 “Do not update the recipe collection” in the update request above with:
 
 > Then synchronize the latest Optional Recipe Collection. Show the withdrawal
-> preview if any entries, local edits or favorites would be removed. Apply the
-> withdrawals I approve. Report the collection version, counts and any conflicts.
+> preview if any entries, local edits or favorites would be removed. In that
+> case, import only if I approve the whole preview. Report the version, counts
+> and any conflicts.
 
 ### Program releases and exact versions
 
@@ -269,8 +270,8 @@ To add it or synchronize the latest published version, ask:
 > Synchronize the latest Optional Recipe Collection into my existing Meal
 > Concierge installation using the pack operation in docs/maintenance.md.
 > Show the withdrawal preview if any entries, local edits or favorites would be
-> removed. Apply the withdrawals I approve. Report the version, result counts
-> and any conflicts or incomplete results.
+> removed. In that case, import only if I approve the whole preview. Report the
+> version, counts and any conflicts or incomplete results.
 
 Your agent prepares the collection and checks the preview of any withdrawals
 against your approval before importing. A managed service stops briefly when

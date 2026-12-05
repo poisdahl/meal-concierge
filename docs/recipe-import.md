@@ -94,9 +94,9 @@ The **Optional Recipe Collection** adds recipes to the local bank for use withou
 fetching their source pages. To **install it or update an existing copy**, send:
 
 > Synchronize the latest Optional Recipe Collection into my existing Meal
-> Concierge installation. Show me any entries the publisher has withdrawn and
-> whether they have my edits or favorites. Apply the withdrawals my approval
-> covers. Report the imported version and any conflicts or incomplete results.
+> Concierge installation. If the publisher has withdrawn entries, show me the
+> counts and sample, including affected edits and favorites. Import only if I
+> approve those withdrawals as a group. Report the version and any conflicts.
 > Follow docs/maintenance.md and use the installer’s pack operation.
 
 The agent downloads and verifies the collection with `prepare-recipes`.
