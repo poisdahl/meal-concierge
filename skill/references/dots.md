@@ -91,8 +91,8 @@ its pending local registration if it still contains the seed. For a
 confirmed published v2 journal with conflicting local records, reopen
 that file in a clean hosted Oda home on its v2 build. Keep the
 registration key in private storage and read any original operation before
-continuing. Use the installed shopping workflow
-for the whole menu. Keep tool routing and search batches internal. If an item
+continuing. Use the installed shopping workflow for the ingredients the owner
+requested. Keep tool routing and search batches internal. If an item
 cannot be matched, identify the ingredient and the decision that resolves it.
 
 For a purchase, continue past the cart link to the installed native checkout
@@ -299,7 +299,14 @@ Use `begin_menu` with `mode:"compare"` to show the measured shortfall and
 extra cart items even when the current basket already has a delivery slot.
 The comparison ends after choosing exact product matches. Share its itemized
 result, stock uncertainties and any excluded fees.
-Use `shopping_list.get` in the original planning home. Resolve or review
+Use `shopping_list.get` in the original planning home. For named ingredients,
+follow its pages and pass exactly their measured `kind:"ingredient"` row IDs
+in `begin_menu.selected_requirement_ids`. Keep the original menu, list and stock
+references, and use the same selection for comparison and the authorized cart
+operation. Identify an ambiguous or unmeasured request before proceeding.
+Omitting the selection requests the complete saved list. In a selected review
+use the quote's exclusion counts and flag any unmeasured amount that could be
+part of a requested ingredient. Resolve or review
 its stock rows, select exact Oda matches for measured requirements, and
 show the packages already in the cart, the proposed additions, merchandise
 prices and named unanswered stock rows. For a fixed pack with uncertain yield

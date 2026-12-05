@@ -12,7 +12,7 @@ import menu_planning as mp
 from on_demand import MAX_MENU, _private_directory, _read_file, _json
 from planner import saved_menu_minimum_evaluation
 from product_observations import _oda_ore, parse_package
-from product_planner import MAX_REQUIREMENTS, build_product_plan, ingredient_search, menu_requirements
+from product_planner import MAX_REQUIREMENTS, build_product_plan, ingredient_search, menu_requirements, selected_measured_requirements
 from runtime_ownership import file_lock
 from shopping_lists import build_list, effective_ingredient_decisions
 
@@ -28,19 +28,21 @@ _registered_reader = ContextVar("registered_oda_planning_reader", default=None)
 def registered_source(binding, previous=None):
     """Keep an enrolled plan locked until the Library has witnessed the ordinary operation."""
     with ExitStack() as locks:
-        context = None
+        state = None
 
-        def read(home):
-            nonlocal context
+        def read(home, selected_requirement_ids, expected_binding):
+            nonlocal state
             if not isinstance(binding, dict) or binding.get("home") != home:
                 raise ValueError("use the exact store-free planning home enrolled in the original Library file")
-            if context is None:
-                meta, settings, state = locks.enter_context(planning_household(home, None))
-                if planning_identity(meta, settings) != binding:
-                    raise ValueError("the planning installation enrolled in the original Library file changed")
-                verify_planning_lineage(meta, state, previous)
-                context = menu_source(state, home)
-            return context
+            if state is None:
+                with ExitStack() as checking:
+                    meta, settings, candidate = checking.enter_context(planning_household(home, None))
+                    if planning_identity(meta, settings) != binding:
+                        raise ValueError("the planning installation enrolled in the original Library file changed")
+                    verify_planning_lineage(meta, candidate, previous)
+                    locks.enter_context(checking.pop_all())
+                    state = candidate
+            return menu_source(state, home, selected_requirement_ids, expected_binding)
 
         token = _registered_reader.set(read)
         try:
@@ -190,7 +192,7 @@ def portable_planning_evidence(meta, settings, state, identity, save_id, read_id
     receipts, ledger_id = ready_menu_ledger(meta)
     if save_id == read_id:
         raise ValueError("use two distinct menu receipts from the original ready foreground ledger")
-    context = menu_source(state, meta["home"])["binding"]
+    context = planning_inputs(state, meta["home"])["binding"]
     reference = context["menu_ref"]
     return {"format": 1, "portable_program_sha256": identity["portable_program_sha256"],
             "config_sha256": mp.digest(settings), "ledger_id": ledger_id,
@@ -245,13 +247,13 @@ def restored_planning_source(binding, checkpoint, home, save_id, read_id):
 
 
 @contextmanager
-def source(home, workspace):
+def source(home, workspace, selected_requirement_ids=None, expected_binding=None):
     read = _registered_reader.get()
     if read is not None:
-        yield read(home)
+        yield read(home, selected_requirement_ids, expected_binding)
         return
     with planning_household(home, workspace) as (_, _, state):
-        yield menu_source(state, home)
+        yield menu_source(state, home, selected_requirement_ids, expected_binding)
 
 
 def read_private_json(path, maximum):
@@ -263,7 +265,7 @@ def read_private_json(path, maximum):
     return value
 
 
-def menu_source(state, home):
+def planning_inputs(state, home):
     menu = state.get("menu")
     if not menu:
         raise ValueError("save a menu before preparing Oda shopping")
@@ -274,22 +276,41 @@ def menu_source(state, home):
             and (minimums.get("complete_menu") or menu.get("weekly_plan_complete") is True)):
         raise ValueError("the saved weekly menu must satisfy its dietary minimums")
     stock = current["stock_check"]
-    decisions, _ = effective_ingredient_decisions(state, menu)
     shopping = mp.shopping_menu(menu)
-    requirements, unresolved = menu_requirements(shopping, ingredient_decisions=decisions)
-    if unresolved:
+    binding = {"home": home, "menu_ref": current["menu_ref"], "list_ref": current["list_ref"],
+               "stock_ref": stock["stock_ref"], "context_sha256": mp.digest({"shopping": shopping, "profile": profile})}
+    return {"binding": binding, "menu": shopping, "profile": profile, "stock": stock,
+            "extra_count": sum(row["kind"] == "extra" for row in current["items"])}
+
+
+def menu_source(state, home, selected_requirement_ids=None, expected_binding=None):
+    context = planning_inputs(state, home)
+    if expected_binding is not None and context["binding"] != expected_binding:
+        raise ValueError("the saved menu, shopping list, stock or household profile changed; review a new plan")
+    stock = context.pop("stock")
+    extras = context.pop("extra_count")
+    decisions, _ = effective_ingredient_decisions(state, state["menu"])
+    requirements, unresolved = menu_requirements(context["menu"], ingredient_decisions=decisions)
+    if selected_requirement_ids is not None:
+        selected = selected_measured_requirements(requirements, selected_requirement_ids)
+        context["selection_summary"] = {
+            "selected_measured_rows": len(selected), "excluded_measured_rows": len(requirements) - len(selected),
+            "excluded_unmeasured_rows": len(unresolved), "excluded_extra_rows": extras,
+        }
+        requirements = selected
+        context["selected_requirement_ids"] = selected_requirement_ids
+    elif unresolved:
         raise ValueError("Resolve the saved list's missing amounts or units before preparing Oda shopping")
     if not requirements:
         raise ValueError("The saved menu has no remaining shopping requirements")
     if len(requirements) > MAX_REQUIREMENTS:
         raise ValueError("The saved list is too large for one verified Oda cart review")
-    binding = {"home": home, "menu_ref": current["menu_ref"], "list_ref": current["list_ref"],
-               "stock_ref": stock["stock_ref"], "context_sha256": mp.digest({"shopping": shopping, "profile": profile})}
     unanswered = [{key: row[key] for key in ("requirement_id", "item", "unit", "status", "pantry",
                                           "accepted_pantry_assumption")}
                   | {"remaining_quantity": row.get("remaining_quantity")}
-                  for row in stock["items"] if row["status"] in {"unanswered", "partial"}]
-    return {"binding": binding, "requirements": requirements, "menu": shopping, "profile": profile,
+                  for row in stock["items"] if row["status"] in {"unanswered", "partial"}
+                  and (selected_requirement_ids is None or row["requirement_id"] in selected_requirement_ids)]
+    return {**context, "requirements": requirements,
             "decisions": decisions, "unanswered_stock": unanswered}
 
 
@@ -309,7 +330,7 @@ def candidates(context, views):
     for row in context["requirements"]:
         view = views[ingredient_search(row["item"], "oda")]
         rows.append({"requirement_id": row["requirement_id"], "ingredient": row["item"],
-                     "required": row["quantity"], "unit": row["unit"],
+                     "required": row["quantity"], "unit": row["unit"], "has_more": view["scope"]["has_more"],
                      "products": [{key: product[key] for key in ("product_id", "name", "availability", "display")}
                                   for product in view["products"]]})
     return rows
@@ -340,6 +361,7 @@ def quote(context, views, choices):
     plan = build_product_plan(
         provider="oda", binding={key: value for key, value in binding.items() if key != "home"},
         menu=context["menu"], observations=observed,
+        selected_requirement_ids=context.get("selected_requirement_ids"),
         candidate_approvals=approvals,
         dietary_profile=context["profile"], ingredient_decisions=context["decisions"], price_mode="estimate",
     )

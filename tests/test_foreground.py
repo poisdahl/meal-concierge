@@ -586,7 +586,7 @@ class HostedOdaForegroundTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "arguments do not match"):
             self.finish({**binding, "arguments": {**frame["arguments"], "size": 2},
                          "catalog": {"result": [batch]}})
-        for other in ({**batch, "query": "potet"}, {**batch, "products": [item, {**item, "id": 43}]}):
+        for other in ({**batch, "query": "potet"}, {**batch, "products": [item, {**item, "price": "99.99"}]}):
             with self.subTest(batch=other), self.assertRaises(HouseholdError):
                 self.finish({**binding, "catalog": {"result": [other]}})
         with self.assertRaisesRegex(ValueError, "successful structured"):
@@ -595,10 +595,12 @@ class HostedOdaForegroundTests(unittest.TestCase):
             changed = {**batch, "products": [{**item, field: value}]}
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "display contains control text"):
                 self.finish({**binding, "catalog": {"result": [changed]}})
-        ending, code = self.finish({**binding, "catalog": {"result": [batch]}})
+        extra = {**batch, "hasMore": False, "products": [item, {**item, "id": 43}]}
+        ending, code = self.finish({**binding, "catalog": {"result": [extra]}})
         self.assertEqual(code, 0, ending)
         self.assertEqual(ending["status"], "catalog_read")
         self.assertTrue(ending["result"]["scope"]["has_more"])
+        self.assertEqual([row["product_id"] for row in ending["result"]["products"]], [42])
         self.assertEqual(ending["result"]["products"][0]["observed_at"], binding["observed_at"])
         self.assertEqual(ending["result"]["products"][0]["purchase_options"][0]["merchandise_ore"], 1990)
         self.assertNotIn("dietary_evidence", ending["result"]["products"][0])
@@ -606,6 +608,25 @@ class HostedOdaForegroundTests(unittest.TestCase):
         payload = (self.calls / f"{self.identifier}.json").read_text()
         self.assertNotIn("rosenkål", payload)
         self.assertNotIn("Synthetic sprouts", payload)
+
+    def test_hosted_catalog_at_page_limit_completes_without_truncation(self):
+        maximum = hosted_oda.MAX_PRODUCTS
+        request = {"operation": "catalog", "action": "products", "query": "ris", "response_view": "agent"}
+        with self.assertRaisesRegex(ValueError, f"limit of 1 to {maximum}"):
+            self.begin({**request, "limit": maximum + 1})
+        pending, _ = self.begin({**request, "limit": maximum})
+        frame = pending["hosted_request"]
+        self.assertEqual(frame["arguments"], {"queries": ["ris"], "page": 1, "size": maximum})
+        rows = [{"id": i + 1, "name": f"Synthetic rice {i}"} for i in range(maximum)]
+        batch = {"query": "ris", "hasMore": False, "products": rows}
+        binding = {key: frame[key] for key in ("read_id", "plugin_id", "tool", "arguments")}
+        result, code = self.finish({**binding, "observed_at": datetime.now(timezone.utc).isoformat(),
+                                    "catalog": {"result": [batch]}})
+        self.assertEqual(code, 0)
+        scope = result["result"]["scope"]
+        self.assertEqual((scope["requested_size"], scope["provider_returned"], scope["returned"]),
+                         (maximum, maximum, maximum))
+        self.assertFalse(scope["truncated"] or scope["has_more"])
 
     def test_catalog_recipe_search_keeps_only_distinct_recipe_identity_and_shop_link(self):
         request = {"operation": "catalog", "action": "recipes", "query": "pasta", "limit": 2,

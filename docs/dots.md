@@ -974,6 +974,17 @@ merchandise cost, and other products in the basket. It works with grouped
 items and a selected delivery. Present the owner's choices before proposing
 an addition or purchasing the existing basket.
 
+When the owner asks for only a few ingredients, read the current
+`shopping_list.get` pages using `next_offset`. Match each requested
+ingredient to its measured row (`kind:"ingredient"`). Send those exact
+`items[].id` values as a nonempty `selected_requirement_ids` array on
+`begin_menu`. Use the same saved menu, list and stock references for
+comparison or cart additions. Each selected row covers its saved remaining
+amount across the menu. Keep the weekly plan intact. If a requested item
+has no measured row or the match is ambiguous, explain that item before
+proceeding. Omitting the array requests the complete saved list and requires
+unknown amounts and units to be resolved.
+
 For cart writes, use your original official Oda connection and a new-order
 cart that you control for the whole operation. The cart can contain up to 64 unique,
 ungrouped product lines and must have no delivery slot selected. Existing
@@ -994,9 +1005,9 @@ these files in the private Dot workspace.
 > prices. Keep the items already in my Oda cart. Ask me to approve the exact
 > additions before changing the cart, then verify it and give me the cart link.
 
-Use `shopping_list.get` in the planning home. Read the complete list and stock
-review. Resolve unknown quantities and explicitly review any unanswered pantry
-rows. The planner uses only the recorded stock and menu availability. Each
+Use `shopping_list.get` in the planning home. Read the list and stock
+review. Resolve unknown quantities and review unanswered pantry rows for the
+requested ingredients. The planner uses the recorded stock and menu availability. Each
 stage below runs on the selected Oda program with private JSON on stdin:
 
 ```sh
@@ -1008,14 +1019,18 @@ stage below runs on the selected Oda program with private JSON on stdin:
    `action:"begin_menu"`, the original absolute `planning_home`, current
    `menu_ref`, `list_ref`, and `stock_ref`, `isolated_new_cart:true`,
    `authorized_addresses`, `preserve_existing:true` and `mode:"keep"`.
+   Include `selected_requirement_ids` when the owner specified ingredients.
    Use `mode:"restore"` for an authorized test that should immediately undo
-   its additions. The mode stays bound to that operation.
+   its additions. The mode and ingredient selection stay bound to that operation.
 2. Invoke the emitted address, product search and cart tools in order using
    the same attached Oda app. Submit `action:"observe_menu_search"`, the
    `frame_id` and `plugin_id`, `address_observed_at`, `products_observed_at`,
    `cart_observed_at`, projected `addresses`, the exact search arguments as
    `catalog_arguments`, the complete structured search result as `catalog`,
    and the complete current `cart`.
+   Pass the complete search reply even when the Oda app returns more rows
+   than requested. The runner validates up to 20 raw rows per query and offers
+   distinct products from the requested first positions in Oda's listed order.
    For multiple emitted product searches, supply `catalog_arguments` as the
    ordered list of emitted arguments and `catalog` as a matching list of
    `{"observed_at":"…","response":{…}}` entries. Use the last search time as
@@ -1034,8 +1049,12 @@ stage below runs on the selected Oda program with private JSON on stdin:
    The returned `quote` lists coverage, package counts already present and still
    needed, merchandise prices in øre, unanswered stock rows and any dietary
    evidence gaps. Show the owner the exact additions and resulting merchandise
-   subtotal. `package_count` and `merchandise_ore` describe the full menu
-   requirement. The `additional_*` fields describe the cart change. Deposits,
+   subtotal. Name the ingredients this review covers. For selected rows the
+   quote's `selection_summary` counts the measured, unmeasured and extra rows
+   left out. Mention any unmeasured amount that could belong to a requested
+   ingredient. `package_count` and
+   `merchandise_ore` cover all requested rows before cart credit. The
+   `additional_*` fields describe the cart change. Deposits,
    discounts, fees and delivery appear separately in the verified cart. An
    overlapping cart line must agree with the selected catalog price and pack.
 4. After the owner's explicit approval of that quote, send
@@ -1069,6 +1088,11 @@ remains a record of the historical application. The separate undo receipt points
 to it and reports the undo's own acknowledgement and verification. Use a fresh
 cart read for current contents. Older receipts created before this feature may
 lack the evidence required to undo them.
+
+After checkout or cancellation, the undo receipt can remove eligible additions
+only from a cart that still matches. Re-creating items consumed by checkout is
+a separate cart change and requires an explicit request. For authorized test
+cleanup, verify the quantities and delivery-slot status with a fresh cart read.
 
 After the inverse acknowledgement, `verify_remove` with
 `independent_cart_read_required:true` calls for the emitted independent address
@@ -1588,7 +1612,27 @@ through the Dot’s Scheduled view. Shell background execution is not a schedule
 
 ### Updates and troubleshooting
 
-Select a new published stable program tag and resolve it to its full commit.
+Before updating a hosted Oda home whose `tools.cart_write_command` is
+`library-shopping`, retain its original release and home. The private v2
+register is bound to that build and Oda connection. Preserve the private
+file ID, recovery-key file, latest verified `library_checkpoint` and any
+paired planning home. Keep keys in the owner's approved private storage.
+If shopping has started, reopen the original shopping UUID on the issuing
+build with `{"action":"status"}`. For a never-used register, verify its
+enrollment receipt and checkpoint.
+
+To move ordinary shopping to a new build, first settle the original operation
+and confirm the replacement file and exclusive cart with the owner. On the old
+build, issue `{"action":"retire"}` against the settled register and retain its
+returned checkpoint. Verify `library_retired:true` on the original shopping
+receipt. A never-used register can be retired under a fresh UUID. In that
+case reopen the original file on the old build and check the enrollment
+receipt for `status:"library_retired"`. Enroll the designated new private v2
+file from a separate hosted home on the new build. Preserve its new key separately. Use the **old key,
+old file, original build and connection** to reopen historical receipts as
+described in [ordinary Oda shopping with a private Library file](#ordinary-oda-shopping-with-a-private-library-file).
+
+For a same-home update, select a published stable program tag and resolve it to its full commit.
 From that checkout, use the same home in `prepare-program` and `update` with the
 returned `--prepared-program` ID, following [bounded maintenance](maintenance.md).
 Wait for active foreground work to finish. Use the same `current` path afterward

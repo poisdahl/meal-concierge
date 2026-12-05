@@ -15,6 +15,7 @@ import hosted_oda
 import hosted_oda_cart as cart
 import hosted_oda_menu as menu
 import install
+from shopping_lists import build_list
 from core import HouseholdError
 
 
@@ -192,6 +193,168 @@ class HostedOdaMenuTests(unittest.TestCase):
         covered = self.step("select_menu", choices=choices)
         self.assertEqual(covered["quote"]["additional_package_count"], 0)
 
+    def test_hosted_tomato_and_rice_search_overflow_keeps_original_window_through_reprice(self):
+        rows = self.planning["menu"]["dishes"][0]["shopping_requirements"]
+        rows[0]["item"], rows[1]["item"] = "Hermetiske tomater", "Jasminris"
+        install.write_json(self.planning_file, self.planning)
+        context = menu.menu_source(self.planning, str(self.home))
+        self.source = context["binding"]
+        queries = ["hermetiske tomater", "jasminris"]
+        catalog = {query: [{"id": start + i, "name": f"Synthetic {query} {i}", "description": size,
+                            "price": price, "availability": {"isAvailable": True}}
+                           for i in range(n)]
+                   for query, start, n, size, price in ((queries[0], 2000, 6, "400 g", "12.90"),
+                                                        (queries[1], 4000, 12, "1 kg", "21.50"))}
+        # The same SKU can legitimately appear in different query groups in one reply.
+        catalog["jasminris"][5] = deepcopy(catalog["hermetiske tomater"][0])
+        selected = [row["requirement_id"] for row in context["requirements"]]
+        choices = {row["requirement_id"]: 2000 if row["item"] == "Hermetiske tomater" else 4004
+                   for row in context["requirements"]}
+        baseline = cart_data({OATS: 2})
+
+        def search(frame, products):
+            facts = self.reads(frame, catalog=products, data=baseline)
+            self.assertEqual(facts["catalog_arguments"], {"queries": queries, "size": 5, "page": 1})
+            for group in facts["catalog"]["result"]:
+                group["hasMore"] = True
+            return facts
+
+        first = self.begin("keep", preserve_existing=True, selected_requirement_ids=selected)
+        def check_contradictions(action, frame):
+            for change in ({"price": "99.99"}, {"availability": {"isAvailable": False}},
+                           {"description": "900 g"}, {"name": "Different tomatoes"}):
+                conflicting = deepcopy(catalog)
+                conflicting["jasminris"][5].update(change)
+                with self.subTest(action=action, change=change), self.assertRaisesRegex(
+                        HouseholdError, "conflicting observations for the same product across search queries"):
+                    self.step(action, **search(frame, conflicting))
+
+        check_contradictions("observe_menu_search", first)
+        initial = search(first, catalog)
+        self.assertEqual([batch["query"] for batch in initial["catalog"]["result"]], queries[::-1])
+        raw = deepcopy(initial["catalog"])
+        found = self.step("observe_menu_search", **initial)
+        self.assertEqual(initial["catalog"], raw)
+        for row in found["candidates"]:
+            ids = [product["product_id"] for product in row["products"]]
+            self.assertEqual(ids, [product["id"] for product in catalog[row["ingredient"].lower()][:5]])
+            self.assertTrue(row["has_more"])
+        rice_id = next(ref for ref, sku in choices.items() if sku == 4004)
+        for label, sku in (("outside the rice window", 4006), ("only in the tomato window", 2001)):
+            with self.subTest(choice=label), self.assertRaisesRegex(ValueError, "approved_candidate_scope_changed"):
+                self.step("select_menu", choices={**choices, rice_id: sku})
+        review = self.step("select_menu", choices=choices)
+        self.assertEqual({row["product_id"] for row in review["quote"]["items"]}, {2000, 4004})
+        verify = self.step("approve_menu", review_digest=review["review_digest"])
+        self.step("observe", **self.reads(verify, data=baseline))
+        fresh = self.step("add")
+        check_contradictions("observe", fresh)
+        moved = deepcopy(catalog)
+        moved[queries[1]][4], moved[queries[1]][5] = moved[queries[1]][5], moved[queries[1]][4]
+        with self.assertRaisesRegex(ValueError, "approved_candidate_scope_changed"):
+            self.step("observe", **search(fresh, moved))
+        changed_price = deepcopy(catalog)
+        changed_price[queries[1]][4]["price"] = "21.51"
+        with self.assertRaisesRegex(ValueError, "price changed"):
+            self.step("observe", **search(fresh, changed_price))
+        invalid_choice = deepcopy(catalog)
+        invalid_choice[queries[1]][4]["name"] = ""
+        with self.assertRaisesRegex(HouseholdError, "product observation text is invalid") as failure:
+            self.step("observe", **search(fresh, invalid_choice))
+        self.assertFalse(hasattr(failure.exception, "observations"))
+        self.assertFalse(self.step("status")["dispatch"])
+        valid = search(fresh, catalog)
+        valid["catalog"]["result"].reverse()
+        confirmed = self.step("observe", **valid)
+        self.assertCountEqual(confirmed["hosted_request"]["arguments"]["operations"],
+                              [{"productId": 2000, "quantity": 2}, {"productId": 4004, "quantity": 1}])
+
+    def test_hosted_product_overflow_validates_entire_reply_and_preserves_duplicate_positions(self):
+        arguments = {"queries": ["jasminris"], "page": 1, "size": 5}
+        seen = cart.now().isoformat()
+        example = {"id": 1, "name": "Synthetic rice", "description": "1 kg", "price": "21.50"}
+
+        def product_rows(ids):
+            return [{**example, "id": identity} for identity in ids]
+
+        def view(rows, **fields):
+            batch = {"query": "jasminris", "hasMore": False, "products": rows, **fields}
+            return hosted_oda.product_search_views({"result": [batch]}, arguments, seen)["jasminris"]
+
+        rows = product_rows([1, 1, 2, 3, 4, 5])
+        projected = view(rows)
+        self.assertEqual([product["product_id"] for product in projected["products"]], [1, 2, 3, 4])
+        scope = projected["scope"]
+        self.assertEqual((scope["requested_size"], scope["provider_returned"], scope["returned"]), (5, 6, 4))
+        self.assertEqual((scope["provider_has_more"], scope["truncated"], scope["has_more"]), (False, True, True))
+        self.assertTrue(view(product_rows([1] * 6))["scope"]["has_more"])
+        self.assertFalse(view(rows[:5])["scope"]["has_more"])
+        self.assertEqual(view(product_rows(range(1, 21)))["scope"]["provider_returned"], 20)
+        with self.assertRaisesRegex(HouseholdError, "more than 20 products for one query"):
+            view(product_rows(range(1, 22)))
+        for fields in ({"price": "21.51"}, {"name": "Different rice"}, {"availability": False}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(HouseholdError, "conflicting duplicate product ids"):
+                view([*rows, {**example, **fields}])
+        for token in ({"error": {}}, {"isError": True}):
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, "successful structured Oda product search"):
+                view([*rows, {**example, "id": 8, **token}])
+            with self.assertRaisesRegex(ValueError, "successful structured Oda product search"):
+                view(rows, **token)
+        with self.assertRaisesRegex(HouseholdError, "product observation text is invalid"):
+            view([*rows, {**example, "id": 8, "name": ""}])
+        with self.assertRaisesRegex(ValueError, "display contains control text"):
+            view([*rows, {**example, "id": 8, "brand": "a\x00b"}])
+        with self.assertRaisesRegex(HouseholdError, "Product search batch query changed"):
+            view(rows, query="Jasminris")
+        with self.assertRaisesRegex(HouseholdError, "Product search result changed"):
+            view(rows, hasMore=None)
+        with self.assertRaisesRegex(HouseholdError, "Product search result changed"):
+            hosted_oda.product_search_views({"result": [{"query": "jasminris", "products": rows}]}, arguments, seen)
+        other = {"query": "rice", "products": rows, "hasMore": False}
+        two = {**arguments, "queries": ["jasminris", "rice"]}
+        for groups, message in (([other, other], "batch query changed"), ([other], "batch scope changed")):
+            with self.subTest(groups=len(groups)), self.assertRaisesRegex(HouseholdError, message):
+                hosted_oda.product_search_views({"result": groups}, two, seen)
+
+    def test_preflight_approves_unchanged_quote_across_independent_search_changes(self):
+        baseline = cart_data({TOMATO: 2, PASTA: 1, OATS: 2})
+
+        def search(frame):
+            reply = self.reads(frame, data=baseline)
+            for group in reply["catalog"]["result"]:
+                chosen, = group["products"]
+                group["products"].extend({**chosen, "id": chosen["id"] * 100 + i} for i in range(1, 12))
+                group["hasMore"] = True
+            return reply
+
+        for change in ("suffix", "exact_size", "has_more", "listed_order", "other_price"):
+            with self.subTest(change=change):
+                self.identifier = str(uuid.uuid4())
+                first = self.begin("keep", preserve_existing=True)
+                found = self.step("observe_menu_search", **search(first))
+                self.assertTrue(all(row["has_more"] for row in found["candidates"]))
+                review = self.step("select_menu", choices=self.choices)
+                verify = self.step("approve_menu", review_digest=review["review_digest"])
+                self.step("observe", **self.reads(verify, data=baseline))
+                fresh = search(self.step("add"))
+                for group in fresh["catalog"]["result"]:
+                    products = group["products"]
+                    if change == "suffix":
+                        products[5:] = products[5:][::-1]
+                        products[6]["price"] = "47.00"
+                    elif change == "exact_size":
+                        del products[5:]
+                    elif change == "has_more":
+                        del products[5:]
+                        group["hasMore"] = False
+                    elif change == "listed_order":
+                        products[:5] = products[:5][::-1]
+                    elif change == "other_price":
+                        products[2]["price"] = "33.33"
+                ending = self.step("observe", **fresh)
+                self.assertEqual((ending["status"], ending["dispatch"]), ("unchanged", False))
+                self.assertEqual(ending["quote"], review["quote"])
+
     def test_drained_weight_requires_an_explicit_pack_estimate_in_the_review(self):
         self.planning["menu"]["dishes"][0]["shopping_requirements"][0]["item"] = "Tomater, avrent"
         install.write_json(self.planning_file, self.planning)
@@ -272,6 +435,143 @@ class HostedOdaMenuTests(unittest.TestCase):
                          ["get_delivery_addresses", "product_search", "get_cart"])
         self.step("observe_menu_search", **self.reads(first, data=baseline))
         return self.step("select_menu", choices=self.choices)
+
+    def test_selected_ingredient_uses_saved_amount_cart_credit_and_exact_linked_undo(self):
+        self.planning["menu"]["dishes"][0]["shopping_requirements"].append(
+            {"item": "Havregryn", "quantity": 75, "unit": "g", "scalable": True})
+        self.planning["menu"]["salads"].append({"shopping_requirements": [
+            {"item": "Hakkede tomater", "quantity": 100, "unit": "g", "scalable": True}]})
+        install.write_json(self.planning_file, self.planning)
+        original = self.planning_file.read_bytes()
+        self.source = menu.menu_source(self.planning, str(self.home))["binding"]
+        listed = build_list(self.planning)
+        tomato = next(row for row in listed["items"] if row["item"] == "Hakkede tomater")
+        oats = next(row["id"] for row in listed["items"] if row["item"] == "Havregryn")
+        selected = sorted(self.choices)
+        self.assertEqual(len(tomato["sources"]), 2)
+        baseline = cart_data({TOMATO: 1, OATS: 2})
+        filled = cart_data({TOMATO: 2, PASTA: 1, OATS: 2})
+        request = {"preserve_existing": True, "selected_requirement_ids": selected}
+        first = self.begin("keep", **request)
+        self.assertEqual(first["selected_requirement_ids"], selected)
+        with self.assertRaisesRegex(ValueError, "different saved menu"):
+            self.begin("keep", preserve_existing=True)
+        observed = self.reads(first, data=baseline)
+        self.assertEqual(len(observed["catalog_arguments"]["queries"]), 2)
+        candidates = self.step("observe_menu_search", **observed)
+        self.assertEqual(sorted(row["requirement_id"] for row in candidates["candidates"]), selected)
+        with self.assertRaisesRegex(ValueError, "each measured requirement"):
+            self.step("select_menu", choices={**self.choices, oats: OATS})
+        review = self.step("select_menu", choices=self.choices)
+        quote = review["quote"]
+        row = next(row for row in quote["items"] if row["product_id"] == TOMATO)
+        self.assertEqual((quote["shopping_scope"], quote["selected_requirement_ids"]), ("selected_ingredients", selected))
+        self.assertEqual(quote["selection_summary"]["excluded_measured_rows"], 1)
+        self.assertEqual(row["required"], {"numerator": 660, "denominator": 1})
+        self.assertEqual((row["package_count"], row["additional_package_count"], row["additional_merchandise_ore"]),
+                         (2, 1, TOMATO_PRICE))
+        self.assertTrue(all(row["requirement_id"] in selected for row in quote["unanswered_stock"]))
+        with self.assertRaisesRegex(ValueError, "exact Oda menu"):
+            self.step("approve_menu", review_digest="incorrect")
+        verifying = self.step("approve_menu", review_digest=review["review_digest"])
+        self.step("observe", **self.reads(verifying, data=baseline))
+        preflight = self.step("add")
+        # A change to an unselected ingredient still invalidates the full list reference.
+        self.planning["menu"]["dishes"][0]["shopping_requirements"][2]["quantity"] += 1
+        install.write_json(self.planning_file, self.planning)
+        with self.assertRaisesRegex(ValueError, "shopping list, stock or household profile changed"):
+            self.step("observe", **self.reads(preflight, data=baseline))
+        self.planning["menu"]["dishes"][0]["shopping_requirements"][2]["quantity"] -= 1
+        self.planning["menu_ingredient_decisions"]["decisions"].append({
+            "source": {"collection": "dishes", "recipe_index": 0, "ingredient_index": 1}, "action": "have_all"})
+        install.write_json(self.planning_file, self.planning)
+        with self.assertRaisesRegex(ValueError, "shopping list, stock or household profile changed"):
+            self.step("observe", **self.reads(preflight, data=baseline))
+        self.assertFalse(self.step("status")["dispatch"])
+        self.planning_file.write_bytes(original)
+        write = self.step("observe", **self.reads(preflight, data=baseline))
+        self.assertCountEqual(write["hosted_request"]["arguments"]["operations"],
+                              [{"productId": TOMATO, "quantity": 1}, {"productId": PASTA, "quantity": 1}])
+        applied = self.step("observe", **self.reads(self.ack(write, filled), data=filled))
+        self.assertEqual((applied["status"], applied["selected_requirement_ids"]), ("applied", selected))
+        self.assertEqual(self.begin("keep", **request), applied)
+        self.assertEqual(self.planning_file.read_bytes(), original)
+        path = self.registry / (self.identifier + ".json")
+        receipt = install.bounded_json(path)
+        original_id, self.identifier = self.identifier, str(uuid.uuid4())
+        install.write_json(path, {**receipt, "menu": {**receipt["menu"], "selected_requirement_ids": [oats]}})
+        with self.assertRaisesRegex(ValueError, "receipt is invalid"):
+            self.step("restore_menu", applied_operation_id=original_id)
+        install.write_json(path, receipt)
+        undo = self.step("restore_menu", applied_operation_id=original_id)
+        self.assertEqual(undo["selected_requirement_ids"], selected)
+        inverse = self.step("observe", **self.reads(undo, data=filled))
+        self.assertCountEqual(inverse["hosted_request"]["arguments"]["operations"],
+                              [{"productId": TOMATO, "quantity": -1}, {"productId": PASTA, "quantity": -1}])
+        restored = self.step("observe", **self.reads(self.ack(inverse, baseline), data=baseline))
+        self.assertTrue(restored["restoration_amounts_match"] and restored["restored_lines_match"])
+
+    def test_selection_rejects_invalid_rows_and_distinguishes_explicit_scope_on_replay(self):
+        selected = list(self.choices)
+        for ids in (None, [], [selected[0]] * 2, ["extra:tomatoes"], ["unresolved:abc"], [17],
+                    "req:" + "a" * 24, ["req:" + "0" * 24], selected * 33):
+            with self.subTest(ids=ids), self.assertRaises((ValueError, HouseholdError)):
+                self.begin(selected_requirement_ids=ids)
+        first = self.begin(selected_requirement_ids=selected)
+        for replay in (selected, selected[::-1]):
+            self.assertEqual(self.begin(selected_requirement_ids=replay)["selected_requirement_ids"], sorted(selected))
+        with self.assertRaisesRegex(ValueError, "different saved menu"):
+            self.begin()
+        self.assertIn("hosted_request", first)
+        self.step("abort")
+        with self.assertRaisesRegex(ValueError, "different saved menu"):
+            self.begin(selected_requirement_ids=selected[:1])
+
+    def test_compare_selected_measured_rows_with_unresolved_and_stocked_rows_in_a_large_menu(self):
+        rows = self.planning["menu"]["dishes"][0]["shopping_requirements"]
+        rows.extend({"item": f"Fixture grain {i}", "quantity": 20, "unit": "g", "scalable": True} for i in range(65))
+        rows.append({"item": "Spagetti"})
+        self.planning["menu_ingredient_decisions"]["decisions"] = [{
+            "source": {"collection": "dishes", "recipe_index": 0, "ingredient_index": 0},
+            "action": "have_all"}]
+        install.write_json(self.planning_file, self.planning)
+        current = build_list(self.planning)
+        pasta = next(row["id"] for row in current["items"] if row["item"] == "Spagetti")
+        tomato = next(ref for ref, sku in self.choices.items() if sku == TOMATO)
+        request = {"mode": "compare", "menu_ref": current["menu_ref"], "list_ref": current["list_ref"],
+                   "stock_ref": current["stock_check"]["stock_ref"], "planning_home": str(self.home),
+                   "authorized_addresses": self.addresses}
+        with self.assertRaisesRegex(ValueError, "missing amounts or units"):
+            self.step("begin_menu", **request)
+        with self.assertRaisesRegex(HouseholdError, "current measured"):
+            self.step("begin_menu", **request, selected_requirement_ids=[tomato])
+        first = self.step("begin_menu", **request, selected_requirement_ids=[pasta])
+        existing = cart_data({TOMATO: 2, OATS: 3}, grouped=True)
+        existing["deliverySlot"] = {"id": 7}
+        self.step("observe_menu_search", **self.reads(first, data=existing))
+        compared = self.step("select_menu", choices={pasta: PASTA})
+        quote = compared["quote"]
+        self.assertEqual(compared["cart_evidence_scope"], "selected_ingredients_cart_comparison")
+        self.assertTrue(compared["delivery_slot_selected"])
+        self.assertFalse(compared["dispatch"])
+        self.assertEqual(quote["selection_summary"], {"selected_measured_rows": 1, "excluded_measured_rows": 65,
+                                                     "excluded_unmeasured_rows": 1, "excluded_extra_rows": 0})
+        self.assertEqual([r["requirement_id"] for r in quote["unanswered_stock"]], [pasta])
+        self.assertEqual({r["product_id"] for r in quote["other_cart_items"]}, {TOMATO, OATS})
+        old_modes = {k: v for k, v in cart.MENU_MODES.items() if not k.startswith("selected_")}
+        with patch.dict(cart.MENU_MODES, old_modes, clear=True), self.assertRaisesRegex(ValueError, "menu journal is invalid"):
+            self.step("begin_menu", **request)
+
+    def test_registered_planning_reader_rechecks_lineage_after_a_failed_read(self):
+        identity = {"home": str(self.home)}
+        with (patch.object(menu, "planning_household", side_effect=lambda *_: nullcontext(({}, {}, self.planning))),
+              patch.object(menu, "planning_identity", return_value=identity),
+              patch.object(menu, "verify_planning_lineage", side_effect=ValueError("bad lineage")) as verify,
+              menu.registered_source(identity)):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "bad lineage"), menu.source(str(self.home), None):
+                    self.fail("read an unverified planning state")
+        self.assertEqual(verify.call_count, 2)
 
     def test_compare_reserved_grouped_cart_reports_coverage_and_preserves_delivery(self):
         request = {**{key: self.source[key] for key in ("menu_ref", "list_ref", "stock_ref")},
@@ -702,6 +1002,28 @@ class HostedOdaMenuTests(unittest.TestCase):
             cart.require_idle(self.state, target_program=target)
         module.write_text("BASELINE_JOURNAL_VERSION = 1\nEMPTY_KEEP_JOURNAL_VERSION = 1\n")
         cart.require_idle(self.state, target_program=target)
+
+    def test_deferred_selected_empty_keep_requires_both_selected_and_empty_keep_support(self):
+        selected = next(ref for ref, product in self.choices.items() if product == TOMATO)
+        first = self.begin("keep", selected_requirement_ids=[selected])
+        self.step("observe_menu_search", **self.reads(first))
+        review = self.step("select_menu", choices={selected: TOMATO})
+        fresh = self.step("approve_menu", review_digest=review["review_digest"])
+        self.step("observe", **self.reads(fresh))
+        write = self.step("observe", **self.reads(self.step("add")))
+        self.ack(write, cart_data({TOMATO: 2}))
+        self.step("defer")
+        target = self.root / "rollback"
+        target.mkdir()
+        (target / "hosted_oda_menu.py").touch()
+        declarations = ("BASELINE_JOURNAL_VERSION = 1", "SELECTED_MENU_JOURNAL_VERSION = 1", "EMPTY_KEEP_JOURNAL_VERSION = 1")
+        for omitted, error in ((1, "selected Oda"), (2, "undo receipt"), (None, None)):
+            (target / "hosted_oda_cart.py").write_text("\n".join(line for i, line in enumerate(declarations) if i != omitted))
+            if error:
+                with self.assertRaisesRegex(ValueError, error):
+                    cart.require_idle(self.state, target_program=target)
+            else:
+                cart.require_idle(self.state, target_program=target)
 
     def test_deferred_linked_undo_requires_its_own_acknowledged_inverse(self):
         original = self.identifier

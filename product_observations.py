@@ -716,8 +716,7 @@ class IncompleteProductBatch(HouseholdError):
         self.observations = observations
 
 
-def normalize_retail_product_search_batch(value: Any, queries: list[str], *, size: int,
-                                          provider: str = "oda", observed_at: str | None = None) -> dict[str, dict[str, Any]]:
+def validated_retail_product_batches(value: Any, queries: list[str], *, size: int) -> list[Mapping[str, Any]]:
     """Bind every native result to exactly one requested query; never zip by order."""
     if (not isinstance(queries, list) or not 1 <= len(queries) <= 8
             or any(not isinstance(query, str) or not query.strip() or len(query) > 200 for query in queries)
@@ -726,12 +725,19 @@ def normalize_retail_product_search_batch(value: Any, queries: list[str], *, siz
     batches = value.get("result") if isinstance(value, Mapping) else None
     if not isinstance(batches, list) or len(batches) != len(queries):
         raise HouseholdError("Product search batch scope changed")
-    observed = {}
+    seen = set()
     for batch in batches:
         query = batch.get("query") if isinstance(batch, Mapping) else None
-        if not isinstance(query, str) or query not in queries or query in observed:
+        if not isinstance(query, str) or query not in queries or query in seen:
             raise HouseholdError("Product search batch query changed")
-        observed[query] = None
+        seen.add(query)
+    return batches
+
+
+def normalize_retail_product_search_batch(value: Any, queries: list[str], *, size: int,
+                                          provider: str = "oda", observed_at: str | None = None) -> dict[str, dict[str, Any]]:
+    batches = validated_retail_product_batches(value, queries, size=size)
+    observed = {}
     failure = None
     for batch in batches:
         query = batch["query"]
@@ -744,7 +750,7 @@ def normalize_retail_product_search_batch(value: Any, queries: list[str], *, siz
         except HouseholdError as exc:
             failure = exc
     if failure:
-        raise IncompleteProductBatch(str(failure), {k: v for k, v in observed.items() if v is not None})
+        raise IncompleteProductBatch(str(failure), observed)
     return observed
 
 

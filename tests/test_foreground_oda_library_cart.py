@@ -75,6 +75,7 @@ class RegisteredShoppingTests(unittest.TestCase):
         self.assertNotIn("change_handoff", tools["orders_actions"])
         self.assertNotIn("library_cart_command", tools)
         self.assertEqual("menu_shopping_command" in tools, planning is not None)
+        self.assertEqual(tools.get("menu_shopping_selection"), "selected_requirement_ids" if planning else None)
         self.assertEqual(tools["order_eligibility_start"], "begin_order_eligibility")
         return key
 
@@ -117,7 +118,7 @@ class RegisteredShoppingTests(unittest.TestCase):
         (plan.state / "recipes.sqlite3").write_bytes(b"")
         return plan
 
-    def save_menu(self, plan, portions=2, *, previous=None, week=41):
+    def save_menu(self, plan, portions=2, *, previous=None, week=41, include_tomatoes=False):
         def call(operation, action, *, identifier=None, **fields):
             body = {"operation": operation, "action": action, "response_view": "agent" if operation == "menu" else "full", **fields}
             return plan.command("call", identifier or str(uuid.uuid4()), body=body)["result"]
@@ -128,6 +129,9 @@ class RegisteredShoppingTests(unittest.TestCase):
                                    "unit": "g", "scalable": True}],
                   "source": {"kind": "user", "publisher": "Fixture", "relationship": "user_supplied"},
                   "rights": {"storage": "full", "credit": "Fixture"}}
+        if include_tomatoes:
+            recipe["ingredients"].append({"raw": "100 g tomater", "item": "Tomater", "quantity": 100,
+                                          "unit": "g", "scalable": True})
         saved = call("recipes", "save", recipe=recipe, idempotency_key="registered-oda-recipe")["recipe"]
         selected = {"recipe_ref": {"id": saved["id"], "revision": saved["revision"]}, "portions": portions}
         schedule = [{"day": date.fromisocalendar(2026, week, 2).isoformat(), "meal": recipe["name"], "portions": portions}]
@@ -355,6 +359,63 @@ class RegisteredShoppingTests(unittest.TestCase):
         self.assertEqual((restored["status"], restored["restoration_amounts_match"]), ("restored", True))
         self.assertEqual((plan.state / "state.json").read_bytes(), original)
         self.assertNotIn(b"Synthetic spaghetti", self.host.library_file.read_bytes())
+
+    def test_selected_library_ingredients_round_trip_and_cold_original_receipt(self):
+        plan = self.planning()
+        key = self.bind(plan)
+        request = self.save_menu(plan, include_tomatoes=True)
+        page = {"operation": "shopping_list", "action": "get", "response_view": "agent", "limit": 1}
+        first_page = plan.command("call", str(uuid.uuid4()), body=page)["result"]
+        self.assertEqual(first_page["next_offset"], 1)
+        second_page = plan.command("call", str(uuid.uuid4()), body={**page, "offset": first_page["next_offset"]})["result"]
+        self.assertIsNone(second_page["next_offset"])
+        by_name = {row["item"]: row["id"] for part in (first_page, second_page) for row in part["items"]
+                   if row["kind"] == "ingredient"}
+        pasta, tomato = by_name["Spagetti"], by_name["Tomater"]
+        original = (plan.state / "state.json").read_bytes()
+        checkpoint = self.shopping("checkpoint_planning", planning_home=str(plan.home), **self.receipts)
+        self.assertEqual(checkpoint["status"], "planning_checkpoint_saved")
+        self.operation = str(uuid.uuid4())
+        self.shopping("begin_menu", **request, selected_requirement_ids=[tomato, pasta])
+        same = self.shopping("begin_menu", **request, selected_requirement_ids=[pasta, tomato])
+        self.assertNotIn("hosted_request", same)
+        self.shopping("abort")
+        self.operation = str(uuid.uuid4())
+        selected = {**request, "selected_requirement_ids": [pasta], "preserve_existing": True}
+        first = self.shopping("begin_menu", **selected)
+        self.assertEqual(first["selected_requirement_ids"], [pasta])
+        self.assertFalse(self.shopping("begin_menu", code=1, **{**selected, "selected_requirement_ids": [tomato]})["ok"])
+        found = self.shopping("observe_menu_search", **self.menu_read(first))
+        self.assertEqual([row["requirement_id"] for row in found["candidates"]], [pasta])
+        review = self.shopping("select_menu", choices={pasta: menu.PASTA})
+        self.assertEqual(review["quote"]["selected_requirement_ids"], [pasta])
+        ready = self.shopping("approve_menu", review_digest=review["review_digest"])
+        self.shopping("observe", **self.menu_read(ready))
+        write = self.shopping("observe", **self.menu_read(self.shopping("add")))
+        self.assertEqual(write["hosted_request"]["arguments"]["operations"], [{"productId": menu.PASTA, "quantity": 1}])
+        self.shopping("observe", **self.menu_read(self.menu_ack(write, 1), 1))
+        inverse = self.shopping("observe", **self.menu_read(self.shopping("remove"), 1))
+        self.assertEqual(inverse["hosted_request"]["arguments"]["operations"], [{"productId": menu.PASTA, "quantity": -1}])
+        restored = self.shopping("observe", **self.menu_read(self.menu_ack(inverse, 0)))
+        self.assertTrue(restored["restoration_amounts_match"])
+        self.assertEqual((plan.state / "state.json").read_bytes(), original)
+
+        # Reopen the exact published file in a new scratch installation without its planning directory.
+        known = self.host.library_file.parent / "confirmed.json"
+        install.write_json(known, restored["library_checkpoint"])
+        plan.home.rename(plan.home.with_name("offline-plan"))
+        self.host.install_household()
+        self.host.library_command("library-shopping-bind", self.host.FILE, "--registration-file", key,
+                                  "--checkpoint-file", known)
+        version = self.host.version
+        for different in ({**request, "preserve_existing": True},
+                          {**selected, "selected_requirement_ids": None},
+                          {**selected, "selected_requirement_ids": [tomato]}):
+            self.assertFalse(self.shopping("begin_menu", code=1, **different)["ok"])
+        historical = self.shopping("begin_menu", **selected)
+        self.assertEqual((historical["status"], historical["selected_requirement_ids"]), ("restored", [pasta]))
+        self.assertNotIn("hosted_request", historical)
+        self.assertEqual(self.host.version, version)
 
     def delivery_read(self, result, *, checkout=False, preflight=False):
         now = datetime.now(timezone.utc)

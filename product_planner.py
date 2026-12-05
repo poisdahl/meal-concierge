@@ -1020,6 +1020,14 @@ def _candidate_diagnostics(requirement, observation, approval):
     return result
 
 
+def selected_measured_requirements(requirements, ids):
+    wanted = set(ids)
+    rows = [row for row in requirements if row["requirement_id"] in wanted]
+    if not rows or len(rows) != len(ids):
+        raise HouseholdError("select only distinct current measured shopping-list ingredient IDs")
+    return rows
+
+
 def build_product_plan(
     *, provider: str, binding: Mapping[str, Any], menu: Mapping[str, Any],
     observations: Mapping[str, Mapping[str, Any]], candidate_approvals: Any,
@@ -1030,12 +1038,17 @@ def build_product_plan(
     price_mode: str = "exact",
     deadline: float | None = None,
     selected_refs: Mapping[str, list[Any]] | None = None,
+    selected_requirement_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     if price_mode not in {"exact", "estimate"}:
         raise HouseholdError("price_mode must be exact or estimate")
     if budget_ore is not None and (type(budget_ore) is not int or not 1 <= budget_ore <= 100_000_000):
         raise HouseholdError("product budget_ore must be a positive integer")
     requirements, structural_unresolved = menu_requirements(menu, ingredient_decisions=ingredient_decisions)
+    if selected_requirement_ids is not None:
+        requirements = selected_measured_requirements(requirements, selected_requirement_ids)
+        # Structural issues have no measured ID and cannot be part of this explicit purchase.
+        structural_unresolved = []
     approvals = normalize_approvals(candidate_approvals, {item["requirement_id"] for item in requirements})
     hard_constraints = _normalize_hard_product_constraints(hard_product_constraints)
     ref_owners: dict[str | int, set[str]] = {}
