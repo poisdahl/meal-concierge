@@ -15,6 +15,10 @@ from core import HouseholdError
 
 class Host:
     def __init__(self):
+        future = datetime.now(timezone.utc).date() + timedelta(days=10)
+        self.delivery_day = future.isoformat()
+        self.following_day = (future + timedelta(days=1)).isoformat()
+        self.slot_ref = f"mathem:{self.delivery_day}:8"
         self.address_id = 7
         self.quantity = 0
         self.slot_selected = False
@@ -66,8 +70,8 @@ class Host:
             self.quantity += sum(row["quantity"] for row in arguments["operations"])
             result = {"result": self.cart()}
         elif tool == "get_delivery_slots":
-            result = {"deliveryDate": "2027-01-09", "slots": [{"id": 8,
-                      "openDatetime": "2027-01-09T09:00:00+01:00", "closeDatetime": "2027-01-09T12:00:00+01:00",
+            result = {"deliveryDate": self.delivery_day, "slots": [{"id": 8,
+                      "openDatetime": self.delivery_day + "T09:00:00Z", "closeDatetime": self.delivery_day + "T12:00:00Z",
                       "price": "19,90 kr", "isSelected": self.slot_selected, "isFull": False,
                       "isUnavailable": False}]}
         elif tool == "select_delivery_slot":
@@ -179,6 +183,41 @@ class MathemTransportTests(unittest.TestCase):
             self.assertTrue(self.connect()["ok"])
         self.assertFalse((self.home / ".native-mathem-prepared").exists())
 
+    def test_unclaimed_prepared_enrollment_can_switch_tabs_after_interruption(self):
+        original = native.dots_session.publish_native_record
+        def lost_before_claim(path, value, *args):
+            if path.name == "native-mathem-enrollment.json":
+                raise OSError("stopped before first claim")
+            return original(path, value, *args)
+        with patch.object(native.dots_session, "publish_native_record", lost_before_claim), self.assertRaises(OSError):
+            self.connect()
+        self.assertFalse((self.home / "native-mathem-enrollment.json").exists())
+        replacement = deepcopy(self.config)
+        replacement["browser_binding"]["tab_id"] = "new-tab"
+        ready = self.run_action("init", replacement)
+        self.assertTrue(ready["ok"], ready)
+        self.assertEqual(native.read_record(self.home / "native-mathem/config.json"), replacement)
+        self.assertFalse((self.home / ".native-mathem-prepared").exists())
+
+    def test_even_an_unclaimed_draft_with_commerce_records_is_not_replaced(self):
+        original = native.dots_session.publish_native_record
+        def stop_before_claim(path, value, *args):
+            if path.name == "native-mathem-enrollment.json":
+                raise OSError("interrupted")
+            return original(path, value, *args)
+        with patch.object(native.dots_session, "publish_native_record", stop_before_claim), self.assertRaises(OSError):
+            self.connect()
+        path = self.home / ".native-mathem-prepared/state/state.json"
+        from core import _atomic_json
+        state = native.read_record(path)
+        state["protected_results"] = {"prior": {"confirmed": True}}
+        _atomic_json(path, state)
+        replacement = deepcopy(self.config)
+        replacement["browser_binding"]["tab_id"] = "replacement-tab"
+        with self.assertRaisesRegex(HouseholdError, "shopping records"):
+            self.run_action("init", replacement)
+        self.assertEqual(native.read_record(path), state)
+
     def test_seconds_precision_exact_unique_frame_and_incomplete_or_future_reply(self):
         def seconds(_frame, reply):
             reply["observed_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -210,6 +249,7 @@ class MathemTransportTests(unittest.TestCase):
         self.host.address_id = 7
         for tool, arguments, change in (
                 ("get_cart", {}, {"url": "https://oda.com/no/cart/"}),
+                ("get_cart", {}, {"url": []}),
                 ("get_order", {"order_number": "123456"}, {"currency": "NOK"}),
                 ("get_order", {"order_number": "123456"}, {"orderNumber": "foreign"}),
                 ("product_search", {"queries": ["ägg"], "size": 1},
@@ -265,7 +305,7 @@ class MathemTransportTests(unittest.TestCase):
             if frame["tool"] == "select_delivery_slot":
                 raise HouseholdError("lost acknowledgement")
         self.host.reply_filter = no_ack
-        request = {"operation": "delivery", "action": "select", "slot_ref": "mathem:2027-01-09:8"}
+        request = {"operation": "delivery", "action": "select", "slot_ref": self.host.slot_ref}
         original = self.call(request, identifier)
         self.assertFalse(original["ok"], original)
         self.assertTrue(self.host.slot_selected)
@@ -296,7 +336,7 @@ class MathemTransportTests(unittest.TestCase):
 
     def test_definite_predispatch_delivery_stop_releases_guard_and_already_selected_keeps_slot(self):
         self.connect()
-        request = {"operation": "delivery", "action": "select", "slot_ref": "mathem:2027-01-09:8"}
+        request = {"operation": "delivery", "action": "select", "slot_ref": self.host.slot_ref}
         def fail_before(frame):
             if frame.get("tool") == "select_delivery_slot":
                 raise native.RetailPreDispatchError("Cloud checkpoint could not publish; frame was never released")
@@ -309,6 +349,43 @@ class MathemTransportTests(unittest.TestCase):
         self.assertTrue(self.call(request)["ok"])
         self.assertTrue(self.call(request)["ok"])
         self.assertEqual([f.get("tool") for f in self.host.frames].count("select_delivery_slot"), 1)
+
+    def test_adopting_a_different_current_delivery_rechecks_its_price_and_cart_digest(self):
+        self.connect()
+        original = str(uuid.uuid4())
+        def lose(frame, reply):
+            if frame.get("tool") == "select_delivery_slot":
+                raise HouseholdError("lost slot response")
+        self.host.reply_filter = lose
+        self.call({"operation":"delivery", "action":"select", "slot_ref":self.host.slot_ref}, original)
+        def moved(frame, reply):
+            if frame.get("tool") == "get_cart":
+                reply["structuredContent"]["deliverySlot"]["id"] = 9
+            if frame.get("tool") == "get_delivery_slots":
+                slots = reply["structuredContent"]
+                slots["deliveryDate"] = frame["arguments"]["delivery_date"]
+                slot = slots["slots"][0]
+                if slots["deliveryDate"] == self.host.delivery_day:
+                    slot["isSelected"] = False
+                else:
+                    slot.update(id=9, openDatetime=self.host.following_day + "T09:00:00Z", closeDatetime=self.host.following_day + "T12:00:00Z")
+        self.host.reply_filter = moved
+        request = {"operation":"delivery", "action":"reconcile", "operation_id":original}
+        with patch.object(native, "wall_now", return_value=datetime.now(timezone.utc)+timedelta(hours=1)):
+            self.assertFalse(self.call(request)["ok"])
+            request["current_delivery_date"] = self.host.following_day
+            review = self.call(request)["result"]
+            self.assertEqual(review["current_selection"]["slot_ref"], f"mathem:{self.host.following_day}:9")
+            accept = {**request, "action":"accept_current", "current_digest":review["current_digest"]}
+            self.host.quantity = 1
+            self.assertFalse(self.call(accept)["ok"])  # Changing the original cart invalidates the acceptance.
+            current = self.call(request)["result"]
+            ending = self.call({**accept, "current_digest":current["current_digest"]})["result"]
+            self.assertTrue(ending["accepted_current"])
+            self.assertEqual(ending["dispatch_outcome"], "unknown")
+            self.assertFalse(ending["target_observed"])
+            self.assertFalse(ending["retry_allowed"])
+        self.assertEqual(sum(frame.get("tool") == "select_delivery_slot" for frame in self.host.frames), 1)
 
     def test_missing_state_and_ambiguous_library_ownership_fail_before_calls(self):
         self.connect()

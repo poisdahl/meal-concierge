@@ -20,6 +20,10 @@ from test_dots_mathem import Host
 from test_meal_concierge_planner import recipe
 
 
+class TaskLost(BaseException):
+    pass
+
+
 class LibraryTests(unittest.TestCase):
     def setUp(self):
         self.temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -146,6 +150,34 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse(any(f["effect"] == "write" for f in self.host.frames))
         self.assertEqual(self.host.quantity, 0)
 
+    def test_initial_seal_and_capacity_failure_preserve_normal_enrollment(self):
+        for failure in (patch.object(portable, "MAX_WIRE", 100), patch.object(portable, "seal", side_effect=ImportError)):
+            with failure, self.assertRaises((ValueError, ImportError)):
+                self.enroll()
+            self.assertFalse((self.home / portable.POINTER).exists())
+            self.assertEqual(self.version, 0)
+            self.assertEqual(portable.discovery(self.home)["call_command"], "call")
+            registry = Path(self.config["target_registry"])
+            self.assertFalse(portable.marker(registry, self.config).exists())
+        self.host.first = {"request_id": str(uuid.uuid4()), "request": {"operation": "cart", "action": "get"}}
+        self.assertTrue(native.run(self.home, "call", self.host, emit=self.host.emit)["ok"])
+
+    def test_initial_lost_publication_ack_into_accepted_library_fences_workspace(self):
+        exchange = self.exchange
+        def lost(frame, *streams):
+            reply = exchange(frame, *streams)
+            if frame["kind"] == "replace_library_file":
+                raise OSError("response lost after commit")
+            return reply
+        with patch.object(portable.library, "exchange", lost), self.assertRaises(OSError):
+            self.enroll()
+        self.assertEqual(self.version, 1)
+        self.assertEqual(portable.discovery(self.home)["call_command"], "library-bind")
+        self.host.first = {"request_id": str(uuid.uuid4()), "request": {"operation": "cart", "action": "get"}}
+        with self.assertRaisesRegex(HouseholdError, "Library"):
+            native.run(self.home, "call", self.host, emit=self.host.emit)
+        self.assertEqual(self.enroll()["library_checkpoint"]["version"], 1)
+
     def test_lost_process_preserves_guard_and_original_action_across_tasks(self):
         bound = self.enroll()
         command = str(uuid.uuid4())
@@ -191,7 +223,92 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(sum(isinstance(r, ValueError) for r in results), 1, results)
         self.assertEqual(sum(h.quantity for h in hosts), 1)
 
-    def test_checkout_survives_lost_scratch_after_payment_click(self):
+    def test_managed_menu_write_recovery_releases_cart_but_retains_fresh_product_plan_obligation(self):
+        from service import Application
+
+        bound = self.enroll()
+        def shop(request, home=None):
+            result = self.call(home or self.home, request)
+            self.assertTrue(result["ok"], result)
+            return result["result"]
+        shop({"operation": "setup", "action": "apply", "keep_current": True})
+        dish = recipe("Fixture eggs", "eggs", ingredient="egg")
+        dish["ingredients"] = [{"raw": "6 stk egg", "item": "egg", "quantity": 6, "unit": "stk", "scalable": True}]
+        saved = shop({"operation": "recipes", "action": "save", "recipe": dish, "idempotency_key": "mathem-eggs"})["recipe"]
+        menu = shop({"operation": "menu", "action": "save", "menu": {"week": "2026-W50",
+                    "dishes": [{"recipe_ref": {"id": saved["id"], "revision": saved["revision"]}, "portions": 2}],
+                    "schedule": [{"day": "2026-12-07", "meal": dish["name"], "portions": 2}]}})["menu"]
+        ref = {k: menu[k] for k in ("menu_id", "revision", "digest")}
+        prepare = {"operation": "products", "action": "prepare", "menu_ref": ref}
+        first = shop(prepare)["product_plan"]
+        choice = [{"requirement_id": first["requirements"][0]["requirement_id"], "candidate_refs": [12]}]
+        plan = shop({**prepare, "candidate_approvals": choice})["product_plan"]
+        self.assertEqual(plan["status"], "prepared", plan["unresolved_requirements"])
+        apply = {"operation": "products", "action": "apply", "menu_ref": ref, "cart_change_requested": True,
+                 "candidate_approvals": Application._plan_approvals(plan),
+                 **{k: plan[k] for k in ("ingredient_decisions", "budget_ore", "price_mode", "product_plan_digest")}}
+        def lost(frame, reply):
+            if frame.get("tool") == "manipulate_cart":
+                raise TaskLost()
+        self.host.reply_filter = lost
+        with self.assertRaises(TaskLost):
+            self.call(self.home, apply)
+        self.host.reply_filter = None
+        fresh = self.fresh("managed-menu")
+        reopened = self.reopen(fresh, bound)
+        operation_id = reopened["pending"]["cart_operation_id"]
+        self.assertEqual(self.call(fresh, prepare)["status"], "original_write_pending")
+        floor = self.temp / "managed-checkpoint.json"
+        floor.write_bytes(dots.encoded(reopened["library_checkpoint"]))
+        binding = {"library_file_id": self.file, "registration_file": bound["registration_file"], "checkpoint_file": str(floor)}
+        with patch.dict(os.environ, HOME=str(fresh)), patch.dict(self.build, source_commit="9"*40), patch(
+                "dots_mathem_library.wall_time", return_value=10**11), patch.object(
+                native, "wall_now", return_value=datetime.now(timezone.utc) + timedelta(hours=1)):
+            finished = self.run_at(fresh, "library-recover", {**binding, "request_id": str(uuid.uuid4()),
+                                   "request": {"operation": "cart", "action": "reconcile_change", "operation_id": operation_id}})
+            self.assertTrue(finished["result"]["reconciled"], finished)
+            self.assertIsNone(finished["library_pending"])
+            self.assertEqual(self.run_at(fresh, "library-upgrade", binding)["status"], "library_upgraded")
+            key = portable.read_key(bound["registration_file"])
+            archive = portable.unseal(self.data, key, portable.envelope(self.file, portable.program_identity(self.build), self.version))
+            self.assertTrue(archive["snapshot"]["state"]["managed_product_apply_fence"])
+            self.assertIn("product_plan", shop(prepare, fresh))
+        self.assertEqual(sum(f["effect"] == "write" for f in self.host.frames), 1)
+
+    def test_delivery_permit_saved_before_lost_cas_reply_adopts_verified_empty_cart_without_retry(self):
+        bound = self.enroll()
+        original = str(uuid.uuid4())
+        select = {"operation": "delivery", "action": "select", "slot_ref": self.host.slot_ref}
+        exchange = self.exchange
+        def accept_and_lose(frame, stdin, stdout):
+            ack = exchange(frame, stdin, stdout)
+            if frame["kind"] == "replace_library_file":
+                raise OSError("Library accepted conditional update but the host lost its reply")
+            return ack
+        with patch.object(portable.library, "exchange", accept_and_lose), self.assertRaises(ValueError):
+            self.call(self.home, select, original)
+        self.assertFalse(self.host.slot_selected)
+        self.assertFalse(any(frame.get("tool") == "select_delivery_slot" for frame in self.host.frames))
+        replacement = self.fresh("delivery-recovery")
+        register = self.reopen(replacement, bound)
+        self.assertEqual(register["pending"]["operation"], "select_delivery_slot")
+        self.assertEqual(self.call(replacement, select)["status"], "original_write_pending")
+        reconcile = {"operation":"delivery", "action":"reconcile", "operation_id":original}
+        after = datetime.now(timezone.utc) + timedelta(hours=1)
+        with patch.object(portable, "wall_time", return_value=after.timestamp()), patch.object(native, "wall_now", return_value=after):
+            review = self.call(replacement, reconcile)
+            self.assertIsNone(review["result"]["current_selection"])
+            self.assertIsNotNone(review["library_pending"])
+            ending = self.call(replacement, {**reconcile, "action":"accept_current",
+                                             "current_digest":review["result"]["current_digest"]})
+        self.assertTrue(ending["result"]["accepted_current"])
+        self.assertFalse(ending["result"]["target_observed"])
+        self.assertFalse(ending["result"]["retry_allowed"])
+        self.assertEqual(ending["result"]["dispatch_outcome"], "unknown")
+        self.assertIsNone(ending["library_pending"])
+        self.assertFalse(any(frame.get("tool") == "select_delivery_slot" for frame in self.host.frames))
+
+    def prepare_checkout(self):
         from core import StateStore
         from dots_mathem_checkout import DotsMathemBrowser, SITE
         from service import Application
@@ -214,19 +331,24 @@ class LibraryTests(unittest.TestCase):
         fixture.shop.call = shop_read
         def application(state, config, provider):
             provider.store = StateStore(state, native.settings_for(config))
+            fixture.shop.finish_browser_frame = provider.finish_browser_frame
             return Application(provider.store, fixture.shop,
                                DotsMathemBrowser(fixture.shop, provider.browser_exchange, tab_id="tab"))
         self.enterContext(patch.object(native, "application", application))
-        class TaskLost(BaseException):
-            pass
         class BrowserHost(Host):
+            disposition = "lost"
             def line(self, deadline):
                 frame = self.frames[-1]
                 if frame["kind"] != "mathem_browser_request":
                     return super().line(deadline)
                 if frame["effect"] == "write":
-                    raise TaskLost()
-                value = page.exchange(frame["operation"], frame["arguments"])
+                    if self.disposition == "lost":
+                        raise TaskLost()
+                    value = {"clicked": False, "before_click": frame["arguments"]["approved_observation"],
+                             "url": page.observation["url"], "host_result": "blocked_before_dispatch",
+                             "owner_handoff_started": self.disposition != "definite_stop"}
+                else:
+                    value = page.exchange(frame["operation"], frame["arguments"])
                 return {"reply_to": frame["call_id"], "browser_binding": frame["browser_binding"],
                         "operation": frame["operation"], "arguments_sha256": frame["arguments_sha256"],
                         "observed_at": datetime.now(timezone.utc).isoformat(), "isError": False, "result": value}
@@ -236,6 +358,26 @@ class LibraryTests(unittest.TestCase):
         prepared = self.call(self.home, {"operation": "checkout", "action": "prepare"}, host=host)
         self.assertTrue(prepared["ok"], prepared)
         confirm = {"operation": "checkout", "action": "confirm", "confirmation_id": prepared["result"]["confirmation_id"]}
+        return fixture, host, bound, confirm
+
+    def test_definite_pre_dispatch_stop_retires_permission_while_an_ambiguous_reply_retains_it(self):
+        _, host, _, confirm = self.prepare_checkout()
+        host.disposition = "definite_stop"
+        result = self.call(self.home, confirm, host=host)
+        self.assertFalse(result["ok"], result)
+        self.assertIsNone(result["library_pending"], result)
+        fresh = self.call(self.home, {"operation": "checkout", "action": "prepare"}, host=host)
+        self.assertTrue(fresh["ok"], fresh)
+        retry = {**confirm, "confirmation_id": fresh["result"]["confirmation_id"]}
+        self.assertNotEqual(retry, confirm)
+        host.disposition = "unknown"
+        ambiguous = self.call(self.home, retry, host=host)
+        self.assertFalse(ambiguous["ok"], ambiguous)
+        self.assertEqual(ambiguous["library_pending"]["confirmation_id"], retry["confirmation_id"])
+        self.assertEqual(self.call(self.home, retry, host=host)["status"], "original_write_pending")
+
+    def test_checkout_survives_lost_scratch_after_payment_click(self):
+        fixture, host, bound, confirm = self.prepare_checkout()
         command = str(uuid.uuid4())
         with self.assertRaises(TaskLost):
             self.call(self.home, confirm, command, host=host)
@@ -282,6 +424,37 @@ class LibraryTests(unittest.TestCase):
             self.call(self.home, {"operation": "cart", "action": "get"})
         with self.assertRaisesRegex(ValueError, "retired Mathem build"):
             self.run_at(self.home, "library-upgrade", args)
+
+    def test_current_build_can_recover_original_paid_checkout_without_old_install(self):
+        fixture, host, bound, confirm = self.prepare_checkout()
+        with self.assertRaises(TaskLost):
+            self.call(self.home, confirm, host=host)
+        fresh = self.fresh("new-recovery")
+        floor = self.temp / "floor.json"
+        floor.write_bytes(dots.encoded(bound["library_checkpoint"]))
+        bind = {"library_file_id": self.file, "registration_file": bound["registration_file"], "checkpoint_file": str(floor)}
+        def recover(request):
+            return self.run_at(fresh, "library-recover", {**bind, "request_id": str(uuid.uuid4()), "request": request}, host=host)
+        with patch.dict(self.build, source_commit="3"*40, interface_version=2), self.assertRaisesRegex(ValueError, "incompatible"):
+            recover({"operation": "status"})
+        fixture.shop.orders.append(fixture.order())
+        fixture.shop.tracking = "paid_and_modifiable"
+        fixture.shop.cart = {"items": [], "subtotal": 0, "delivery": None}
+        with patch.dict(self.build, source_commit="3"*40), patch("dots_mathem_library.wall_time", return_value=10**11), patch.object(
+                native, "wall_now", return_value=datetime.now(timezone.utc) + timedelta(hours=1)):
+            for forbidden in (confirm, {"operation": "profile", "action": "update", "changes": {}},
+                              {"operation": "checkout", "action": "reconcile", "confirmation_id": "different"}):
+                with self.assertRaisesRegex(ValueError, "original"):
+                    recover(forbidden)
+            self.assertTrue(recover({"operation": "status"})["ok"])
+            original = recover({**confirm, "action": "reconcile"})
+            self.assertTrue(original["ok"] and original["result"]["confirmed"], original)
+            self.assertIsNone(original["library_pending"])
+            self.assertEqual(portable._json(self.data)["program"]["source_commit"], "a"*40)
+            with self.assertRaisesRegex(ValueError, "original"):
+                recover(confirm)
+            self.assertEqual(self.run_at(fresh, "library-upgrade", bind)["status"], "library_upgraded")
+        self.assertEqual(sum(f["effect"] == "write" for f in host.frames), 1)
 
     def test_nonvirgin_unauthenticated_or_wrong_build_fails_closed(self):
         native_call = {"request_id": str(uuid.uuid4()), "request": {"operation": "cart", "action": "get"}}

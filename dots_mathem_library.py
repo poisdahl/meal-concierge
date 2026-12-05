@@ -16,6 +16,7 @@ from time import time as wall_time
 
 from clients import dots, dots_session
 import dots_mathem
+import dots_mathem_rebind
 import hosted_oda_library as library
 from hosted_oda_library_cart import program_identity
 from install import write_json
@@ -24,7 +25,7 @@ from retail_mcp import RetailPreDispatchError
 from runtime_ownership import file_lock
 
 
-ACTIONS = ("library-bind", "library-call", "library-receipt", "library-upgrade")
+ACTIONS = ("library-bind", "library-call", "library-receipt", "library-upgrade", "library-recover")
 SEED = "Meal Concierge private Mathem shopping register v1"
 FORMAT = "meal-concierge-mathem-shopping-v1"
 POINTER = "native-mathem-library.json"
@@ -242,9 +243,18 @@ class Register:
         self.binding["checkpoint"] = self.current
         write_json(self.home / POINTER, self.binding)
 
-    def publish(self):
+    def candidate(self):
+        try:
+            data = seal(self.journal, self.key, envelope(self.file, self.binding["program"], self.version + 1))
+        except ImportError as exc:
+            raise ValueError("Mathem Library needs the installed encryption runtime") from exc
+        if len(data) > MAX_WIRE:
+            raise ValueError("Mathem encrypted Library record exceeds the wire limit")
+        return data
+
+    def publish(self, candidate=None):
         version = self.version + 1
-        data = seal(self.journal, self.key, envelope(self.file, self.binding["program"], version))
+        data = self.candidate() if candidate is None else candidate
         library.replace_current(self.home, self.file, self.version, data, self.stdin, self.stdout, limit=MAX_WIRE)
         self.version = version
         self.current = checkpoint(self.file, version, data)
@@ -257,8 +267,8 @@ def guarded(state):
         "dots_mathem_delivery", "order_change", "pending_cancellation"))
 
 
-def bind(home, value, build, stdin, stdout, *, upgrade=False):
-    required = {"library_file_id", "registration_file", "checkpoint_file"} if upgrade else {"library_file_id"}
+def bind(home, value, build, stdin, stdout, *, upgrade=False, recover=False):
+    required = {"library_file_id", "registration_file", "checkpoint_file"} if upgrade or recover else {"library_file_id"}
     dots.object_fields(value, {"library_file_id", "registration_file", "checkpoint_file", "target_registry"},
                        required)
     file_id = value["library_file_id"]
@@ -267,7 +277,7 @@ def bind(home, value, build, stdin, stdout, *, upgrade=False):
     path = home / POINTER
     prior = dots_mathem.read_record(path) if os.path.lexists(path) else None
     program = program_identity(build)
-    if prior and (prior["file"] != file_id or not upgrade and prior["program"] != program):
+    if prior and (prior["file"] != file_id or not (upgrade or recover) and prior["program"] != program):
         raise ValueError("restore this household's original Mathem file and build")
     registration = value.get("registration_file")
     if registration is not None:
@@ -279,7 +289,7 @@ def bind(home, value, build, stdin, stdout, *, upgrade=False):
     if prior and prior["key_sha256"] != library.digest(key):
         raise ValueError("use the private key for the original Mathem household")
     binding = {**(prior or {}), "file": file_id, "program": program, "key_sha256": library.digest(key)}
-    register = Register(home, binding, key, stdin, stdout, upgrade=upgrade)
+    register = Register(home, binding, key, stdin, stdout, upgrade=upgrade or recover)
     if "checkpoint_file" in value:
         verify_floor(_json(_read_file(Path(value["checkpoint_file"]), 4096)), register.current)
     root = home / "native-mathem"
@@ -302,7 +312,15 @@ def bind(home, value, build, stdin, stdout, *, upgrade=False):
             if not prior and registration is None:
                 raise ValueError("reopen the original private Mathem registration")
             config = register.journal["snapshot"]["config"]
-            if register.program != program:
+            if recover:
+                from core import STATE_VERSION
+                if (register.program.get("interface_version") != program["interface_version"]
+                        or register.journal["snapshot"]["state"].get("version") != STATE_VERSION):
+                    raise ValueError("use the original Mathem build to recover this incompatible state or interface")
+                # Recovery updates this same authenticated envelope. Only an idle,
+                # explicit upgrade may transfer the registration to a new build.
+                binding["program"] = register.program
+            elif register.program != program:
                 from core import StateStore
                 from recipes import RecipeStore
 
@@ -312,8 +330,9 @@ def bind(home, value, build, stdin, stdout, *, upgrade=False):
                     raise ValueError("cannot reopen a retired Mathem build or incompatible program interface")
                 if register.journal["pending"] or dots_mathem.frame_live(state.get("dots_mathem_live_write")) or any(state.get(key) for key in (
                         "pending_checkout", "pending_cart_change", "dots_mathem_delivery",
-                        "managed_product_apply_fence", "pending_cancellation", "order_change")):
-                    raise ValueError("reconcile Mathem on the original build " + register.program["source_commit"] + " before upgrade")
+                        "pending_cancellation", "order_change")):
+                    raise ValueError("reconcile Mathem with library-recover or the original build "
+                                     + register.program["source_commit"] + " before upgrade")
                 with tempfile.TemporaryDirectory(dir=home) as staging:
                     stage = Path(staging)
                     restore(stage, register.journal)
@@ -333,21 +352,23 @@ def bind(home, value, build, stdin, stdout, *, upgrade=False):
                 local["target_registry"] = location
             dots_mathem.configuration(local)
             original_root = registry_owner(root, local, binding)
-            registry = dots_session.native_ownership(locks, original_root, local, new=True)
+            active_tab = dots_mathem_rebind.tabs(config, register.journal["snapshot"]["state"])[-1]
+            registry = dots_session.native_ownership(locks, original_root, local, new=True, active_tab=active_tab)
             binding["target_root"] = str(original_root)
             if "target_registry" in local:
                 binding["target_registry"] = local["target_registry"]
-        destination = retain_key(home, key)
         witness = marker(registry, config)
         if os.path.lexists(witness) and dots_mathem.read_record(witness) != claim(binding):
             raise ValueError("restore the original Mathem Library registration for this account")
+        candidate = register.candidate() if not register.version or register.program != binding["program"] else None
+        destination = retain_key(home, key)
         # Keep the key and pointer even if the server accepts the initial candidate
         # but its response is lost. The corresponding direct workspace is now fenced.
         if not register.version:
             write_json(path, binding)
         dots_session.publish_native_record(witness, claim(binding))
-        if not register.version or register.program != program:
-            register.publish()
+        if candidate is not None:
+            register.publish(candidate)
         else:
             register.remember()
     return {"ok": True, "status": "library_upgraded" if upgrade else "library_bound",
@@ -364,8 +385,8 @@ def recovery_allowed(pending, request):
             ("cart", "get"), ("delivery", "list")}:
         return "inspect"
     actions = {"manipulate_cart": {("cart", "reconcile_change"), ("cart", "accept_current"), ("cart", "reconcile")},
-               "select_delivery_slot": {("delivery", "reconcile")}}
-    allowed = actions.get(pending["operation"], {("checkout", "reconcile")})
+               "select_delivery_slot": {("delivery", "reconcile"), ("delivery", "accept_current")}}
+    allowed = actions.get(pending.get("operation"), {("checkout", "reconcile")})
     return "reconcile" if (operation, action) in allowed else None
 
 
@@ -375,6 +396,40 @@ def marker(registry, config):
 
 def claim(binding):
     return {"format": FORMAT, "file": binding["file"], "key_sha256": binding["key_sha256"]}
+
+
+def checked_recovery(pending, state, request):
+    mode = recovery_allowed(pending or {}, request)
+    if mode == "inspect":
+        return mode
+    op, action = request.get("operation"), request.get("action")
+    if not pending or mode != "reconcile":
+        raise ValueError("Library recovery permits inspection or reconciliation of the original write only")
+    if op == "checkout":
+        target = pending.get("confirmation_id") or (state.get("pending_checkout") or {}).get("confirmation_id")
+        keys = {"operation", "action", "confirmation_id", "order_id"}
+        matched = target and request.get("confirmation_id") == target
+    elif op == "delivery":
+        keys = {"operation", "action", "operation_id", "current_delivery_date", "current_digest"}
+        matched = request.get("operation_id") == pending["request_id"]
+    else:
+        keys = {"operation", "action", "operation_id", "cart_digest", "response_view"}
+        target = pending.get("cart_operation_id") or (state.get("pending_cart_change") or {}).get("operation_id")
+        matched = target and request.get("operation_id") == target and action in {"reconcile_change", "accept_current"}
+    if not matched or not request.keys() <= keys:
+        raise ValueError("use the exact original Mathem confirmation or cart/delivery operation for recovery")
+    return mode
+
+
+def checkout_not_dispatched(pending, state):
+    if not pending or pending["operation"] != "mathem_checkout_submit":
+        return False
+    confirmation = pending.get("confirmation_id")
+    proof = (state.get("protected_results") or {}).get(confirmation, {})
+    result = proof.get("result", {})
+    return bool(confirmation and proof.get("kind") == "checkout" and result.get("confirmation_id") == confirmation
+                and result.get("status") == "not_dispatched" and result.get("confirmed") is False
+                and result.get("retry_allowed") is False)
 
 
 def registry_owner(root, config, binding):
@@ -400,10 +455,15 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
     with file_lock(home / ".mathem-library.lock"):
         if action in {"library-bind", "library-upgrade"}:
             return bind(home, value, build, stdin, stdout, upgrade=action == "library-upgrade")
-        if action not in {"library-call", "library-receipt"}:
+        recovery = action == "library-recover"
+        if recovery:
+            registration = {k: v for k, v in value.items() if k not in {"request", "request_id"}}
+            bind(home, registration, build, stdin, stdout, recover=True)
+            value = {k: v for k, v in value.items() if k in {"request", "request_id"}}
+        elif action not in {"library-call", "library-receipt"}:
             raise ValueError("unsupported Mathem Library action")
         binding = dots_mathem.read_record(home / POINTER)
-        if binding["program"] != program_identity(build):
+        if not recovery and binding["program"] != program_identity(build):
             raise ValueError("use the original published Mathem build for this Library registration")
         register = Register(home, binding, read_key(key_path(home, binding)), stdin, stdout)
         journal = register.journal
@@ -413,6 +473,14 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
             temp = locks.enter_context(tempfile.TemporaryDirectory(prefix=".mathem-library-command-", dir=home))
             root = Path(temp)
             config = restore(root, journal)
+            if recovery:
+                from recipes import RecipeStore
+                bank = root / "state" / "recipes.sqlite3"
+                with closing(sqlite3.connect(bank)) as conn:
+                    before = RecipeStore._metadata(conn)
+                    RecipeStore(bank, config["household"]).search(limit=1)
+                    if not before or before != RecipeStore._metadata(conn):
+                        raise ValueError("use the original Mathem build to recover this recipe bank schema")
             local = {**config, **({"target_registry": binding["target_registry"]} if "target_registry" in binding else {})}
             owner_root = Path(binding.get("target_root", home / "native-mathem"))
             registry = dots_session.native_ownership(locks, owner_root, local, new=False)
@@ -424,7 +492,7 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
             if not isinstance(original, str) or not re.fullmatch(UUID, original):
                 raise ValueError("use a canonical Mathem command UUID")
             duplicate = command == "receipt" or (root / "calls" / (original + ".json")).is_file()
-            mode = None
+            mode = checked_recovery(pending, journal["snapshot"]["state"], value.get("request", {})) if recovery and not duplicate else None
             if pending and not duplicate:
                 mode = recovery_allowed(pending, value.get("request", {}))
                 if mode is None or mode == "reconcile" and wall_time() <= dots.timestamp(pending["expires_at"]).timestamp():
@@ -437,7 +505,7 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
             def before_frame(frame):
                 nonlocal issued, publication_failed, expired_before_emit
                 if frame["effect"] == "write":
-                    if pending and mode is not None:
+                    if recovery or pending and mode is not None:
                         raise RetailPreDispatchError("Mathem reconciliation cannot issue another merchant write")
                     try:
                         snapshot = capture(root, config)
@@ -448,7 +516,7 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
                     operation = frame.get("operation", frame.get("tool"))
                     state = snapshot["state"]
                     if operation == "manipulate_cart":
-                        guarded_write = state.get("pending_cart_change") or state.get("managed_product_apply_fence")
+                        guarded_write = state.get("pending_cart_change")
                     elif operation == "select_delivery_slot":
                         guarded_write = (state.get("dots_mathem_delivery") or {}).get("operation_id") == original
                     elif operation == "mathem_checkout_submit":
@@ -461,6 +529,10 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
                     journal["pending"] = {"request_id": original, "call_id": frame["call_id"],
                                           "operation": operation,
                                           "expires_at": frame["expires_at"]}
+                    if operation == "mathem_checkout_submit":
+                        journal["pending"]["confirmation_id"] = state["pending_checkout"]["confirmation_id"]
+                    elif operation == "manipulate_cart":
+                        journal["pending"]["cart_operation_id"] = state["pending_cart_change"]["operation_id"]
                     try:
                         register.publish()
                     except Exception as exc:
@@ -472,16 +544,20 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
                     issued = True
                 emit(frame)
 
-            result = dots_mathem.command_body(root, config, command, value, reader, before_frame)
+            result = dots_mathem.command_body(root, config, command, value, reader, before_frame,
+                                              registry, dots_session.target_owner(owner_root, local), from_library=True)
             if publication_failed:
                 raise ValueError("Mathem checkpoint was not confirmed; reopen the original private file")
             if not duplicate:
                 journal["snapshot"] = capture(root, config)
                 state = journal["snapshot"]["state"]
-                finished = not any(state.get(k) for k in ("pending_cart_change", "managed_product_apply_fence",
+                finished = not any(state.get(k) for k in ("pending_cart_change",
                                                           "pending_checkout", "dots_mathem_delivery")) and not dots_mathem.frame_live(
                                                               state.get("dots_mathem_live_write"))
-                if finished and (expired_before_emit or (issued or mode == "reconcile") and result.get("ok")):
+                # managed_product_apply_fence prevents checkout until a fresh product
+                # plan succeeds; it is separate from the original exact cart write.
+                if finished and (expired_before_emit or checkout_not_dispatched(journal["pending"], state)
+                                 or (issued or mode == "reconcile") and result.get("ok")):
                     journal["pending"] = None
                 register.publish()
             return {**result, "library_checkpoint": register.current, "library_pending": journal["pending"]}

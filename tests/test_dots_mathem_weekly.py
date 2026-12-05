@@ -324,6 +324,10 @@ class InstalledMathemWeekTests(unittest.TestCase):
         )["menu"]
         ref = {key: menu[key] for key in ("menu_id", "revision", "digest")}
         self.run_cli(["native-mathem", "init"], self.conf)
+        original = self.conf["browser_binding"]["tab_id"]
+        self.conf["browser_binding"]["tab_id"] = "next-visit"
+        reopened = self.shop(operation="mathem_browser", action="replace_tab", previous_tab_id=original, tab_id="next-visit")
+        self.assertEqual(reopened["status"], "browser_rebound")
         self.shop(operation="setup", action="apply", keep_current=True)
         base = {"operation": "products", "action": "prepare", "menu_ref": ref}
         first = self.shop(**base)["product_plan"]

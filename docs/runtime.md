@@ -107,6 +107,8 @@ are separate steps. For a new managed installation, use the selected provider.
 When the owner explicitly chooses to skip, use `--provider none --initial-store-choice none`
 so a later first-use session can continue directly to household preferences.
 For a planning home provisioned before asking, use `--provider none` alone.
+For manual installation in a terminal, omit `--provider` to choose from the four
+options interactively. An unattended installer requires an explicit provider.
 
 Then [choose a program release](#choose-a-program-release)
 and run from its retained checkout, replacing the example household and provider

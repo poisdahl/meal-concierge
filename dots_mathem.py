@@ -6,16 +6,18 @@ ordinary retail core owns product, delivery and payment decisions and journals.
 from __future__ import annotations
 
 from contextlib import ExitStack
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
 import tempfile
 import time
 import uuid
+from zoneinfo import ZoneInfo
 
 from clients import dots, dots_session
 from core import HouseholdError, StateStore, cart_contents
+import dots_mathem_rebind
 import on_demand
 from retail_mcp import MATHEM_ENDPOINT, REQUIRED_TOOLS, RetailMcpClient, RetailPreDispatchError
 from runtime_ownership import file_lock
@@ -40,9 +42,10 @@ COMMAND_SECONDS = 600
 LOCAL_OPERATIONS = {"health", "status", "setup", "profile", "recipes", "menu", "feedback",
                     "pantry", "recurring", "product_favorites", "shopping_list"}
 STORE_ACTIONS = {"catalog": {"products", "recipes", "usuals"},
+                 "mathem_browser": {"status", "replace_tab"},
                  "products": {"prepare", "get", "apply", "record_ingredients"},
                  "cart": {"get", "change", "ensure", "clear", "sync", "weekly", "reconcile", "reconcile_change", "accept_current"},
-                 "delivery": {"list", "select", "reconcile"},
+                 "delivery": {"list", "select", "reconcile", "accept_current"},
                  "orders": {"list", "get"},
                  "checkout": {"prepare", "confirm", "reconcile"}}
 
@@ -124,7 +127,7 @@ def selected_address(value, expected_id):
 
 
 def validate_cart(cart):
-    if (not isinstance(cart, dict) or cart.get("url") not in CART_URLS
+    if (not isinstance(cart, dict) or not isinstance(cart.get("url"), str) or cart["url"] not in CART_URLS
             or "currency" in cart and cart["currency"] != "SEK"
             or not isinstance(cart.get("groups"), list) or type(cart.get("productQuantityCount")) is not int):
         raise HouseholdError("Mathem must return the original Swedish ordinary cart")
@@ -274,7 +277,10 @@ class AttachedMathem(RetailMcpClient):
                 raise RetailPreDispatchError("Mathem's current cart and selected delivery disagree")
             return {"already_selected": True}
         raw = self._exchange(tool, arguments, deadline, write)
-        result = self._normalize_result(tool, arguments, raw)
+        try:
+            result = self._normalize_result(tool, arguments, raw)
+        except (KeyError, TypeError, OverflowError, IndexError) as error:
+            raise HouseholdError("Mathem returned incompatible result fields; inspect the original operation") from error
         if tool == "get_delivery_slots" and self.delivery_ref:
             matches = [slot for slot in result["slots"] if slot["slot_ref"] == self.delivery_ref]
             if len(matches) == 1:
@@ -304,7 +310,8 @@ def verify_enrollment(provider):
     result = provider.browser_exchange("mathem_connect", {"instructions": CONNECT_GUIDE})
     keys = {"signed_in", "account_url", "address_edit_urls", "cart_url", "ordinary_cart", "complete", "items"}
     if (result.keys() != keys or result["signed_in"] is not True or result["ordinary_cart"] is not True
-            or result["complete"] is not True or result["account_url"] != ACCOUNT or result["cart_url"] not in CART_URLS):
+            or result["complete"] is not True or result["account_url"] != ACCOUNT
+            or not isinstance(result["cart_url"], str) or result["cart_url"] not in CART_URLS):
         raise HouseholdError("verify the original signed-in Mathem account and complete ordinary cart")
     links = result["address_edit_urls"]
     if (not isinstance(links, list) or not 1 <= len(links) <= 100
@@ -398,6 +405,36 @@ def prepare_household(home, prepared, config, provider):
         on_demand._sync_directory(home)
 
 
+def discard_unused_draft(home, prepared):
+    # Only the init launcher can address this complete, still unpublished copy.
+    # Calls run exclusively in the published root and require its independent anchor.
+    config = configuration(read_record(prepared / "config.json"))
+    state = read_record(checked_state(prepared, config) / "state.json", MAX_STATE)
+    if (os.path.lexists(home / "native-mathem-enrollment.json") or os.path.lexists(home / "native-mathem")
+            or any(dots.existing_root(prepared / "calls").iterdir())
+            or any(state.get(k) for k in ("dots_mathem_live_write", "dots_mathem_delivery", "pending_checkout",
+                                          "pending_cancellation", "cart_plan", "pending_cart_change", "order_change",
+                                          "cart_change_receipts", "delivery_selection", "managed_product_apply_fence",
+                                          "protected_results", "protected_requests", "order_snapshots", "order_snapshot_times",
+                                          "order_snapshot_providers", "occurrences"))):
+        raise HouseholdError("restore the original Mathem enrollment with its shopping records")
+    registry = Path(config.get("target_registry", Path.home() / ".meal-concierge-dots-targets"))
+    binding = config["browser_binding"]
+    with ExitStack() as locks:
+        if os.path.lexists(registry):
+            dots.existing_root(registry)
+            targets = sorted((dots_session.tab_target(binding, binding["tab_id"]), cart_target(config)))
+            for target in targets:
+                locks.enter_context(file_lock(registry / (target + ".lock")))
+            if (any(os.path.lexists(registry / (target + ".json")) for target in targets)
+                    or os.path.lexists(registry / (cart_target(config) + ".mathem-library.json"))):
+                raise HouseholdError("restore the original Mathem claim before changing the enrollment")
+        # Remove it from the usable staging name atomically, even if deletion is interrupted.
+        with tempfile.TemporaryDirectory(dir=home, prefix=".discarded-mathem-draft-") as scratch:
+            prepared.rename(Path(scratch) / "draft")
+            on_demand._sync_directory(home)
+
+
 def initialize(home, root, value, reader, emit):
     config = configuration(value)
     anchor = home / "native-mathem-enrollment.json"
@@ -407,6 +444,8 @@ def initialize(home, root, value, reader, emit):
         locks.enter_context(file_lock(home / "native-mathem-init.lock"))
         existing = os.path.lexists(root)
         enrolled = os.path.lexists(anchor)
+        replace_draft = False
+        runtime_config = config
         if enrolled and read_record(anchor) != owner:
             raise HouseholdError("reopen the original Mathem household, app and account")
         if existing:
@@ -414,20 +453,27 @@ def initialize(home, root, value, reader, emit):
             if not enrolled or read_record(root / "config.json") != config:
                 raise HouseholdError("restore the original Mathem household, app and account")
             locks.enter_context(file_lock(root / "command.lock"))
-            dots_session.native_ownership(locks, root, config, new=False)
-            checked_state(root, config)
+            registry = dots_session.native_ownership(locks, root, config, new=False)
+            if (os.path.lexists(home / "native-mathem-library.json")
+                    or os.path.lexists(registry / (cart_target(config) + ".mathem-library.json"))):
+                raise HouseholdError("reopen the enrolled private Library journal for Mathem")
+            saved = read_record(checked_state(root, config) / "state.json", MAX_STATE)
+            runtime_config = dots_mathem_rebind.lock_active(locks, config, saved, registry, owner)
         elif enrolled or os.path.lexists(prepared):
             # This directory survives a crash between first-time account claims
             # and publication. It vanishes by rename before any command can run.
             dots.existing_root(prepared)
-            if (read_record(prepared / "config.json") != config
-                    or any(dots.existing_root(prepared / "calls").iterdir())):
+            original = configuration(read_record(prepared / "config.json"))
+            if any(dots.existing_root(prepared / "calls").iterdir()) or enrolled and original != config:
                 raise HouseholdError("recover the original prepared Mathem enrollment")
-            checked_state(prepared, config)
-        provider = AttachedMathem(config, reader, "init", emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
+            checked_state(prepared, original)
+            replace_draft = original != config
+        provider = AttachedMathem(runtime_config, reader, "init", emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
         verify_enrollment(provider)
         if existing:
             return {"ok": True, "status": "connected", "provider": "mathem", "currency": "SEK"}
+        if replace_draft:
+            discard_unused_draft(home, prepared)
         if not os.path.lexists(prepared):
             prepare_household(home, prepared, config, provider)
 
@@ -469,30 +515,76 @@ def same_slot(app, observed, expected):
             and observed.get("price_kind") == expected.get("price_kind"))
 
 
+def observed_delivery(app, provider, pending, requested_day):
+    from retail_mcp import retail_delivery_slot_date
+
+    original_day = retail_delivery_slot_date(pending["candidate"]["slot_ref"], provider="mathem")
+    today = wall_now().astimezone(ZoneInfo("Europe/Stockholm")).date().isoformat()
+    if requested_day is not None and (not isinstance(requested_day, str) or date.fromisoformat(requested_day).isoformat() != requested_day):
+        raise HouseholdError("use the current Mathem delivery's ISO calendar date")
+    # Past delivery windows disappear from the merchant calendar. The ordinary
+    # cart can still prove no current reservation, or point to a different one.
+    days = dict.fromkeys(day for day in (original_day, requested_day) if day and day >= today)
+    selected = []
+    for day in days:
+        day_slots = provider.call("get_delivery_slots", {"delivery_date": day})
+        if day_slots["delivery_date"] != day:
+            raise HouseholdError("Mathem delivery response belongs to another date")
+        selected.extend(slot for slot in day_slots["slots"] if slot["selected"])
+    cart = provider.call("get_cart", {})
+    if "deliverySlot" not in cart:
+        raise HouseholdError("Mathem cart omitted its current delivery selection")
+    delivery = app._delivery_cart_summary(cart).get("delivery")
+    if cart["deliverySlot"] is None:
+        if selected:
+            raise HouseholdError("Mathem calendar and ordinary cart disagree about the current reservation")
+        return cart, None
+    if len(selected) != 1 or not app._cart_delivery_matches_slot(delivery, selected[0], provider="mathem"):
+        raise HouseholdError("read the cart's current Mathem delivery date and supply current_delivery_date")
+    return cart, selected[0]
+
+
+def settle_delivery(app, provider, pending, request):
+    fields = {"operation", "action", "operation_id"}
+    accepting = request["action"] == "accept_current"
+    if accepting:
+        fields.add("current_digest")
+    if (not pending or not fields.issubset(request) or set(request) - fields - {"current_delivery_date"}
+            or request["operation_id"] != pending["operation_id"]):
+        raise HouseholdError("reconcile the original Mathem delivery operation_id")
+    cart, slot = observed_delivery(app, provider, pending, request.get("current_delivery_date"))
+    target = slot is not None and same_slot(app, slot, pending["candidate"])
+    if frame_live(pending):
+        return {"reconciled": False, "target_observed": target, "operation_id": pending["operation_id"],
+                "retry_allowed": False, "pending_until": pending["expires_at"]}
+    current_digest = digest({"original": pending["call_id"], "selected": slot, "cart": cart})
+    if accepting and request["current_digest"] != current_digest:
+        raise HouseholdError("Mathem delivery changed since its review; read the original selection again")
+    if not (accepting or target):
+        return {"reconciled": False, "operation_id": pending["operation_id"], "current_selection": slot,
+                "current_digest": current_digest, "dispatch_outcome": "unknown", "retry_allowed": False,
+                "next": "If the owner accepts the current reservation or its absence, use delivery.accept_current with this digest."}
+    if slot is not None:
+        app._record_delivery_selection(slot, origin="explicit", candidate_digest=None,
+                                       baseline=app.store.read(), cart=cart)
+    with app.store.locked() as saved:
+        if saved.get("dots_mathem_delivery") != pending:
+            raise HouseholdError("the original Mathem delivery guard changed")
+        if slot is None:
+            saved.pop("delivery_selection", None)
+        del saved["dots_mathem_delivery"]
+        if (saved.get("dots_mathem_live_write") or {}).get("call_id") == pending["call_id"]:
+            del saved["dots_mathem_live_write"]
+    return {"reconciled": True, "operation_id": pending["operation_id"], "selected": slot, "target_observed": target,
+            "accepted_current": accepting, "dispatch_outcome": "unknown", "retry_allowed": False}
+
+
 def handle(app, request, provider, identifier):
     pending = app.store.read().get("dots_mathem_delivery")
     op, action = request["operation"], request.get("action")
-    if op == "delivery" and action == "reconcile":
-        if (not pending or request.keys() != {"operation", "action", "operation_id"}
-                or request["operation_id"] != pending["operation_id"]):
-            raise HouseholdError("reconcile the original Mathem delivery operation_id")
-        candidate = pending["candidate"]
-        from retail_mcp import retail_delivery_slot_date
-        date = retail_delivery_slot_date(candidate["slot_ref"], provider="mathem")
-        slots = provider.call("get_delivery_slots", {"delivery_date": date})["slots"]
-        selected = [slot for slot in slots if slot["selected"]]
-        cart = provider.call("get_cart", {})
-        if (len(selected) != 1 or not same_slot(app, selected[0], candidate)
-                or not app._cart_delivery_matches_slot(app._delivery_cart_summary(cart).get("delivery"),
-                                                       selected[0], provider="mathem")):
-            return {"reconciled": False, "operation_id": pending["operation_id"], "retry_allowed": False}
-        if frame_live(pending):
-            return {"reconciled": False, "target_observed": True, "operation_id": pending["operation_id"],
-                    "retry_allowed": False, "pending_until": pending["expires_at"]}
-        app._record_delivery_selection(selected[0], origin="explicit", candidate_digest=None,
-                                       baseline=app.store.read(), cart=cart)
-        result = {"reconciled": True, "selected": selected[0], "retry_allowed": False}
-    elif pending:
+    if op == "delivery" and action in {"reconcile", "accept_current"}:
+        return settle_delivery(app, provider, pending, request)
+    if pending:
         if op in {"health", "status"} or op == "cart" and action in (None, "get") or op == "delivery" and action in (None, "list"):
             return {**app.handle(request), "mathem_delivery_recovery": pending}
         raise HouseholdError("reconcile the pending Mathem delivery request before another operation")
@@ -528,10 +620,10 @@ def command(home, root, action, value, reader, emit):
         if action == "call" and (os.path.lexists(home / "native-mathem-library.json")
                                 or os.path.lexists(registry / (cart_target(config) + ".mathem-library.json"))):
             raise HouseholdError("use the enrolled private Library journal for Mathem commands")
-        return command_body(root, config, action, value, reader, emit)
+        return command_body(root, config, action, value, reader, emit, registry, dots_session.target_owner(root, config))
 
 
-def command_body(root, config, action, value, reader, emit):
+def command_body(root, config, action, value, reader, emit, registry, owner, *, from_library=False):
     required = {"request_id"} if action == "receipt" else {"request_id", "request"}
     dots.object_fields(value, required, required)
     identifier = value["request_id"]
@@ -556,10 +648,17 @@ def command_body(root, config, action, value, reader, emit):
         return {"ok": False, "status": "not_found", "request_id": identifier}
     request = value["request"]
     dots_session.publish_native_record(intent, {"request_sha256": digest(request), "binding": digest(config)})
-    provider = AttachedMathem(config, reader, identifier, emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
     try:
-        app = application(state, config, provider)
-        result = handle(app, request, provider, identifier)
+        with ExitStack() as locks:
+            saved = read_record(state / "state.json", MAX_STATE)
+            active = dots_mathem_rebind.lock_active(locks, config, saved, registry, owner, from_library=from_library)
+            provider = AttachedMathem(active, reader, identifier, emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
+            if request["operation"] == "mathem_browser":
+                store = StateStore(state, settings_for(config))
+                result = dots_mathem_rebind.handle(request, config, store, provider, registry, owner)
+            else:
+                app = application(state, active, provider)
+                result = handle(app, request, provider, identifier)
         ending = {"ok": True, "request_id": identifier, "result": result}
     except (HouseholdError, ValueError, OSError) as error:
         ending = {"ok": False, "request_id": identifier, "error": str(error)}

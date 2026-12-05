@@ -39,6 +39,33 @@ class NoStoreInstallTests(unittest.TestCase):
         self.assertEqual((settings['provider'], settings['initial_store_choice']), ('none', 'mathem'))
         self.assertNotIn('tokens', meta['paths'])
 
+    def test_interactive_new_install_without_provider_asks_and_keeps_explicit_skip(self):
+        args = self.install_arguments()
+        option = args.index('--provider')
+        del args[option:option + 2]
+        terminal = io.StringIO('invalid\n4\n')
+        errors = io.StringIO()
+        with patch.object(sys, 'argv', args), patch.object(sys, 'stdin', terminal), patch.object(sys, 'stderr', errors), \
+                patch.object(terminal, 'isatty', return_value=True), patch.object(errors, 'isatty', return_value=True), \
+                patch.object(install, 'publish') as publish:
+            install.main()
+        self.assertIn('Mathem (Sweden)', errors.getvalue())
+        self.assertEqual(publish.call_args.args[3]['initial_store_choice'], 'none')
+
+    def test_unattended_installer_returns_choices_without_reading_stdin(self):
+        with patch.object(sys, 'stdin', io.StringIO('1\n')) as stream:
+            with self.assertRaisesRegex(RuntimeError, 'oda, meny, mathem or none'):
+                install.ask_new_store()
+            self.assertEqual(stream.tell(), 0)
+
+    def test_terminal_choice_accepts_each_store_name_and_skip(self):
+        for answer, provider in [('Oda', 'oda'), ('MENY', 'meny'), ('Mathem', 'mathem'), ('no', 'none')]:
+            with self.subTest(answer=answer):
+                stream, output = io.StringIO(answer + '\n'), io.StringIO()
+                with patch.object(stream, 'isatty', return_value=True), patch.object(output, 'isatty', return_value=True), \
+                        patch.object(sys, 'stdin', stream), patch.object(sys, 'stderr', output):
+                    self.assertEqual(install.ask_new_store(), provider)
+
     def test_install_and_update_need_only_household_paths(self):
         with patch.object(sys, 'argv', self.install_arguments()), \
              patch.object(install, 'discover_browser_paths', side_effect=AssertionError('browser discovery')), \

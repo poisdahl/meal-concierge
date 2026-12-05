@@ -283,6 +283,23 @@ Keep each store in its original private household.
    plugin and tool. Use the exact command ID for its `receipt`. If the original
    purchase outcome is uncertain, reconcile that checkout before another write.
 
+If the original tab has been closed and the household is idle, open Mathem in
+a replacement tab on the same signed-in cloud browser. Read
+`{"operation":"mathem_browser","action":"status"}` for the previous tab ID
+and whether replacement is available. Use the same Mathem
+`call` (or `library-call`) and a fresh command UUID with
+`{"operation":"mathem_browser","action":"replace_tab","previous_tab_id":"<original>","tab_id":"<replacement>"}`.
+The Dot verifies the account, address and full ordinary cart before accepting
+the replacement. Keep an active card-authentication or uncertain purchase on
+its original tab until reconciliation.
+
+After an interrupted delivery selection, use `delivery.reconcile` with the
+original `operation_id`. If the intended window was not observed, show the
+fresh current reservation or its absence. Once the original frame has expired,
+an owner who accepts the observed state can settle it with
+`delivery.accept_current`, the same `operation_id` and the returned
+`current_digest`. This records the current state without reserving another slot.
+
 For temporary storage, enroll a fresh, owner-only versioned Library file using
 the exact `tools.native_mathem.library_seed` and `native-mathem library-bind`
 before the first Mathem command after enrollment. Send
@@ -308,11 +325,15 @@ original account and browser tab available for card authentication.
 For a planned program update, reconcile outstanding shopping on the original
 build first. On the new clean build use `native-mathem library-upgrade` with
 the same file, private key and latest checkpoint. It verifies the idle register
-and upgrades that same file. When an update already occurred while a payment
-was pending, install the previous recorded commit into a separate planning
-home, reopen the original private register with `library-bind`, and reconcile
-before upgrading it. The register records what the Dot sent. A matching
-merchant receipt verifies the purchase.
+and upgrades that same file. If a program update has already happened, a
+compatible build can use `native-mathem library-recover`. Send the original
+`library_file_id`, `registration_file`, `checkpoint_file`, a fresh `request_id`
+and the inspection or reconciliation `request` for the original attempt in
+one object. This route cannot issue merchant writes. For an incompatible
+interface use the previous recorded commit in a separate planning home, reopen
+the file with `library-bind` and reconcile there. Upgrade the register once
+settled. The register records what the Dot sent. A matching merchant receipt
+verifies the purchase.
 
 ### Public MENY catalog
 
