@@ -142,10 +142,14 @@ def library_shopping_discovery(state):
         recovery = {"cart_write_unavailable": "Verify the original private Oda file and its registration",
                     "library_shopping_recovery": "library-shopping-bind"}
         if (not isinstance(binding.get("file"), str) or not hosted_oda_library.FILE_ID.fullmatch(binding["file"])
-                or not isinstance(binding.get("registration"), str)
-                or not hosted_oda_library.HEX.fullmatch(binding["registration"])
+                or not all(isinstance(binding.get(k), str) and hosted_oda_library.HEX.fullmatch(binding[k])
+                           for k in ("registration", "connection"))
+                or not hosted_oda_library.valid_program(binding.get("program"))
                 or type(binding.get("version")) is not int or binding["version"] < 0
                 or type(binding.get("retired")) is not bool or type(binding.get("planning_source_bound")) is not bool):
+            return recovery
+        if binding["version"] > 0 and (not isinstance(binding.get("digest"), str)
+                                       or not hosted_oda_library.HEX.fullmatch(binding["digest"])):
             return recovery
         if os.path.lexists(marker) and read_private(marker) != shopping.ownership_marker(binding):
             return recovery

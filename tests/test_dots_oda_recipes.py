@@ -120,7 +120,9 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.assertIn("original version-zero seed", recovery)
 
         state = self.shop / "state"
-        binding = shopping.new_binding("libfile_fixture", "d" * 64, "e" * 64, self.build)
+        program = shopping.program_identity({**self.build, "dependencies_sha256": "f" * 64,
+                                             "python": "3.12.12", "interface_version": 1})
+        binding = shopping.new_binding("libfile_fixture", "d" * 64, "e" * 64, program)
         install.write_json(state / cart.LIBRARY_BINDING, binding)
         interrupted = readiness()["shopping_storage"]
         self.assertIn("pending local registration", interrupted["next_action"])

@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hosted_oda_cart as cart
 import hosted_oda_library as legacy
 import hosted_oda_library_cart as shopping
+from foreground import library_shopping_discovery
 import test_hosted_oda_delivery as delivery
 import test_hosted_oda_library as single
 import test_hosted_oda_menu as menu_fixture
@@ -60,6 +61,26 @@ class OrdinaryLibraryTests(unittest.TestCase):
         return shopping.run(state or self.state, operation or self.operation, {"action": action, **fields},
                             self.plugin, self.build, io.BytesIO(), io.StringIO())
 
+    def test_discovery_requires_the_published_register_connection_program_and_digest(self):
+        path = self.state / cart.LIBRARY_BINDING
+        original = cart.read_private(path)
+        self.assertEqual(library_shopping_discovery(self.state)["cart_write_command"], "library-shopping")
+
+        for field, damaged in (("connection", "invalid"), ("program", {**original["program"], "interface_version": True}),
+                               ("digest", "invalid")):
+            for present in (False, True):
+                with self.subTest(field=field, present=present):
+                    binding = original.copy()
+                    if present:
+                        binding[field] = damaged
+                    else:
+                        del binding[field]
+                    shopping.write_json(path, binding)
+                    discovered = library_shopping_discovery(self.state)
+                    self.assertEqual(discovered["library_shopping_recovery"], "library-shopping-bind")
+                    self.assertNotIn("cart_write_command", discovered)
+                    self.assertNotIn("checkout_vipps_start", discovered)
+
     def test_unpublished_first_bind_resumes_from_original_local_registration(self):
         self.file = "libfile_pending_first_bind"
         self.current = {"library_file_id": self.file, "version_id": "0", "text": shopping.SEED}
@@ -78,6 +99,7 @@ class OrdinaryLibraryTests(unittest.TestCase):
             path = state / cart.LIBRARY_BINDING
             saved = cart.read_private(path)
             self.assertEqual(cart.read_private(state / cart.GENERATION_NAME), shopping.ownership_marker(saved))
+            self.assertTrue(library_shopping_discovery(state)["library_shopping_interrupted"])
             path.unlink()
             with self.assertRaisesRegex(ValueError, "first use requires"):
                 self.bind(state=self.home("seed-with-key"), registration=saved["registration"])
