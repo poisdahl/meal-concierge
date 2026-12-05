@@ -54,8 +54,19 @@ private retailer sign-in, tool review, installation and enabling for this Dot.
 Reuse a working entry. If its ID is hidden, ask once for the installed entry's
 ChatGPT details link from the owner's usual window. Oda installation and
 initial Mathem enrollment both accept that link.
+If the store website shows a login challenge during setup or checkout, open a private
+handoff for that exact tab. Give the name of the Dot's browser. Ask the owner
+to sign in there, check that their delivery addresses page opens and choose
+**Return control**. After the owner's confirmation, check who has control.
+If the handoff is still open, ask only for **Return control**. Read the same
+tab and compare its account with the attached app through the installed
+flow before resuming the original step.
+Local Chrome and the store app have separate sessions.
 Follow **Connect Mathem** in the installed guide and use `tools.native_mathem`
 for the selected account, delivery, cart and saved-card checkout in SEK.
+Reuse the signed-in Mathem browser tab. Ask the owner for private sign-in
+only when Mathem requires it. For first enrollment, open Mathem in a
+cloud browser tab if one is needed.
 Complete the household preferences before initial enrollment. Subsequent
 planning and shopping use the seeded Mathem household. On scratch, bind its
 private Library file before the first native command following enrollment.
@@ -71,7 +82,16 @@ searches** in the installed guide to link the original homes. Offer to
 include Oda recipes in the household's sources. Use the completed catalog
 response with `recipes.oda_candidates`, read each chosen `recipes.detail`,
 and save the measured menu and shopping list before shopping. On scratch, bind the saved
-plan to the ordinary shopping register. Use the installed shopping workflow
+plan to the ordinary shopping register. If the hosted directory is missing,
+recover the original workspace or follow **Ordinary Oda shopping with a
+private Library file**. Keep using an already open shopping journal for
+eligible operations while the original planning pairing is checked. For
+an interrupted first bind, check the original file revision and resume
+its pending local registration if it still contains the seed. For a
+confirmed published v2 journal with conflicting local records, reopen
+that file in a clean hosted Oda home on its v2 build. Keep the
+registration key in private storage and read any original operation before
+continuing. Use the installed shopping workflow
 for the whole menu. Keep tool routing and search batches internal. If an item
 cannot be matched, identify the ingredient and the decision that resolves it.
 

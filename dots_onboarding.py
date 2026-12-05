@@ -1,6 +1,22 @@
 """Report what the planning household knows about its separately connected store."""
 
 
+ODA_LIBRARY_PENDING = (
+    "For an unconfirmed first bind, check the original Library file's revision, its local registration "
+    "and ownership marker, and any saved checkpoint. If the file is still the original version-zero seed "
+    "and there is no evidence of a later publication, resume library-shopping-bind FILE_ID in the original "
+    "hosted home with its pending local registration. Include --planning-home only if originally selected. "
+    "Keep shopping paused on that same target if the original records are unavailable or conflict."
+)
+ODA_LIBRARY_RECOVERY = ODA_LIBRARY_PENDING + (
+    " For a confirmed published v2 shopping file, use a clean hosted Oda home on writable scratch with "
+    "the build and attached Oda connection that published the v2 register. Run library-shopping-bind FILE_ID "
+    "--registration-file PRIVATE_KEY_FILE and include --checkpoint-file CHECKPOINT_JSON when saved. "
+    "Use private file paths and keep key contents out of chat. If the original key is missing, pause shopping "
+    "until its private copy is recovered. Read any pending operation by its original UUID."
+)
+
+
 def preference_question(current, schedule):
     choice = current["store_choice"]
     names = {"oda": "Oda", "meny": "MENY", "mathem": "Mathem", "none": "to continue without a store"}
@@ -81,9 +97,20 @@ def store_readiness(setup, oda_status, mathem_status=None):
         result["connection_check"] = {
             "status": "unverified",
             "pairing": pair["status"],
-            "next_action": ("Restore the original linked hosted Oda home and receipt." if pair["status"] == "unavailable"
+            "next_action": ("Keep the saved planning pairing. Recheck the original hosted home and its original "
+                            "cart-read receipt on matching builds after any active command finishes. If the records "
+                            "are confirmed missing, restore them from the original private backup if available. "
+                            "Use a fresh installed cart read to check current app access." if pair["status"] == "unavailable"
                             else "Use a successful installed hosted Oda cart read to link its home with oda-recipes-bind."),
         }
+        if pair["status"] == "unavailable":
+            result["shopping_storage"]["next_action"] = (
+                "Shopping storage could not be checked from this planning home. If the original shopping journal "
+                "is already open, continue eligible operations through its discovered commands. Workspace shopping "
+                "needs the original hosted workspace. Use existing_library_recovery only when an ordinary private "
+                "Library register needs recovery."
+            )
+            result["shopping_storage"]["existing_library_recovery"] = ODA_LIBRARY_RECOVERY
         return result
     result["connection_check"] = {
         "status": "historical_read_verified", "request_id": pair["request_id"], "observed_at": pair["observed_at"],
@@ -99,10 +126,25 @@ def store_readiness(setup, oda_status, mathem_status=None):
         result["shopping_storage"] = storage
         if shopping.get("checkout_vipps_start") == "begin_vipps_checkout":
             result["checkout_check"].update(command=command, vipps_start="begin_vipps_checkout")
+    elif shopping.get("library_shopping_recovery") == "library-shopping-bind":
+        result["shopping_storage"] = {"status": "requires_recovery", "command": "library-shopping-bind",
+                                      "next_action": ODA_LIBRARY_RECOVERY}
     elif shopping.get("library_shopping_setup") == "library-shopping-bind":
-        result["shopping_storage"] = {"status": "requires_registration", "command": "library-shopping-bind"}
+        storage = {"status": "requires_registration", "command": "library-shopping-bind"}
+        if shopping.get("library_shopping_interrupted"):
+            storage["next_action"] = (ODA_LIBRARY_PENDING + " If already published, rerun the same bind with "
+                                      "the original local registration to authenticate the current revision.")
+        else:
+            storage["next_action"] = ("Reopen an existing workspace journal in its original workspace. For an "
+                                      "ordinary shopping register, follow existing_library_recovery. For a "
+                                      "one-product register or transfer, follow its separate installed procedure. "
+                                      "Use a new file only for first enrollment of the designated exclusive cart.")
+            storage["existing_library_recovery"] = ODA_LIBRARY_RECOVERY
+        result["shopping_storage"] = storage
     elif shopping.get("library_shopping_retired") is True:
-        result["shopping_storage"] = {"status": "retired"}
+        result["shopping_storage"] = {"status": "retired",
+                                      "next_action": "Use library-shopping with the original operation UUID and "
+                                                     "action=status for historical receipt lookup."}
     elif shopping.get("cart_write_unavailable"):
         result["shopping_storage"] = {"status": "unavailable", "reason": shopping["cart_write_unavailable"]}
     return result
