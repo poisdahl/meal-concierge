@@ -107,6 +107,15 @@ class NativeDeliveryFlowTests(unittest.TestCase):
         result = self.rpc({"operation": "delivery", "action": "list"})
         return next(s["slot_ref"] for s in result["slots"] if not s["selected"])
 
+    def test_native_options_keep_held_window_and_only_offer_observed_alternatives(self):
+        result = self.rpc({"operation": "delivery", "action": "options"})
+        self.assertEqual(result["tomorrow_status"], "available")
+        self.assertEqual(result["current_selected"]["selected"], True)
+        self.assertTrue(result["options"][0]["slot_ref"].startswith("oda-native:"))
+        self.assertNotEqual(result["options"][0]["slot_ref"], result["current_selected"]["slot_ref"])
+        self.assertFalse(self.delivery_records)
+        self.assertFalse(self.action_records)
+
     def test_select_readback_preserves_all_goods_and_revalidation_uses_local_reference(self):
         reference = self.target(); before = self.quantities()
         result = self.rpc({"operation": "delivery", "action": "select", "slot_ref": reference})

@@ -237,6 +237,26 @@ class OrdinaryLibraryTests(unittest.TestCase):
             end = self.step(**observe(readback["hosted_request"], 1 - quantity))
         self.assertEqual(end["status"], "restored")
 
+    def test_reserved_cart_menu_comparison_reopens_from_private_library_without_a_write_permit(self):
+        menu = menu_fixture.HostedOdaMenuTests()
+        self.addCleanup(menu.doCleanups)
+        menu.setUp()
+        self.enterContext(patch.object(shopping.hosted_oda_menu, "registered_source",
+                                       side_effect=lambda *args: nullcontext()))
+        first = self.step("begin_menu", planning_home=str(menu.home), mode="compare", authorized_addresses=menu.addresses,
+                          **{key: menu.source[key] for key in ("menu_ref", "list_ref", "stock_ref")})
+        baseline = menu_fixture.cart_data({menu_fixture.TOMATO: 1}, grouped=True)
+        baseline["deliverySlot"] = {"id": 123}
+        self.step("observe_menu_search", **menu.reads(first, data=baseline))
+        self.step("select_menu", choices=menu.choices)
+        cold = self.home("reopened-menu-comparison")
+        self.bind(state=cold, registration=self.secret)
+        result = self.step("status", state=cold)
+        self.assertEqual(result["cart_evidence_scope"], "menu_cart_comparison")
+        self.assertTrue(result["delivery_slot_selected"])
+        self.assertFalse(result["dispatch"])
+        self.assertNotIn("review_digest", result)
+
     def test_unreleased_menu_add_and_linked_restoration_both_require_fresh_checks(self):
         menu = menu_fixture.HostedOdaMenuTests()
         self.addCleanup(menu.doCleanups)

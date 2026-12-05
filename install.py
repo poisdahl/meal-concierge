@@ -490,11 +490,23 @@ def configured_provider(settings):
     return provider
 
 
+ODA_PLUGIN_ID = r'plugin_[A-Za-z0-9_-]{1,120}'
+
+
+def oda_plugin_argument(value):
+    if re.fullmatch(ODA_PLUGIN_ID, value):
+        return value
+    link = re.fullmatch(r'https://chatgpt\.com/plugins/(' + ODA_PLUGIN_ID + r')/?(?:\?directoryTab=personal)?', value)
+    if link:
+        return link.group(1)
+    raise argparse.ArgumentTypeError('use the exact Oda plugin ID or its ChatGPT plugin details link')
+
+
 def hosted_oda_plugin(meta, settings):
     plugin = settings.get('hosted_oda_plugin')
     if plugin != meta.get('hosted_oda_plugin') or (plugin is not None and (
         configured_provider(settings) != 'oda' or meta['manager'] != 'external'
-        or not isinstance(plugin, str) or not re.fullmatch(r'plugin_[A-Za-z0-9_-]{1,120}', plugin)
+        or not isinstance(plugin, str) or not re.fullmatch(ODA_PLUGIN_ID, plugin)
     )):
         raise RuntimeError('original hosted Oda installation binding changed')
     return plugin
@@ -1320,7 +1332,8 @@ def main():
     parser.add_argument('--provider', choices=['none', 'oda', 'meny', 'mathem'])
     parser.add_argument('--initial-store-choice', choices=['none', 'oda', 'meny', 'mathem'],
                         help="new store-free installation: the owner's explicit answer to the store question")
-    parser.add_argument('--oda-plugin', help='new external Oda foreground installation with this ChatGPT plugin ID')
+    parser.add_argument('--oda-plugin', type=oda_plugin_argument,
+                        help='new external Oda foreground installation with the connected ChatGPT plugin ID or its details link')
     parser.add_argument('--no-browser', action='store_true', help='store-login: use the local private OAuth handoff for a headless host')
     parser.add_argument('--household')
     parser.add_argument('--adopt', action='store_true')
@@ -1348,7 +1361,6 @@ def main():
     home = args.home.expanduser().resolve()
     if args.oda_plugin is not None and (
         args.action != 'install' or args.manager != 'external' or args.provider != 'oda' or args.adopt
-        or not re.fullmatch(r'plugin_[A-Za-z0-9_-]{1,120}', args.oda_plugin)
         or any((args.tokens, args.agent_browser, args.browser_executable, args.browser_profile,
                 args.browser_home, args.browser_socket_directory, args.browser_mode, args.browser_display,
                 args.browser_xauthority))

@@ -31,6 +31,16 @@ class NoStoreInstallTests(unittest.TestCase):
         return ['install.py', 'install', '--manager', 'external', '--home', str(self.home),
                 '--code-root', str(self.code), '--provider', 'none', '--household', 'Synthetic meals']
 
+    def test_hosted_plugin_argument_accepts_only_known_chatgpt_details_forms(self):
+        plugin = 'plugin_fixture_oda'
+        link = 'https://chatgpt.com/plugins/' + plugin
+        for value in (plugin, link, link + '/', link + '?directoryTab=personal'):
+            self.assertEqual(install.oda_plugin_argument(value), plugin)
+        for value in (link.replace('chatgpt.com', 'chatgpt.com.example'), link.replace('chatgpt.com', 'user@chatgpt.com'),
+                      link + '/../plugin_else', link + '?other=value', link + '/plugin_else', 'Oda', link + '#plugin_else'):
+            with self.subTest(value=value), self.assertRaises(install.argparse.ArgumentTypeError):
+                install.oda_plugin_argument(value)
+
     def test_planning_install_can_carry_an_explicit_store_answer_without_connecting(self):
         args = self.install_arguments() + ['--initial-store-choice', 'mathem']
         with patch.object(sys, 'argv', args), patch.object(install, 'publish') as publish:
@@ -104,7 +114,7 @@ class NoStoreInstallTests(unittest.TestCase):
 
     def test_hosted_oda_is_browser_free_and_retains_binding_during_update(self):
         args = [value if value != 'none' else 'oda' for value in self.install_arguments()]
-        args += ['--oda-plugin', 'plugin_fixture_oda']
+        args += ['--oda-plugin', 'https://chatgpt.com/plugins/plugin_fixture_oda?directoryTab=personal']
         with patch.object(sys, 'argv', args), \
              patch.object(install, 'discover_browser_paths', side_effect=AssertionError('browser discovery')), \
              patch.object(install, 'publish') as publish:

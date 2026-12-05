@@ -26,10 +26,14 @@ from runtime_ownership import file_lock
 TOOLS = frozenset({"health", "status", "setup", "profile", "recipes", "menu", "shopping_list",
                    "feedback", "recipe_delivery", "recipe_pack", "schedule", "products", "catalog"})
 RECEIPT_LIMIT = 8 * 1024 * 1024
-ODA_CONNECTION_GUIDE = ("When the owner chooses Oda, reuse the connected official app or guide them through "
-                        "Plugins → + → Add custom MCP server, Oda, https://oda.com/mcp, OAuth and private sign-in. "
-                        "Enable the app in this Dot. Follow 'Oda cart reads' in guides.dots to bind a separate "
-                        "hosted Oda household, complete its fresh cart read and keep the original planning home.")
+ODA_CONNECTION_GUIDE = ("Look for the official Oda app attached to this Dot. Reuse its installed plugin ID from "
+                        "trusted ChatGPT connection details when available. If the attached app works but its ID "
+                        "is hidden, ask once for that app's /plugins/plugin_… details link or exact ID from the "
+                        "owner's usual ChatGPT window. Use a previously supplied ID. If the app is missing, guide "
+                        "the owner in that same window through Plugins → + → Add custom MCP server, Oda, "
+                        "https://oda.com/mcp, OAuth, private sign-in and enabling it for this Dot. Follow 'Oda cart "
+                        "reads' in guides.dots to verify the separate installed Oda home and link its cart receipt "
+                        "to the planning home. The Dot's cloud browser signs in to Oda for shopping and checkout.")
 STORE_GUIDES = {
     "oda": ODA_CONNECTION_GUIDE,
     "meny": ("Open native_meny in tools. Use the public catalog for browsing or connect the owner's signed-in MENY "
@@ -89,7 +93,7 @@ def shopping_commands(command, *, menu):
     }
     if menu:
         commands.update(menu_shopping_command=command, menu_shopping_start="begin_menu",
-                        menu_shopping_restore="restore_menu")
+                        menu_shopping_restore="restore_menu", menu_comparison_mode="compare")
     return commands
 
 
@@ -138,6 +142,16 @@ def library_shopping_discovery(state):
     else:
         discovered["library_cart_setup"] = "library-bind"
     return discovered
+
+
+def hosted_shopping_discovery(state):
+    from hosted_oda_cart import GENERATION_NAME, LIBRARY_BINDING, in_dot_workspace, read_private
+
+    workspace = in_dot_workspace(state) and not os.path.lexists(state / LIBRARY_BINDING)
+    if workspace and os.path.lexists(state / GENERATION_NAME):
+        witness = read_private(state / GENERATION_NAME)
+        workspace = isinstance(witness, dict) and witness.keys() == {"key", "write_generation"}
+    return shopping_commands("hosted-cart", menu=True) if workspace else library_shopping_discovery(state)
 
 
 def receipt_directory(state, *, create=False):
@@ -304,7 +318,7 @@ def delivery_acknowledgement(directory, app, arguments, received_file):
     return {**arguments, "evidence": f"host-attested {evidence['transport']} {receipt} | downloaded PDF sha256:{part['sha256']}"}
 
 
-def call(directory, identifier, request, outputs, make_application, build, *, received_file=None):
+def call(directory, identifier, request, outputs, make_application, build, *, received_file=None, oda_status=None):
     from service import HouseholdError, validate_request_value
 
     validate_request(request)
@@ -344,11 +358,27 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                 arguments.setdefault("interactive", True)
             if delivery_accepted:
                 arguments = delivery_acknowledgement(directory, app, arguments, received_file)
+            if (operation == "setup" and app.provider == "none" and arguments.get("action") == "apply"
+                    and arguments.get("keep_current") is False and isinstance(arguments.get("changes"), dict)
+                    and arguments["changes"].keys() == {"store_choice"}):
+                arguments["action"] = "select_store"
+                arguments["store_choice"] = arguments.pop("changes")["store_choice"]
+                arguments.pop("keep_current")
             result = app.handle({"operation": operation, **arguments})
             if ((operation == "setup" or result.get("configuration_required"))
                     and app.provider == "none" and isinstance(result.get("guide"), dict)):
                 result["guide"]["oda_on_this_dot"] = ODA_CONNECTION_GUIDE
                 result["guide"]["store_connections_on_this_dot"] = STORE_GUIDES.copy()
+            if (operation in {"setup", "status"} or result.get("configuration_required")) and app.provider == "none":
+                from dots_onboarding import preference_question, store_readiness
+
+                state = app.store.read()
+                setup = result.get("setup") or state["setup"]
+                result["store_readiness"] = store_readiness(setup, oda_status)
+                if result.get("configuration_required") and result["current"].get("store_choice") is not None:
+                    result["question"] = preference_question(result["current"], state["schedule"])
+                if operation == "status":
+                    result["integration"]["scope"] = "Store-free planning home. See store_readiness for the selected retailer."
             if (operation == "recipe_delivery" and arguments.get("action") == "read"
                     and "data_base64" in result and outputs.get("delivery_output") is None):
                 raise ValueError("use --delivery-output to transfer a frozen attachment")
@@ -381,6 +411,10 @@ def hosted_call(directory, identifier, request, plugin, build, *, selection=None
             raise ValueError("request ID belongs to a different input")
         return receipt_view(record, identifier)
     frame = hosted_oda.issue(plugin, tool, arguments)
+    if (request["operation"], request["action"]) == ("delivery", "options"):
+        from hosted_oda_options import date_reads
+
+        frame.update(purpose="delivery_options", additional_reads=date_reads(frame))
     if request["operation"] == "orders" and request["action"] == "change_handoff":
         frame.update(purpose="change_handoff", additional_reads=[{"tool": "get_order", "arguments": arguments},
                      {"tool": "get_delivery_addresses", "arguments": {}}], browser_evidence_required=True)
@@ -394,7 +428,12 @@ def hosted_call(directory, identifier, request, plugin, build, *, selection=None
     install.write_json(directory / f"{identifier}.json", record)
     frame["reply_result_field"] = hosted_oda.PAYLOAD_FIELDS[tool]
     if tool == "get_cart":
-        frame["reply_projection"] = {"cart": sorted(hosted_oda.CART_FIELDS)}
+        if frame.get("purpose") == "delivery_options":
+            frame["reply_projection"] = {"cart": ["url", "deliverySlot"],
+                                        "deliverySlot": ["id", "name", "cutoffTime", "expireAt"],
+                                        "delivery_reads": ["read_id", "plugin_id", "tool", "arguments", "observed_at", "delivery"]}
+        else:
+            frame["reply_projection"] = {"cart": sorted(hosted_oda.CART_FIELDS)}
     return {"ok": True, "status": "awaiting_hosted_read", f"{request['operation']}_read": False, "hosted_request": frame,
             "request_id": identifier, "receipt_build": record["build"]}, 0
 
@@ -416,6 +455,10 @@ def hosted_complete(directory, identifier, reply, plugin, build):
     if len(json.dumps(ending, ensure_ascii=False, allow_nan=False).encode()) > cli.MAX_INPUT:
         raise ValueError("hosted Oda response exceeded the output limit")
     code = 0 if response["ok"] else 1
+    if code == 0 and frame["tool"] == "recipe_search":
+        # The planning home may present this public catalog page for import.
+        # Keep private search terms and result contents out of the receipt.
+        record["recipe_catalog_sha256"] = hosted_oda.arguments_digest(response["result"])
     if code == 0:
         receipt = {"ok": True, "status": "historical_" + response["status"], "observed_at": response["observed_at"],
                    "evidence": response["evidence"], "next": "Make a new request for a current result."}
@@ -493,6 +536,10 @@ def execute(options):
             original_path(state / "state.json")
             original_path(state / "recipes.sqlite3")
             directory = receipt_directory(state)
+            if options.action == "oda-recipes-bind":
+                import dots_oda_recipes
+                return dots_oda_recipes.bind(home, state, settings, build, options.hosted_home,
+                                             options.receipt, enable=options.enable_recipes), 0
             if options.action == "receipt":
                 return receipt_view(read_receipt(directory, options.request_id), options.request_id)
             if options.action in {"library-bind", "library-cart", "library-shopping-bind", "library-shopping"}:
@@ -524,28 +571,26 @@ def execute(options):
                           "maintenance": str(SOURCE / "docs/maintenance.md"), "runtime": str(SOURCE / "docs/runtime.md")}
                 if plugin is not None:
                     from hosted_oda import TOOLS as ODA_TOOLS
-                    from hosted_oda_cart import GENERATION_NAME, LIBRARY_BINDING, in_dot_workspace, read_private
 
                     discovered = {"ok": True, "provider": "oda", "household": settings["household"], "build": build,
                                   "transport": "hosted_mcp", "plugin_id": plugin, "operations": sorted(ODA_TOOLS),
                                   **{f"{op}_actions": sorted(actions) for op, actions in ODA_TOOLS.items()},
                                   "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}
-                    workspace = in_dot_workspace(state) and not os.path.lexists(state / LIBRARY_BINDING)
-                    if workspace and os.path.lexists(state / GENERATION_NAME):
-                        witness = read_private(state / GENERATION_NAME)
-                        workspace = isinstance(witness, dict) and witness.keys() == {"key", "write_generation"}
-                    if workspace:
-                        discovered.update(shopping_commands("hosted-cart", menu=True))
-                    else:
+                    shopping = hosted_shopping_discovery(state)
+                    if shopping.get("cart_write_command") != "hosted-cart":
                         discovered["orders_actions"].remove("change_handoff")
-                        discovered.update(library_shopping_discovery(state))
+                    discovered.update(shopping)
                     return discovered, 0
                 from meny_public import ACTIONS as MENY_CATALOG_ACTIONS
                 import dots_mathem_library
+                import dots_oda_recipes
 
                 return {"ok": True, "provider": "none", "household": settings["household"], "build": build,
                         "operations": sorted(TOOLS), "products_actions": ["record_ingredients"],
                         "oda_setup": ODA_CONNECTION_GUIDE, "store_connections": STORE_GUIDES.copy(),
+                        "oda_recipe_source": {**dots_oda_recipes.pair_status(home, state, build),
+                            "bind_command": "oda-recipes-bind --hosted-home PATH --receipt CART_READ_UUID",
+                            "discovery": "Complete hosted catalog recipes. Call planning recipes oda_candidates with receipt and catalog=result. Read recipes detail for each selected discovery_ref."},
                         "catalog": {"provider": "meny", "scope": "public_catalog", "actions": MENY_CATALOG_ACTIONS},
                         "native_meny": installed_dots.discovery(home, meta, SOURCE, build),
                         "native_mathem": dots_mathem_library.discovery(home),
@@ -576,17 +621,26 @@ def execute(options):
                 directory = receipt_directory(state, create=True)
                 return hosted_call(directory, options.request_id, request, plugin, build, selection=selection)
             directory = receipt_directory(state, create=True)
+            import dots_oda_recipes
+            from functools import cache
+
+            @cache
+            def oda_status():
+                return dots_oda_recipes.pair_status(home, state, build)
 
             def make_application():
                 from runtime_rollback import note_runtime_open
 
                 service_options = service.parser().parse_args(install.service_args(meta)[4:])
                 note_runtime_open(state)
-                return service.build_application(service_options, settings)
+                app = service.build_application(service_options, settings)
+                if oda_status()["status"] == "verified":
+                    app.planning_recipe_source = dots_oda_recipes.RecipeSource(home, state, app.store, build)
+                return app
 
             outputs = {"image_output": options.image_output, "delivery_output": options.delivery_output}
             return call(directory, options.request_id, request, outputs, make_application, build,
-                        received_file=getattr(options, "received_delivery_file", None))
+                        received_file=getattr(options, "received_delivery_file", None), oda_status=oda_status)
 
 
 def main():
@@ -595,6 +649,10 @@ def main():
     parser.add_argument("--home", required=True, type=Path, help="absolute private installation home")
     subparsers = parser.add_subparsers(dest="action", required=True)
     subparsers.add_parser("tools", help="show available operations, installed skill and build")
+    source = subparsers.add_parser("oda-recipes-bind", help="link a verified hosted Oda recipe source to this planning home")
+    source.add_argument("--hosted-home", required=True, type=Path)
+    source.add_argument("--receipt", required=True, type=request_id, help="completed original Oda cart read")
+    source.add_argument("--enable-recipes", action="store_true", help="enable Oda recipes when the owner has chosen them")
     command = subparsers.add_parser("call")
     command.add_argument("request_id", type=request_id)
     cli.output_options(command)

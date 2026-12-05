@@ -47,7 +47,7 @@ PROTECTED_ALLOWED = {**ALLOWED,
     "catalog": {"products", "recipes", "usuals"},
     "products": {"get", "prepare", "record_ingredients", "apply", "lowest_cost"},
     "cart": {None, "get", "change", "apply", "set", "update", "ensure", "clear", "reconcile_change", "sync", "reconcile", "weekly"},
-    "delivery": {None, "list", "select"}, "orders": {None, "list", "get"},
+    "delivery": {None, "list", "options", "select"}, "orders": {None, "list", "get"},
     "product_favorites": {"list", "add", "remove"}, "recurring": {"list", "add", "remove", "substitute"},
     "menu": ALLOWED["menu"] | {"lock", "clear", "replan_prepare", "replan_apply", "batch_prepare", "batch_apply"},
 }
@@ -609,7 +609,7 @@ class NativeCartMuseApplication(NativeReadMuseApplication):
                 return self._prepare_or_read_products(request)
             if action == "apply":
                 return self._apply_products(request)
-        if request.get("operation") == "delivery" and action in {None, "list", "select"}:
+        if request.get("operation") == "delivery" and action in {None, "list", "options", "select"}:
             if (set(request) - {"operation", "action", "dates", "slot_ref", "contract"}
                     or (action == "select" and request.get("dates") is not None)):
                 raise HouseholdError("Muse native delivery preserves the original address and unattended preference")

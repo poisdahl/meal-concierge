@@ -2617,6 +2617,30 @@ raise SystemExit(client.main())
         self.assertEqual(self.writes, 0)
         self.assertTrue(all(f["effect"] == "read" for f in self.frames))
 
+    def test_native_delivery_options_use_only_dated_picker_reads(self):
+        future = f"{datetime.now(timezone.utc).year + 1}-10-06"
+        def picker(frame):
+            reply = self.delivery_host(frame)
+            if frame["operation"] == "get_delivery_slots":
+                row = reply["result"]["slots"][0]
+                row["date"] = future
+                held = {**row, "date": future[:-2]+"07", "selected": True}
+                held["slot_id"] = held["display"] = row["display"].replace("6. oktober", "7. oktober")
+                reply["result"]["slots"].append(held)
+            return reply
+
+        code, result = self.call({"operation": "delivery", "action": "options", "dates": [future]}, host=picker)
+        self.assertEqual(code, 0, result)
+        view = result["result"]
+        self.assertEqual(view["checked_dates"], [future])
+        self.assertNotEqual(view["current_selected"]["slot_ref"], view["options"][0]["slot_ref"])
+        self.assertIn(future[:-2]+"07", view["current_selected"]["slot_ref"])
+        self.assertEqual(view["options"][0]["price_kind"], "from")
+        self.assertEqual(view["options"][0]["reasons"], ["earliest_observed"])
+        self.assertFalse(view["selection_changed"])
+        self.assertEqual(self.writes, 0)
+        self.assertTrue(all(f["effect"] == "read" for f in self.frames))
+
     def test_delivery_empty_requested_date_requires_a_complete_nonempty_picker(self):
         code, result = self.call({"operation": "delivery", "dates": ["2026-10-07"]}, host=self.delivery_host)
         self.assertEqual(code, 0, result)

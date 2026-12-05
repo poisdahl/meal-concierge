@@ -188,6 +188,7 @@ class HostedOdaDeliveryTest(unittest.TestCase):
         self.assertEqual(result["handoff"]["requested_payment_method"], "vipps")
         self.assertEqual(result["handoff"]["payment_status"], "unverified")
         self.assertEqual(result["handoff"]["amount_scope"], "attached_app_cart_only")
+        self.assertEqual(result["handoff"]["checkout_path"], "cart_link_only")
         self.assertFalse(result["handoff"]["owner_completion_current"])
         self.assertFalse(result["dispatch"])
         with self.assertRaisesRegex(ValueError, "different delivery window or account"):
@@ -220,6 +221,81 @@ class HostedOdaDeliveryTest(unittest.TestCase):
     def order_fixture(order_id):
         return {"orderNumber": order_id, "deliveryDate": DATE, "currency": "NOK", "grossAmount": 49.0,
                 "products": [{"product": {"id": 515, "name": "Synthetic oats"}, "quantity": 1, "totalGrossAmount": "20.00"}]}
+
+    def payment_scan(self, read, options, *, expanded=True, end_reached=True, loaded=True, preflight=False):
+        facts = self.checkout_observation(read, preflight=preflight)
+        for name in ("warnings", "rows", "amount_rows", "payment", "submit_control"):
+            del facts["checkout"][name]
+        facts["checkout"]["payment_options"] = {"options": options, "expanded": expanded, "end_reached": end_reached, "loaded": loaded}
+        return facts
+
+    def test_inspect_below_preselected_vipps_then_review_the_requested_saved_card(self):
+        start = dict(slot_ref=SLOT, authorized_addresses=ADDRESS, card_last4="4321")
+        for invalid in (None, True, "12345", 4321, "１２３４"):
+            with self.assertRaisesRegex(ValueError, "four digits"):
+                self.step("begin_saved_card_checkout", **{**start, "card_last4": invalid})
+        read = self.step("begin_saved_card_checkout", **start)
+        guide = read["hosted_request"]["native_browser"]["payment_inspection"]
+        self.assertEqual(guide["card_last4"], "4321")
+        self.assertIn("scroll", guide["inspect"])
+        vipps = {"method": "vipps", "enabled": True, "selected": True}
+        card = {"method": "saved_card", "enabled": True, "selected": False, "masked_card": "•••• 4321"}
+        read = self.step("observe_delivery", **self.payment_scan(read, [vipps], loaded=False))
+        self.assertEqual(read["hosted_request"]["native_browser"]["payment_inspection"]["observed_match"], "unknown")
+        for rows, expanded, end, result in (
+            ([vipps], False, False, "unknown"),
+            ([vipps], True, False, "unknown"),
+            ([vipps, {**vipps, "selected": False, "method": "unidentified"}], True, True, "unknown"),
+            ([], True, True, "unknown"),
+            ([vipps, {**card, "enabled": False}], True, True, "no_enabled_match_in_this_checkout"),
+            ([vipps, card, {**card, "masked_card": "•••• 1234"}], True, True, "select_unique_match"),
+            ([vipps, card, card], True, True, "ambiguous"),
+            ([{**vipps, "selected": False}, {**card, "selected": True}], True, True, "selected"),
+        ):
+            facts = self.payment_scan(read, rows, expanded=expanded, end_reached=end)
+            read = self.step("observe_delivery", **facts)
+            self.assertEqual(read["status"], "delivery_read")
+            self.assertFalse(read["dispatch"])
+            self.assertNotIn("checkout_review", read)
+            self.assertEqual(read["hosted_request"]["native_browser"]["payment_inspection"]["observed_match"], result)
+        with self.assertRaisesRegex(ValueError, "different delivery window or account"):
+            self.step("begin_saved_card_checkout", **{**start, "card_last4": "1234"})
+        facts = self.checkout_observation(read)
+        facts["checkout"]["payment"]["masked_card"] = "•••• 1234"
+        with self.assertRaisesRegex(ValueError, "requested masked suffix"):
+            self.step("observe_delivery", **facts)
+        review = self.step("observe_delivery", **self.checkout_observation(read))
+        self.assertFalse(review["dispatch"])
+        self.assertEqual(review["purchase_approval"]["action"], "approve_saved_card_checkout")
+        self.assertEqual(review["checkout_review"]["payable_ore"], 4900)
+
+    def test_payment_scan_is_same_tab_read_only_and_never_a_preflight(self):
+        read = self.saved_card_preflight()
+        self.assertEqual(read["hosted_request"]["native_browser"]["payment_inspection"]["card_last4"], "4321")
+        option = {"method": "saved_card", "masked_card": "•••• 4321", "enabled": True, "selected": True}
+        wrong_tab = self.payment_scan(read, [option], preflight=True)
+        wrong_tab["checkout"]["tab_id"] = "other"
+        with self.assertRaisesRegex(ValueError, "dedicated browser"):
+            self.step("observe_delivery", **wrong_tab)
+        wrong_tab["browser"]["tab_id"] = "other"
+        with self.assertRaisesRegex(ValueError, "checkout browser changed"):
+            self.step("observe_delivery", **wrong_tab)
+        with self.assertRaisesRegex(ValueError, "masked suffix"):
+            self.step("observe_delivery", **self.payment_scan(read, [{**option, "masked_card": "4321"}], preflight=True))
+        self.clock.return_value += timedelta(minutes=1)
+        next_read = self.step("observe_delivery", **self.payment_scan(read, [option], preflight=True))
+        self.assertLessEqual(next_read["hosted_request"]["expires_at"], read["hosted_request"]["expires_at"])
+        self.assertEqual(next_read["status"], "checkout_preflight")
+        self.assertFalse(next_read["dispatch"])
+        self.assertNotIn("pending_response", next_read)
+        with self.assertRaises(ValueError):
+            self.step("observe_delivery", **self.checkout_observation(read, preflight=True))
+        different = self.checkout_observation(next_read, preflight=True)
+        different["checkout"]["payment"]["masked_card"] = "•••• 5678"
+        with self.assertRaisesRegex(ValueError, "approved Oda checkout changed"):
+            self.step("observe_delivery", **different)
+        write = self.step("observe_delivery", **self.checkout_observation(next_read, preflight=True))
+        self.assertTrue(write["dispatch"])
 
     def saved_card_preflight(self):
         started = self.step("begin_saved_card_checkout", slot_ref=SLOT, authorized_addresses=ADDRESS)
@@ -695,6 +771,7 @@ class HostedOdaDeliveryTest(unittest.TestCase):
         facts.pop("checkout")
         owner = self.step("observe_delivery", **facts)
         self.assertEqual(owner["status"], "checkout_owner_pending")
+        self.assertEqual(owner["handoff"]["checkout_path"], "journaled_owner_handoff")
         self.assertTrue(owner["handoff"]["owner_completion_current"])
         self.assertTrue(owner["owner_handoff_ready"])
         replay = self.step("status")

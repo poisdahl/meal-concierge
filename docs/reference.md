@@ -1587,6 +1587,13 @@ requests, in a safe order, are:
 - “List delivery windows,” show each structured price, select one exact
   `slot_ref`, then list, inspect or track
   orders.
+- For a flexible one-off delivery, `delivery(action="options")` reads the
+  store's available windows from today and tomorrow, continuing to later days
+  as needed within a week. It returns the dates actually checked, up to three
+  alternatives, local times, pricing evidence and any established current
+  selection. A reservation or replacement uses the retailer's separate
+  selection workflow after the owner has chosen. Use an explicitly dated
+  list when the owner imposes a deadline.
 - “Add one of that product to order …” or move that order's delivery. The agent
   begins the exact order change before using the ordinary cart or delivery
   tool.

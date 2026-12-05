@@ -46,6 +46,7 @@ RETAIL_TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})"
 )
 ODA_EXACT_PRICE = re.compile(r"kr\u00a0(0|[1-9]\d{0,6})")
+ODA_FROM_PRICE = re.compile(r"[Ff]ra[ \u00a0]kr[ \u00a0](0|[1-9]\d{0,6})")
 ODA_SLOT_REF = re.compile(r"oda:(\d{4}-\d{2}-\d{2}):(0|[1-9]\d*)")
 ODA_CART_DELIVERY = re.compile(
     r"Hjemlevering mellom kl (?P<start>[01]\d|2[0-3]) og (?P<end>[01]\d|2[0-3]), "
@@ -76,9 +77,12 @@ def _oda_price(value: Any) -> tuple[int | None, str]:
     if not isinstance(value, str) or len(value) > 64:
         return None, "unavailable"
     match = ODA_EXACT_PRICE.fullmatch(value)
-    if match is None:
-        return None, "unavailable"
-    return int(match[1]) * 100, "exact"
+    if match:
+        return int(match[1]) * 100, "exact"
+    lower = ODA_FROM_PRICE.fullmatch(value)
+    if lower:
+        return int(lower[1]) * 100, "from"
+    return None, "unavailable"
 
 
 def retail_delivery_slot_date(value: Any, *, provider: str = "oda") -> str:
@@ -200,7 +204,7 @@ def normalize_retail_delivery_slot(value: Any, *, provider: str = "oda") -> dict
     })
 
 
-def normalize_retail_delivery_slots(value: Any, *, provider: str = "oda") -> dict[str, Any]:
+def normalize_retail_delivery_slots(value: Any, *, provider: str = "oda", include_cutoffs: bool = False) -> dict[str, Any]:
     """Return selectable slots from the shared Oda/Mathem delivery-date response."""
 
     if not isinstance(value, Mapping) or set(value) != {"deliveryDate", "slots"}:
@@ -212,7 +216,7 @@ def normalize_retail_delivery_slots(value: Any, *, provider: str = "oda") -> dic
     raw_slots = value.get("slots")
     if not isinstance(raw_slots, list):
         raise HouseholdError("Delivery slots changed")
-    slots = []
+    slots, cutoffs = [], {}
     for raw in raw_slots:
         if not isinstance(raw, Mapping):
             raise HouseholdError("Delivery slot changed")
@@ -225,6 +229,9 @@ def normalize_retail_delivery_slots(value: Any, *, provider: str = "oda") -> dic
         if start.astimezone(ZoneInfo("Europe/Stockholm" if provider == "mathem" else "Europe/Oslo")).date() != delivery_date:
             raise HouseholdError("Delivery slot date changed")
         slots.append(slot)
+        if include_cutoffs and raw.get("cutoffTime") is not None:
+            ref, cutoff = slot["slot_ref"], raw["cutoffTime"]
+            cutoffs[ref] = cutoff if cutoffs.get(ref, cutoff) == cutoff else False
     references: dict[str, dict[str, Any]] = {}
     for slot in slots:
         previous = references.get(slot["slot_ref"])
@@ -236,6 +243,7 @@ def normalize_retail_delivery_slots(value: Any, *, provider: str = "oda") -> dic
     return {
         "provider": provider,
         "delivery_date": delivery_date.isoformat(),
+        **({"booking_cutoffs": cutoffs} if include_cutoffs else {}),
         "availability": {"date": delivery_date.isoformat(), "total": len(raw_slots), "selectable": len(references),
                          "full": sum(row["isFull"] for row in raw_slots),
                          "unavailable": sum(row["isUnavailable"] for row in raw_slots)},
@@ -444,7 +452,7 @@ class RetailMcpClient:
                 raise HouseholdError("retailer cart result has inconsistent product quantities")
             return cart
         if tool == "get_delivery_slots":
-            return normalize_retail_delivery_slots(value, provider=self.provider)
+            return normalize_retail_delivery_slots(value, provider=self.provider, include_cutoffs=True)
         if tool == "product_search":
             queries = arguments.get("queries")
             requested_size = arguments.get("size", 5 if self.provider == "oda" else None)

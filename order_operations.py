@@ -16,13 +16,14 @@ import time
 from typing import Any, Mapping
 import unicodedata
 from zoneinfo import ZoneInfo
+import delivery_choices
 from oda_browser import (ODA_CHECKOUT_AMOUNT_KEYS, OdaCheckoutMismatchError, OdaCheckoutQuoteMismatchError,
                          RecoveryClickNotDispatchedError,
                          _oda_checkout_amounts_minor,
                          delivery_signature as oda_delivery_signature,
                          require_order_binding)
 from core import CancellationPreconditionError, CheckoutPreconditionError, HouseholdError, cart_contents, cart_summary, checkout_payment_settings, cheapest_delivery_slot, delivery_candidate_digest, delivery_price_display, validate_delivery_slot
-from retail_mcp import retail_cart_delivery_matches_slot, oda_cart_delivery_window, retail_delivery_slot_date
+from retail_mcp import _retail_timestamp, retail_cart_delivery_matches_slot, oda_cart_delivery_window, retail_delivery_slot_date
 from meny import MENY_ORDER_TIMEOUT, MenyOrderChangeDispatchError, meny_checkout_reviews_match, meny_delivery_list_price_display
 from planning_assessment import assess_menu
 from service_common import (
@@ -610,6 +611,10 @@ class OrderOperations:
         display_metadata: dict[str, str] | None = None,
         require_selected: bool = False,
         availability: list[dict[str, Any]] | None = None,
+        checked_dates: list[str] | None = None,
+        stop_on_offer: datetime | None = None,
+        picker_selection: dict | None = None,
+        booking_cutoffs: dict | None = None,
     ) -> list[dict[str, Any]]:
         batch_dates = (
             self.provider == "meny" and not require_selected and address_id is None
@@ -627,6 +632,8 @@ class OrderOperations:
             if self.provider == "meny":
                 if require_selected:
                     arguments["require_selected"] = True
+                if picker_selection is not None and getattr(self.provider_client, "supports_picker_selection", False) is True:
+                    arguments["include_current"] = True
                 result = self.provider_client.call(
                     "get_delivery_slots", arguments, deadline=deadline, allow_recovery=allow_recovery,
                 )
@@ -636,6 +643,28 @@ class OrderOperations:
             if not isinstance(raw_slots, list):
                 raise HouseholdError(f"{self.provider.upper()} delivery slots are not normalized")
             normalized_call = [validate_delivery_slot(slot) for slot in raw_slots]
+            if checked_dates is not None:
+                scoped = dates if batch_dates else [delivery_date]
+                reported = result.get("availability")
+                ref_prefix = getattr(self.provider_client, "delivery_option_ref_prefix", self.provider + ":")
+                if (result.get("provider") != self.provider
+                        or (self.provider in {"oda", "mathem"} and result.get("delivery_date") != delivery_date)
+                        or (isinstance(reported, Mapping) and reported.get("date") not in scoped)
+                        or any(not slot["slot_ref"].startswith(ref_prefix)
+                               or self._delivery_slot_date(slot) not in scoped for slot in normalized_call)):
+                    raise HouseholdError("delivery options did not match the requested store and dated calendar")
+                checked_dates.extend(scoped)
+                for ref, value in result.get("booking_cutoffs", {}).items():
+                    _, booking_cutoffs[ref] = _retail_timestamp(value)
+                if picker_selection is not None and "picker_selected" in result:
+                    current = result["picker_selected"]
+                    if current is not None:
+                        current = validate_delivery_slot(current)
+                        if not current["selected"] or not current["slot_ref"].startswith(ref_prefix):
+                            raise HouseholdError("the current picker selection is ambiguous")
+                    if "slot" in picker_selection and picker_selection["slot"] != current:
+                        raise HouseholdError("the current delivery selection changed between calendar reads")
+                    picker_selection["slot"] = current
             if availability is not None and isinstance(result.get("availability"), Mapping):
                 availability.append(deepcopy(result["availability"]))
             if display_metadata is not None:
@@ -661,6 +690,11 @@ class OrderOperations:
                             raise HouseholdError("provider returned conflicting delivery display metadata")
                         display_metadata[reference] = normalized_label
             slots.extend(normalized_call)
+            if (stop_on_offer is not None and len(checked_dates) >= 2
+                    and any(not slot["selected"] and (slot["slot_ref"] not in booking_cutoffs or booking_cutoffs[slot["slot_ref"]] > self._now())
+                            and datetime.fromisoformat(slot["start_at"].replace("Z", "+00:00")).timestamp() > stop_on_offer.timestamp()
+                            for slot in slots)):
+                break
         unique: dict[str, dict[str, Any]] = {}
         for slot in slots:
             reference = slot["slot_ref"]
@@ -1282,9 +1316,38 @@ class OrderOperations:
         items = sorted((row["product_id"], row["quantity"]) for row in cart["items"])
         return {"items": items, "address": address}
 
+    def _one_off_cart_selection(self, request, instant):
+        """An ordinary cart can display a hold outside the offered dates, without quoting it."""
+        deadline = request.get("_deadline")
+        if request.get("address_id") is not None:
+            addresses = self.provider_client.call("get_delivery_addresses", {}, deadline=deadline)
+            selected = [row.get("id") for row in addresses.get("result", []) if row.get("isSelected") is True]
+            if selected != [request["address_id"]]:
+                return None
+        cart = self.provider_client.call("get_cart", {}, deadline=deadline)
+        slot = cart.get("deliverySlot", cart.get("delivery"))
+        if not isinstance(slot, Mapping):
+            return None
+        identity = slot.get("id", slot.get("slot_id"))
+        display = slot.get("name", slot.get("display"))
+        if not isinstance(display, str) or not display.isprintable() or not 1 <= len(display) <= 240:
+            return None
+        if identity is not None and (type(identity) is not int or not 0 <= identity <= 2**53 - 1):
+            return None
+        result = {"provider_slot_id": identity, "display": display, "selected": True, "price_kind": "unavailable",
+                  "price_ore": None, "source": "current_cart", "reservation_status": "unverified"}
+        if self.provider == "oda":
+            try:
+                window = self._cart_delivery_window({"slot_id": identity, "display": display},
+                    today=instant.astimezone(delivery_choices.store_zone(self.provider)).date())
+            except HouseholdError:
+                return result
+            result.update(date=window["date"], start_local_time=window["start"], end_local_time=window["end"])
+        return result
+
     def _delivery(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action", "list")
-        if action == "list":
+        if action in {"list", "options"}:
             dates = request.get("dates")
             if dates is not None and (
                 not isinstance(dates, list)
@@ -1300,6 +1363,23 @@ class OrderOperations:
                             raise ValueError
                     except ValueError as exc:
                         raise HouseholdError("delivery dates must be one to seven ISO dates") from exc
+            checked_dates = stop_on_offer = None
+            picker_selection, booking_cutoffs = {}, {}
+            if action == "options":
+                instant = self._now()
+                if any(request.get(field) is not None for field in ("slot_ref", "unattended", "max_total_ore")):
+                    raise HouseholdError("delivery options accepts dates and the supported address only")
+                if (address_id := request.get("address_id")) is not None:
+                    if self.provider == "meny":
+                        raise HouseholdError("MENY lists options for its signed-in delivery context")
+                    if type(address_id) is not int or not 0 < address_id <= 2**53 - 1:
+                        raise HouseholdError("delivery options requires an exact delivery address ID")
+                if dates is None:
+                    dates = delivery_choices.one_off_dates(instant, self.provider)
+                    stop_on_offer = instant
+                else:
+                    dates = list(dict.fromkeys(dates))
+                checked_dates = []
             display: dict[str, str] = {}
             availability: list[dict[str, Any]] = []
             inspect = getattr(self.browser, "cart_delivery_restrictions", None)
@@ -1323,6 +1403,9 @@ class OrderOperations:
                 allow_recovery=request.get("_allow_browser_recovery") is True,
                 display_metadata=display,
                 availability=availability,
+                checked_dates=checked_dates, stop_on_offer=stop_on_offer,
+                picker_selection=picker_selection if action == "options" and self.provider == "meny" else None,
+                booking_cutoffs=booking_cutoffs if action == "options" else None,
             )
             diagnostics = {"availability": availability} if availability else {}
             # Available windows do not establish that the assembled goods are
@@ -1382,9 +1465,34 @@ class OrderOperations:
                     diagnostics["next"] = "The cart or address changed while delivery was being inspected. Re-list the requested dates for the current cart before offering or selecting a window. No restriction has been attributed to these stale observations."
                     slots = []
                     diagnostics["availability_stale"] = True
+            if action == "options":
+                checked = self._now()
+                if delivery_choices.one_off_dates(checked, self.provider)[0] != delivery_choices.one_off_dates(instant, self.provider)[0]:
+                    raise HouseholdError("the local delivery date changed during inspection; read fresh delivery options")
+                slots = [slot for slot in slots if slot["selected"] or slot["slot_ref"] not in booking_cutoffs or booking_cutoffs[slot["slot_ref"]] > checked]
+                choices = delivery_choices.shortlist(slots, checked_dates, checked, self.provider, selected=picker_selection.get("slot"))
+                for choice in choices["options"]:
+                    cutoff = booking_cutoffs.get(choice["slot_ref"])
+                    choice["booking_cutoff_at"] = cutoff.isoformat() if cutoff else None
+                if diagnostics.get("availability_stale"):
+                    choices["tomorrow_status"] = "unknown" if choices["tomorrow"] in checked_dates else "not_checked"
+                # A date-scoped list can omit an active hold outside the dates or on a sold-out window.
+                choices["current_selection_evidence"] = "observed_in_calendar" if choices["current_selected"] else "not_established"
+                if not choices["current_selected"] and self.provider in {"oda", "mathem"} and not diagnostics.get("availability_stale"):
+                    try:
+                        held = self._one_off_cart_selection(request, instant)
+                    except HouseholdError:
+                        held = None
+                    if held:
+                        choices.update(current_selected=held, current_selection_evidence="observed_in_cart")
+                shown = {row["slot_ref"] for row in choices["options"]}
+                if choices["current_selected"] and "slot_ref" in choices["current_selected"]:
+                    shown.add(choices["current_selected"]["slot_ref"])
+                slots = [slot for slot in slots if slot["slot_ref"] in shown]
+                display = {ref: label for ref, label in display.items() if ref in shown}
             return {
                 "provider": self.provider,
-                "slots": slots,
+                **(choices if action == "options" else {"slots": slots}),
                 **diagnostics,
                 "price_display": {
                     slot["slot_ref"]: (

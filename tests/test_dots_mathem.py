@@ -135,6 +135,33 @@ class MathemTransportTests(unittest.TestCase):
         with self.assertRaisesRegex(HouseholdError, "another operation"):
             self.call({**request, "query": "ost"}, identifier)
 
+    def test_native_delivery_options_are_scoped_to_the_checked_date_and_never_reserve(self):
+        self.assertTrue(self.connect()["ok"])
+        self.host.frames.clear()
+        result = self.call({"operation": "delivery", "action": "options", "dates": [self.host.delivery_day]})
+        self.assertTrue(result["ok"], result)
+        view = result["result"]
+        self.assertEqual(view["checked_dates"], [self.host.delivery_day])
+        self.assertEqual(view["currency"], "SEK")
+        self.assertEqual(view["options"][0]["slot_ref"], self.host.slot_ref)
+        self.assertEqual(view["options"][0]["price_ore"], 1990)
+        self.assertFalse(view["selection_changed"])
+        self.assertFalse(self.host.slot_selected)
+        self.assertEqual([f["tool"] for f in self.host.frames], ["get_delivery_addresses", "get_delivery_slots", "get_cart"])
+        count = len(self.host.frames)
+        refused = self.call({"operation": "delivery", "action": "options", "address_id": 9, "dates": [self.host.delivery_day]})
+        self.assertFalse(refused["ok"], refused)
+        self.assertTrue(all(frame["tool"] == "get_delivery_addresses" for frame in self.host.frames[count:]))
+        def closed(frame, reply):
+            if frame.get("tool") == "get_delivery_slots":
+                reply["structuredContent"]["slots"][0]["cutoffTime"] = "2000-01-01T00:00:00Z"
+        self.host.reply_filter = closed
+        expired = self.call({"operation": "delivery", "action": "options", "dates": [self.host.delivery_day]})
+        self.assertTrue(expired["ok"], expired)
+        self.assertEqual(expired["result"]["options"], [])
+        ordinary = self.call({"operation": "delivery", "action": "list", "dates": [self.host.delivery_day]})
+        self.assertEqual(ordinary["result"]["slots"][0]["slot_ref"], self.host.slot_ref)
+
     def test_native_setup_and_status_describe_dot_connection_and_scope(self):
         initial = self.connect()["setup"]
         self.assertEqual(initial["store_readiness"]["browser_check"]["status"], "verified")

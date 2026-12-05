@@ -13,12 +13,15 @@ MENY (Norway), Mathem (Sweden), or continue without a store. Present the
 four choices in their language. Use a store or skip choice already given during
 installation. For a planning household, read `current.store_choice` and record
 a new answer through `setup.apply` with `keep_current=false` and
-`changes.store_choice`. This records a preference. Complete the separate
+`changes.store_choice`. On a Dot, this choice alone leaves the other household
+preferences open. Offer the owner the current preferences and the option to keep
+the defaults or change them. Complete the separate
 connection step for the selected retailer. For an existing store-bound household, guide the owner through
 that store's private sign-in when needed. On a Dot use the selected store's
 entry in the foreground guide. On a managed installation use the first-store
 connection in the host's installation guide. Verify a fresh store read before
-reporting that shopping is ready. With `provider=none`, recipes, menus and ordinary shopping lists work
+reporting access. Check the shopping route and payment requirements when the owner
+requests a purchase. With `provider=none`, recipes, menus and ordinary shopping lists work
 without login. Do not require store, delivery or payment setup for these tasks.
 For Oda or Mathem authorization on a Dot, use the corresponding original attached app as described
 in the [Dots guide](references/dots.md). For an Oda or Mathem sign-in problem
@@ -641,6 +644,14 @@ stay unknown; do not claim a globally cheapest basket. The live checkout summary
 is the final price authority. Honor a configured budget without inventing one.
 
 ## Delivery and orders
+
+For an individual shop with flexible dates, use the discovered read-only
+`delivery.options` action. Show the current reservation separately and offer
+the earliest observed window, tomorrow's first available window and a lower
+exact fee when available. Use store-local dates and times. Label lower-bound
+fees and unknown prices. Ask once which window to reserve. Reuse a choice
+that already covers the current basket and payable terms. Respect an explicit
+deadline with dated reads. The weekly schedule applies to recurring planning.
 
 Delivery `list` queries each supplied ISO date separately, at most seven per
 call. For Oda/Mathem, an undated call observes one provider-selected date; it is

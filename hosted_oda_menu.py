@@ -393,18 +393,28 @@ def cart_amounts(cart):
             for key in sorted(hosted_oda.BREAKDOWN_FIELDS)}
 
 
-def cart_snapshot(cart):
+def cart_snapshot(cart, *, combine_groups=False):
     lines = {}
     for group in cart["groups"]:
         for line in group["items"]:
             product = line["product"]
             identity = str(product["id"])
-            lines[identity] = {"name": product["name"], "quantity": int(line["quantity"]),
-                               "package": parse_package(product.get("description"), provider="oda"),
-                               "package_price_ore": _oda_ore(product.get("price")),
-                               "details_sha256": hosted_oda.arguments_digest(
-                                   {key: product.get(key) for key in ("description", "price")}),
-                               "amount_ore": ore(line["totalGrossAmount"])}
+            details = {key: product.get(key) for key in ("description", "price")}
+            unit_price = _oda_ore(details["price"])
+            if combine_groups and details["price"] is not None:
+                details["price"] = ore(details["price"])
+            entry = {"name": product["name"], "quantity": int(line["quantity"]),
+                     "package": parse_package(product.get("description"), provider="oda"),
+                     "package_price_ore": unit_price,
+                     "details_sha256": hosted_oda.arguments_digest(details),
+                     "amount_ore": ore(line["totalGrossAmount"])}
+            if identity in lines:
+                previous = lines[identity]
+                if not combine_groups or any(previous[k] != entry[k] for k in ("name", "details_sha256")):
+                    raise ValueError("the cart contains inconsistent observations of the same Oda product")
+                entry["quantity"] += previous["quantity"]
+                entry["amount_ore"] += previous["amount_ore"]
+            lines[identity] = entry
     return {"lines": lines, "amounts_ore": cart_amounts(cart)}
 
 
@@ -422,7 +432,7 @@ def quoted_cart_lines(quote, baseline):
     return lines
 
 
-def quote_with_baseline(quote, baseline):
+def quote_with_baseline(quote, baseline, *, comparison=False):
     existing = baseline["lines"]
     reviewed = quoted_cart_lines(quote, baseline)
     additions = []
@@ -430,9 +440,15 @@ def quote_with_baseline(quote, baseline):
         identity = str(row["product_id"])
         count = existing.get(identity, {}).get("quantity", 0)
         if count:
-            expected = {**reviewed[identity], "quantity": count, "amount_ore": count * row["package_price_ore"]}
-            if any(existing[identity][key] != value for key, value in expected.items()):
-                raise ValueError("an existing menu product's package or price differs from Oda search")
+            if comparison:
+                # The exact SKU and package establish coverage. A cart line can
+                # carry an older price, a discount or no optional unit price.
+                if existing[identity]["package"] != row["package"]:
+                    raise ValueError("an existing menu product's package differs from Oda search")
+            else:
+                expected = {**reviewed[identity], "quantity": count, "amount_ore": count * row["package_price_ore"]}
+                if any(existing[identity][key] != value for key, value in expected.items()):
+                    raise ValueError("an existing menu product's package or price differs from Oda search")
         additional = reviewed[identity]["quantity"] - count
         additions.append({**row, "existing_package_count": count, "additional_package_count": additional,
                           "additional_merchandise_ore": additional * row["package_price_ore"]})
@@ -442,7 +458,8 @@ def quote_with_baseline(quote, baseline):
             "existing_cart_amounts_ore": baseline["amounts_ore"],
             "additional_package_count": sum(row["additional_package_count"] for row in additions),
             "additional_merchandise_ore": sum(row["additional_merchandise_ore"] for row in additions),
-            "resulting_merchandise_ore": sum(row["amount_ore"] for row in reviewed.values())}
+            "resulting_merchandise_ore": (baseline["amounts_ore"]["subtotal"] +
+                                          sum(row["additional_merchandise_ore"] for row in additions))}
 
 
 def cart_prices(cart, quote, baseline=None):

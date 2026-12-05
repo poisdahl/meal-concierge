@@ -47,6 +47,70 @@ class ForegroundTests(unittest.TestCase):
         self.assertEqual(code, 0, response)
         return response["result"]
 
+    def test_store_choice_keeps_preferences_open_and_survives_receipt_replay(self):
+        self.result({"operation": "profile", "action": "update", "changes": {"meals": {"people": 3, "portions": 5}}})
+        request = {"operation": "setup", "action": "apply", "keep_current": False,
+                   "changes": {"store_choice": "oda"}, "response_view": "agent"}
+        for choice in ("none", "meny", "mathem"):
+            pending = self.result({**request, "changes": {"store_choice": choice}})
+            self.assertEqual(pending["store_readiness"]["selected_store"], choice)
+            self.assertIn("3 people, with 5 portions per dish", pending["question"])
+            self.assertIn("saved weekly planning schedule is off", pending["question"])
+            self.assertTrue(pending["configuration_required"])
+        self.result({"operation": "schedule", "action": "update", "changes": {"enabled": True}})
+        response, code = self.call(request)
+        self.assertEqual(code, 0, response)
+        chosen = response["result"]
+        self.assertTrue(chosen["configuration_required"])
+        self.assertFalse(chosen["configured"])
+        self.assertEqual(chosen["current"]["store_choice"], "oda")
+        self.assertIn("3 people, with 5 portions per dish", chosen["question"])
+        self.assertIn("saved weekly planning schedule is on", chosen["question"])
+        self.assertIn("Keep these settings or change them?", chosen["question"])
+        self.assertIsNone(chosen["setup"]["reviewed_at"])
+        self.assertEqual(self.call(request, identifier=response["request_id"])[0]["result"], chosen)
+        self.assertEqual(self.result({"operation": "menu", "action": "plan"})["current"]["store_choice"], "oda")
+
+        completed = self.result({"operation": "setup", "action": "apply", "keep_current": True})
+        self.assertEqual(completed["store_readiness"]["household_preferences"], "complete")
+        switched = self.result({**request, "changes": {"store_choice": "mathem"}})
+        self.assertFalse(switched["configuration_required"])
+        self.assertEqual(switched["setup"]["reviewed_at"], completed["setup"]["reviewed_at"])
+        skipped = self.result({**request, "changes": {"store_choice": "none"}})
+        self.assertEqual(skipped["store_readiness"]["connection_check"]["status"], "skipped")
+
+    def test_setup_reports_only_the_selected_stores_verified_installed_evidence(self):
+        self.result({"operation": "setup", "action": "apply", "keep_current": False,
+                     "changes": {"store_choice": "oda", "portions": 3}})
+        def status(pair):
+            response, code = foreground.call(self.calls, str(uuid.uuid4()), {"operation": "status", "response_view": "agent"},
+                                             {}, self.application, self.build, oda_status=lambda: pair)
+            self.assertEqual(code, 0, response)
+            return response["result"]["store_readiness"]
+        unpaired = status({"status": "unpaired"})
+        self.assertEqual(unpaired["selected_store"], "oda")
+        self.assertEqual(unpaired["household_preferences"], "complete")
+        self.assertEqual(unpaired["connection_check"]["status"], "unverified")
+        self.assertEqual(status({"status": "unavailable"})["connection_check"]["pairing"], "unavailable")
+        historic = {"status": "verified", "request_id": str(uuid.uuid4()), "observed_at": "2026-12-01T08:00:00Z"}
+        observed = status(historic)
+        self.assertEqual(observed["connection_check"]["status"], "historical_read_verified")
+        self.assertEqual(observed["connection_check"]["request_id"], historic["request_id"])
+        self.assertEqual(observed["shopping_storage"]["status"], "not_checked")
+        for discovery, expected in (({"library_shopping_setup": "library-shopping-bind"}, "requires_registration"),
+                                    ({"library_shopping_retired": True}, "retired"),
+                                    ({"cart_write_unavailable": "Restore the original register"}, "unavailable")):
+            result = status({**historic, "shopping": discovery})
+            self.assertEqual(result["connection_check"]["status"], "historical_read_verified")
+            self.assertEqual(result["shopping_storage"]["status"], expected)
+        for command, storage in (("hosted-cart", "workspace_journal_supported"), ("library-shopping", "private_library_bound")):
+            registered = status({**historic, "shopping": {"cart_write_command": command, "planning_source_bound": True,
+                                                          "checkout_vipps_start": "begin_vipps_checkout"}})
+            self.assertEqual(registered["shopping_storage"]["status"], storage)
+            self.assertEqual(registered["cross_task_reopen"], "not_checked")
+            self.assertEqual(registered["checkout_check"], {"status": "not_checked", "command": command,
+                                                           "vipps_start": "begin_vipps_checkout"})
+
     def test_no_store_recipe_menu_and_shopping_list_reopen(self):
         request = {"operation": "setup", "action": "show"}
         original, code = self.call(request)
@@ -658,6 +722,18 @@ class HostedOdaForegroundTests(unittest.TestCase):
             stored_receipt = receipt_path.read_text()
             self.assertNotIn("Private fixture", stored_receipt)
             self.assertNotIn("reply_projection", stored_receipt)
+            with patch.object(self, "identifier", str(uuid.uuid4())):
+                self.assertIn("options", discovered["delivery_actions"])
+                options = execute("call", b'{"operation":"delivery","action":"options"}')[0]["hosted_request"]
+                def read_result(issued, **body):
+                    return {**{key: issued[key] for key in ("read_id", "plugin_id", "tool", "arguments")},
+                            "observed_at": datetime.now(timezone.utc).isoformat(), **body}
+                response = read_result(options, cart={"url": "https://oda.com/no/cart/", "deliverySlot": None})
+                response["delivery_reads"] = [read_result(frame, delivery={"deliveryDate": frame["arguments"]["delivery_date"],
+                                                                           "slots": []}) for frame in options["additional_reads"]]
+                result, code = execute("complete-hosted", json.dumps(response).encode())
+                self.assertEqual((code, len(result["result"]["checked_dates"])), (0, 7))
+                self.assertEqual(execute("receipt")[0]["status"], "historical_delivery_options_read")
             begun, code = execute("hosted-cart", b'{"action":"begin","product_id":515,"isolated_new_cart":true,'
                                   b'"authorized_addresses":[{"id":7,"isSelected":true}]}')
             self.assertEqual((code, begun["status"], begun["dispatch"]), (0, "reading_baseline", False))

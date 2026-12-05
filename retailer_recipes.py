@@ -478,25 +478,47 @@ def meny_recipe_input(observation: Any, recipe_id: str, *, fetched_at: str | Non
     }
 
 
-def retail_web_recipe_input(source_recipe: dict[str, Any], provider: str, *, deadline: float | None = None) -> dict[str, Any]:
-    """Bind one observed public Oda/Mathem recipe page to its exact search hit."""
-    from copy import deepcopy
-    from html import unescape
+def retail_recipe_id(url, provider):
     from urllib.parse import urlsplit
-    from recipes import source_ingredient_rows
-    from recipe_import_sources import TIMEOUT
-    import time
-    from recipe_quantities import quantity_json, read_quantity
 
-    source = source_recipe["source"]
-    url = source.get("url")
     parsed = urlsplit(url or "")
     hosts = {"oda": {"oda.com", "www.oda.com"}, "mathem": {"mathem.se", "www.mathem.se"}}
     locale = {"oda": "no", "mathem": "se"}.get(provider)
     match = re.fullmatch(r"/" + str(locale) + r"/recipes/([1-9][0-9]*)-[A-Za-z0-9._~-]+/", parsed.path)
-    if (provider not in hosts or parsed.scheme != "https" or parsed.hostname not in hosts[provider]
-            or parsed.netloc != parsed.hostname or parsed.query or parsed.fragment or not match
-            or match[1] != str(source.get("external_id"))):
+    if (provider in hosts and parsed.scheme == "https" and parsed.hostname in hosts[provider]
+            and parsed.netloc == parsed.hostname and not parsed.query and not parsed.fragment and match):
+        return match[1]
+    return None
+
+
+def retail_person_servings(candidate, provider):
+    """The numeric yield on these exact recipe pages is the displayed person count."""
+    from copy import deepcopy
+    from recipe_quantities import quantity_json, read_quantity
+
+    yield_text = candidate.get("yield", {}).get("original_text")
+    if not isinstance(yield_text, str) or not re.fullmatch(r"[1-9][0-9]{0,2}", yield_text):
+        return False
+    evidence = {"basis": "source", "input": yield_text}
+    candidate["portions"] = int(yield_text)
+    candidate["portions_evidence"] = deepcopy(evidence)
+    candidate["yield"] = {"original_text": yield_text, "quantity": quantity_json(read_quantity(yield_text)),
+        "unit": "portioner" if provider == "mathem" else "porsjoner",
+        "evidence": {"quantity": deepcopy(evidence), "unit": deepcopy(evidence)}}
+    return True
+
+
+def retail_web_recipe_input(source_recipe: dict[str, Any], provider: str, *, deadline: float | None = None) -> dict[str, Any]:
+    """Bind one observed public Oda/Mathem recipe page to its exact search hit."""
+    from copy import deepcopy
+    from html import unescape
+    from recipes import source_ingredient_rows
+    from recipe_import_sources import TIMEOUT
+    import time
+
+    source = source_recipe["source"]
+    url = source.get("url")
+    if retail_recipe_id(url, provider) != str(source.get("external_id")):
         raise HouseholdError("retailer recipe URL must match its exact provider and numeric search identity")
     if deadline is not None and time.monotonic() + TIMEOUT > deadline:
         raise HouseholdError("retailer recipe detail search time budget is exhausted")
@@ -513,15 +535,8 @@ def retail_web_recipe_input(source_recipe: dict[str, Any], provider: str, *, dea
     # These exact /no/ and /se/ pages expose numeric recipeYield as portions,
     # matching the displayed Porsjoner/Portioner selector. Other yield shapes
     # stay unresolved rather than being guessed as servings.
-    yield_text = candidate.get("yield", {}).get("original_text")
-    if not isinstance(yield_text, str) or not re.fullmatch(r"[1-9][0-9]{0,2}", yield_text):
+    if not retail_person_servings(candidate, provider):
         raise HouseholdError("retailer recipe portions are not in the verified page format")
-    evidence = {"basis": "source", "input": yield_text}
-    candidate["portions"] = int(yield_text)
-    candidate["portions_evidence"] = deepcopy(evidence)
-    candidate["yield"] = {"original_text": yield_text, "quantity": quantity_json(read_quantity(yield_text)),
-        "unit": "portioner" if provider == "mathem" else "porsjoner",
-        "evidence": {"quantity": deepcopy(evidence), "unit": deepcopy(evidence)}}
     if provider == "mathem":
         # The /se/ locale supplies Swedish units even when JSON-LD omits inLanguage.
         candidate["ingredients"] = source_ingredient_rows(rows[0]["extracted"]["ingredients"], language="sv-SE")
