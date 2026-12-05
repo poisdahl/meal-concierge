@@ -1,8 +1,7 @@
 # Codex and Claude Code
 
 For ChatGPT Dots, follow the [cloud setup and update guide](dots.md) on the
-Dot's own computer. It includes the foreground tools, the installed MENY
-launcher and the separate hosted Oda setup.
+Dot's own computer. It describes the Dot's store choices and cloud connection steps.
 
 Use the same setup in a desktop app or terminal. Install Meal Concierge once
 on the computer running your agent, then connect the clients you want to use.
@@ -18,8 +17,8 @@ Paste this into your agent:
 > Follow docs/client-install.md.
 > Connect to my existing household if present; otherwise install the latest
 > published stable program release using docs/runtime.md#choose-a-program-release.
-> Pin its tag to a full commit; do not install main. Ask which host, store and
-> household to use as needed.
+> Pin its tag to a full commit; do not install main. Identify the host and household. For a new setup,
+> ask whether I want to connect Oda, MENY or Mathem, or continue without a store.
 > Preserve my data and settings. Verify the running build, tools, skill and store
 > connection, report the release tag and running commit, and help me complete
 > login and activation.

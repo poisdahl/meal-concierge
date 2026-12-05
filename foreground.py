@@ -26,13 +26,20 @@ from runtime_ownership import file_lock
 TOOLS = frozenset({"health", "status", "setup", "profile", "recipes", "menu", "shopping_list",
                    "feedback", "recipe_delivery", "recipe_pack", "schedule", "products", "catalog"})
 RECEIPT_LIMIT = 8 * 1024 * 1024
-ODA_SETUP_NOTE = ("Weekly menus and lists need no store connection. If you choose Oda, your Dot uses the official Oda "
-                  "app in ChatGPT for shopping and its signed-in cloud browser for checkout. "
-                  "I can guide you through the private sign-in when you choose the store.")
 ODA_CONNECTION_GUIDE = ("When the owner chooses Oda, reuse the connected official app or guide them through "
                         "Plugins → + → Add custom MCP server, Oda, https://oda.com/mcp, OAuth and private sign-in. "
                         "Enable the app in this Dot. Follow 'Oda cart reads' in guides.dots to bind a separate "
                         "hosted Oda household, complete its fresh cart read and keep the original planning home.")
+STORE_GUIDES = {
+    "oda": ODA_CONNECTION_GUIDE,
+    "meny": ("Open native_meny in tools. Use the public catalog for browsing or connect the owner's signed-in MENY "
+             "cloud browser for shopping. Follow the MENY enrollment in guides.dots and verify the designated cart."),
+    "mathem": ("Use the official Mathem app in ChatGPT. Reuse it or guide the owner through Plugins → + → Add custom "
+               "MCP server, Mathem, https://www.mathem.se/mcp and private OAuth sign-in. Enable it for this Dot. "
+               "Open native_mathem in tools and follow the Mathem setup in guides.dots to verify the Swedish "
+               "account, cart and signed-in browser. Mathem checkout uses SEK and a saved card."),
+    "none": "Continue planning and showing shopping lists without a retailer account. A store can be connected later.",
+}
 
 
 def request_id(value):
@@ -341,8 +348,7 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
             if ((operation == "setup" or result.get("configuration_required"))
                     and app.provider == "none" and isinstance(result.get("guide"), dict)):
                 result["guide"]["oda_on_this_dot"] = ODA_CONNECTION_GUIDE
-                if result.get("question"):
-                    result["question"] += " " + ODA_SETUP_NOTE
+                result["guide"]["store_connections_on_this_dot"] = STORE_GUIDES.copy()
             if (operation == "recipe_delivery" and arguments.get("action") == "read"
                     and "data_base64" in result and outputs.get("delivery_output") is None):
                 raise ValueError("use --delivery-output to transfer a frozen attachment")
@@ -434,7 +440,7 @@ def execute(options):
         reply = _json(data)
     home = options.home.expanduser().resolve(strict=True)
     original_path(home, directory=True)
-    inspecting_native_receipt = options.action == "native-meny" and options.native_action == "receipt"
+    inspecting_native_receipt = options.action in {"native-meny", "native-mathem"} and options.native_action == "receipt"
     with file_lock(home / ".installer.lock", read_only=inspecting_native_receipt):
         meta = install.completed_manifest(home)
         code_root = Path(meta["code_root"])
@@ -460,12 +466,19 @@ def execute(options):
             raise ValueError("complete-hosted requires a hosted Oda installation")
         if options.action == "hosted-cart" and plugin is None:
             raise ValueError("hosted-cart requires a hosted Oda installation")
-        if options.action == "native-meny":
+        if options.action in {"native-meny", "native-mathem"}:
             if plugin is not None:
-                raise ValueError("open the native MENY runner from the original planning home")
+                raise ValueError("open the native store runner from the original planning home")
             if not inspecting_native_receipt:
                 from runtime_rollback import note_runtime_open
                 note_runtime_open(Path(meta["paths"]["state"]))
+            if options.action == "native-mathem":
+                import dots_mathem
+                import dots_mathem_library
+
+                if options.native_action in dots_mathem_library.ACTIONS:
+                    return dots_mathem_library.execute(home, options.native_action, build)
+                return dots_mathem.execute(home, options.native_action)
             return installed_dots.launch(home, meta, SOURCE, build, options.native_action, options.root)
         if options.action == "meny-library-receipt":
             from clients.dots_meny_library import cold_receipt
@@ -528,12 +541,14 @@ def execute(options):
                         discovered.update(library_shopping_discovery(state))
                     return discovered, 0
                 from meny_public import ACTIONS as MENY_CATALOG_ACTIONS
+                import dots_mathem_library
 
                 return {"ok": True, "provider": "none", "household": settings["household"], "build": build,
                         "operations": sorted(TOOLS), "products_actions": ["record_ingredients"],
-                        "oda_setup": ODA_CONNECTION_GUIDE,
+                        "oda_setup": ODA_CONNECTION_GUIDE, "store_connections": STORE_GUIDES.copy(),
                         "catalog": {"provider": "meny", "scope": "public_catalog", "actions": MENY_CATALOG_ACTIONS},
                         "native_meny": installed_dots.discovery(home, meta, SOURCE, build),
+                        "native_mathem": dots_mathem_library.discovery(home),
                         "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}, 0
 
             if options.action == "complete-hosted":
@@ -612,6 +627,8 @@ def main():
     lookup.add_argument("request_id", type=request_id)
     native.add_argument("native_action", choices=installed_dots.ACTIONS)
     native.add_argument("--root", type=Path, help="the separate native MENY root returned by tools")
+    mathem = subparsers.add_parser("native-mathem", help="run the attached Mathem app and signed-in Swedish browser")
+    mathem.add_argument("native_action", help="action reported by tools.native_mathem")
     options = parser.parse_args()
     try:
         value, code = execute(options)

@@ -12,8 +12,9 @@ Send this to Codex, Claude Code or another agent with access to your NanoClaw ho
 > for my existing NanoClaw installation. Follow docs/nanoclaw.md.
 > Connect to my existing household if present; otherwise install the latest
 > published stable program release using docs/runtime.md#choose-a-program-release.
-> Pin its tag to a full commit; do not install main. Ask which host, store and
-> household to use as needed. Use my intended trusted NanoClaw group.
+> Pin its tag to a full commit; do not install main. Identify the host and household. For a new setup,
+> ask whether I want to connect Oda, MENY or Mathem, or continue without a store.
+> Use my intended trusted NanoClaw group.
 > Preserve my data and settings. Verify the running build, tools, skill and store
 > connection, report the release tag and running commit, and help me complete
 > login and activation.

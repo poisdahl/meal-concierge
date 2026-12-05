@@ -99,7 +99,18 @@ This checks selected and conventional locations only. For an existing healthy
 household, retain its version and use `attach`; a repeated setup request is not
 an update request. Do not replace another household or an existing service.
 
-For a **new** installation, [choose a program release](#choose-a-program-release)
+For a **new** installation, ask the owner in their language whether to connect
+Oda (Norway), MENY (Norway), Mathem (Sweden), or continue without a store.
+Use an explicit choice already supplied in the installation request. Keep an
+existing household's current store. Connecting an account and placing an order
+are separate steps. For a new managed installation, use the selected provider.
+When the owner explicitly chooses to skip, use `--provider none --initial-store-choice none`
+so a later first-use session can continue directly to household preferences.
+For a planning home provisioned before asking, use `--provider none` alone.
+For manual installation in a terminal, omit `--provider` to choose from the four
+options interactively. An unattended installer requires an explicit provider.
+
+Then [choose a program release](#choose-a-program-release)
 and run from its retained checkout, replacing the example household and provider
 (`oda`, `mathem` or `meny`), or use the store-free example below:
 

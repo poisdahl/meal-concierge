@@ -1,4 +1,4 @@
-"""MC-01: real SDK/stdio bridge -> real Unix Server/Application, synthetic Mathem.
+"""MC-01: real SDK/stdio bridge -> real Unix Server/Application, synthetic stores.
 
 Run in a fresh Python 3.12.12 venv with mcp-requirements.txt, using python -I.
 The macOS smoke sets MC01_MACOS_SMOKE=1 to attest its pinned Python 3.12.10
@@ -60,6 +60,7 @@ def serve(root):
     isolated_runtime()
     sys.addaudithook(no_external_network)
     from test_meal_concierge_mathem import MathemShop
+    from test_meal_concierge import FakeMeny, FakeOda
     from core import StateStore
     from service import Application, Server, config
     from test_meny_provider_diagnostics import fake_adapter, client_for, SECRET
@@ -130,7 +131,9 @@ def serve(root):
                 log.write(json.dumps({"request": request, "result": result}) + "\n")
             return result
 
-    app = ObservedApplication(StateStore(root / "state", config(root / "config.json")), Shop(), None)
+    settings = config(root / "config.json")
+    shop = {"mathem": Shop, "oda": FakeOda, "meny": FakeMeny}[settings["provider"]]()
+    app = ObservedApplication(StateStore(root / "state", settings), shop, None)
     Server(root / "service.sock", os.getgid(), os.getuid(), app).run()
 
 
@@ -218,9 +221,13 @@ async def no_store_checks(root):
     async with session(root) as (client, initialized):
         status = await call(client, "status")
         assert status["integration"]["status"] == "not_configured"
+        question = (await call(client, "setup", action="show"))["question"]
+        assert "?" in question and all(choice in question for choice in
+                                       ("Oda", "MENY", "Mathem", "without a store")), question
         setup = await call(client, "setup", action="apply", keep_current=True)
         assert setup["current"]["provider"] == "none"
         assert "checkout_payment" not in setup["current"]
+        assert (await call(client, "setup", action="show"))["question"] is None
         saved = (await call(client, "recipe_write", recipe=recipe("Rice dish", "rice", ingredient="ris"),
                             idempotency_key="no-store-recipe"))["recipe"]
         planned = await call(client, "menu", action="plan", planner_input={
@@ -240,6 +247,19 @@ async def no_store_checks(root):
         failed = await client.call_tool("meal_concierge_cart", {"action":"get"})
         assert "No store" in failed.content[0].text, failed
     print(json.dumps({"no_store": "real service + SDK recipes/menu/list; optional matching; commerce refused"}), flush=True)
+
+
+async def connected_store_checks(root, provider):
+    methods = {"oda": ["saved_card", "vipps"], "meny": ["vipps"], "mathem": ["saved_card"]}
+    async with session(root) as (client, _):
+        setup = await call(client, "setup", action="show")
+        assert setup["current"]["provider"] == provider
+        assert setup["current"]["payment_choices"] == methods[provider]
+        assert setup["store_readiness"]["provider"] == provider
+        await call(client, "setup", action="apply", keep_current=True)
+        assert (await call(client, "setup", action="show"))["question"] is None
+        cart = await call(client, "cart", action="get")
+        assert cart["cart_digest"], cart
 
 
 async def sdk_checks(root, process):
@@ -740,6 +760,9 @@ def main():
         sys.addaudithook(no_external_network)
         with household("none") as (root, process):
             asyncio.run(no_store_checks(root))
+        for provider in ("oda", "meny", "mathem"):
+            with household(provider) as (root, process):
+                asyncio.run(connected_store_checks(root, provider))
         with household() as (root, process):
             asyncio.run(sdk_checks(root, process))
             if args.codex:

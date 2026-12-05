@@ -15,7 +15,10 @@ optional offline collection.
 
 ## Set up your household
 
-On first use, review the household, portions, dietary preferences, meal plan
+At first setup, choose Oda (Norway), MENY (Norway), Mathem (Sweden) or
+continue without a store. Your agent guides you through the selected store's
+connection. If you already chose during installation, it uses that answer.
+Then review the household, portions, dietary preferences, meal plan
 and recipe sources. Keep the suggested settings or describe what you want to
 change. Ask to review your setup again at any time.
 

@@ -240,7 +240,8 @@ def normalize_recipe_search_ui(result, query, limit, observed_at):
 
 
 class Input:
-    def __init__(self):
+    def __init__(self, *, maximum=MAX_LINE):
+        self.maximum = maximum
         self.buffer = bytearray()
 
     def line(self, deadline):
@@ -249,16 +250,16 @@ class Input:
                 raise HouseholdError("native host reply deadline reached; never repeat an uncertain write")
             index = self.buffer.find(b"\n")
             if index >= 0:
-                if index > MAX_LINE:
+                if index > self.maximum:
                     raise HouseholdError("native host input exceeds its byte limit")
                 data = bytes(self.buffer[:index])
                 del self.buffer[:index + 1]
                 return on_demand._json(data)
-            if len(self.buffer) > MAX_LINE:
+            if len(self.buffer) > self.maximum:
                 raise HouseholdError("native host input exceeds its byte limit")
             if not select.select([sys.stdin], [], [], max(0, deadline - time.monotonic()))[0]:
                 continue
-            data = os.read(sys.stdin.fileno(), min(4096, MAX_LINE + 1 - len(self.buffer)))
+            data = os.read(sys.stdin.fileno(), min(4096, self.maximum + 1 - len(self.buffer)))
             if not data:
                 raise HouseholdError("native host input ended; never repeat an uncertain write")
             self.buffer.extend(data)

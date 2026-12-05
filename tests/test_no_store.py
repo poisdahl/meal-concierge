@@ -58,6 +58,37 @@ class NoStoreTests(unittest.TestCase):
         self.assertEqual(self.store.read()['checkout_payment'], {})
         self.assertTrue(all(not self.store.read()['profile']['recipes']['sources'][p] for p in ('oda','mathem','meny')))
 
+    def test_explicit_install_choice_survives_restart_and_review(self):
+        for choice in ('none', 'mathem', 'oda', 'meny'):
+            with self.subTest(choice=choice):
+                settings = {**self.settings, 'initial_store_choice': choice}
+                directory = self.root / ('chosen-' + choice)
+                def reopen():
+                    return Application(StateStore(directory, settings), None, None)
+                first = reopen().handle({'operation': 'setup'})
+                self.assertNotIn('Would you like to connect', first['question'])
+                self.assertEqual(first['setup']['store_choice'], choice)
+                if choice != 'none':
+                    self.assertIn(choice, first['question'].lower())
+                reopen().handle({'operation': 'setup', 'action': 'apply', 'keep_current': True})
+                self.assertIsNone(reopen().handle({'operation': 'setup'})['question'])
+                review = reopen().handle({'operation': 'setup', 'action': 'rerun'})
+                self.assertNotIn('Would you like to connect', review['question'])
+                self.assertEqual(review['current']['store_choice'], choice)
+
+    def test_store_answer_during_setup_survives_reopen_without_claiming_a_connection(self):
+        self.app.handle({'operation': 'setup', 'action': 'apply', 'keep_current': False,
+                         'changes': {'store_choice': 'mathem'}})
+        reopened = Application(StateStore(self.root / 'state', self.settings), None, None)
+        setup = reopened.handle({'operation': 'setup'})
+        self.assertEqual(setup['current']['store_choice'], 'mathem')
+        self.assertEqual(setup['current']['provider'], 'none')
+        self.assertEqual(setup['store_readiness']['connection_check']['status'], 'not_configured')
+        with self.assertRaises(HouseholdError):
+            reopened.handle({'operation': 'setup', 'action': 'apply', 'keep_current': False,
+                             'changes': {'store_choice': 'unknown'}})
+        self.assertEqual(self.store.read()['setup']['store_choice'], 'mathem')
+
     def test_commerce_fails_before_any_client_access(self):
         for operation in ('cart', 'catalog', 'products', 'checkout', 'orders', 'delivery'):
             with self.subTest(operation=operation), self.assertRaisesRegex(HouseholdError, 'No store'):

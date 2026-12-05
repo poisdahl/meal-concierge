@@ -51,7 +51,13 @@ class ForegroundTests(unittest.TestCase):
         request = {"operation": "setup", "action": "show"}
         original, code = self.call(request)
         self.assertEqual(code, 0)
-        self.assertIn("official Oda app in ChatGPT", original["result"]["question"])
+        question = original["result"]["question"]
+        self.assertIn("Would you like to connect a grocery store?", question)
+        for label in ("Oda", "MENY", "Mathem", "without a store"):
+            self.assertIn(label, question)
+        guides = original["result"]["guide"]["store_connections_on_this_dot"]
+        self.assertIn("native_meny", guides["meny"])
+        self.assertIn("https://www.mathem.se/mcp", guides["mathem"])
         self.assertIn("https://oda.com/mcp", original["result"]["guide"]["oda_on_this_dot"])
         historical, code = self.call(request, identifier=original["request_id"])
         self.assertEqual(code, 0)

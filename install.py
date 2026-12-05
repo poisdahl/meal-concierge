@@ -1289,6 +1289,26 @@ def connect_store(meta, args, home):
     print('Offline backup:', destination)
 
 
+def ask_new_store():
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise RuntimeError('ask the owner whether to connect Oda, MENY or Mathem, or continue without a store; '
+                           'pass that choice with --provider oda, meny, mathem or none')
+    choices = {'1': 'oda', '2': 'meny', '3': 'mathem', '4': 'none'}
+    print('Would you like to connect a grocery store?\n1. Oda (Norway)\n2. MENY (Norway)\n'
+          '3. Mathem (Sweden)\n4. Continue without a store', file=sys.stderr)
+    while True:
+        print('Enter a number or store name: ', end='', flush=True, file=sys.stderr)
+        line = sys.stdin.readline()
+        if not line:
+            raise RuntimeError('no store choice received')
+        answer = line.strip().casefold()
+        if answer in ('no', 'skip', 'continue without a store'):
+            return 'none'
+        provider = choices.get(answer, answer)
+        if provider in choices.values():
+            return provider
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['doctor', 'rollback', 'retention-preview', 'retention-apply', 'history-preview', 'history-archive', 'history-restore', 'history-rebaseline', 'prepare-program', 'resolve-recipe-conflict', 'prepare-recipes', 'import-recipes', 'inspect-recipe-pack', 'import-recipe-pack', 'remove-recipe-collection', 'remove-recipe-pack', 'install', 'update', 'connect-store', 'store-login', 'check-browser', 'attach', 'start', 'stop', 'restart', 'run', 'backup', 'restore', 'discover'])
@@ -1298,6 +1318,8 @@ def main():
     parser.add_argument('--uv', help='explicit uv executable when it is not on the host PATH')
     parser.add_argument('--name', default='meal-concierge' if platform.system() == 'Linux' else 'com.meal-concierge')
     parser.add_argument('--provider', choices=['none', 'oda', 'meny', 'mathem'])
+    parser.add_argument('--initial-store-choice', choices=['none', 'oda', 'meny', 'mathem'],
+                        help="new store-free installation: the owner's explicit answer to the store question")
     parser.add_argument('--oda-plugin', help='new external Oda foreground installation with this ChatGPT plugin ID')
     parser.add_argument('--no-browser', action='store_true', help='store-login: use the local private OAuth handoff for a headless host')
     parser.add_argument('--household')
@@ -1332,6 +1354,8 @@ def main():
                 args.browser_xauthority))
     ):
         raise RuntimeError('--oda-plugin requires a new external Oda install without local tokens or browser settings')
+    if args.initial_store_choice is not None and (args.action != 'install' or args.provider != 'none' or args.adopt):
+        raise RuntimeError('--initial-store-choice applies to a new install with --provider none')
     if args.action == 'resolve-recipe-conflict':
         if not args.prepared or not args.pack_recipe_id or args.expected_revision is None or args.expected_revision < 1 or args.resolution is None:
             raise RuntimeError('resolve-recipe-conflict requires --prepared, --pack-recipe-id, --expected-revision and --resolution')
@@ -1647,9 +1671,15 @@ def main():
                 if args.oda_plugin is not None and args.oda_plugin != settings.get('hosted_oda_plugin'):
                     raise RuntimeError('existing config uses a different Oda connection; no implicit conversion')
             else:
-                if args.adopt or not args.provider or not args.household:
-                    raise RuntimeError('new install requires --provider and --household; adoption requires an existing config')
+                if args.adopt or not args.household:
+                    raise RuntimeError('new install requires --household; adoption requires an existing config')
+                if args.provider is None:
+                    args.provider = ask_new_store()
+                    if args.provider == 'none':
+                        args.initial_store_choice = 'none'
                 settings = {'household': args.household, 'instance': 'household', 'provider': args.provider, 'confirmation_policy': 'fresh', 'primary_recipe_library_id': 'builtin', 'recipe_libraries': [{'library_id': 'builtin', 'provider': 'builtin', 'read_only': False}]}
+                if args.initial_store_choice is not None:
+                    settings['initial_store_choice'] = args.initial_store_choice
                 if args.oda_plugin is not None:
                     settings['hosted_oda_plugin'] = args.oda_plugin
             if configured_provider(settings) == 'none' or settings.get('hosted_oda_plugin'):

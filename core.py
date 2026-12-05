@@ -263,6 +263,8 @@ def initial_state(config: Mapping[str, Any]) -> dict[str, Any]:
             "status": "needs_review",
             "reviewed_at": None,
             "noninteractive_defaults_applied_at": None,
+            **({"store_choice": config["initial_store_choice"]}
+               if config.get("provider") == "none" and config.get("initial_store_choice") is not None else {}),
         },
         "pending_checkout": None,
         "delivery_selection": None,
@@ -300,6 +302,7 @@ def first_store_state(state: Mapping[str, Any], provider: str) -> dict[str, Any]
     result["provider"] = provider
     result["checkout_payment"] = checkout_payment_settings(None, provider)
     result["profile"]["recipes"]["sources"][provider] = True
+    result["setup"].pop("store_choice", None)
     result["setup"].update(status="needs_review", reviewed_at=None)
     return result
 
@@ -1099,6 +1102,8 @@ def _migrate_state(
     setup = state.get("setup")
     if not isinstance(setup, dict) or setup.get("version") != 1 or setup.get("status") not in {"needs_review", "complete"}:
         raise HouseholdError("household first-run setup state is invalid")
+    if "store_choice" in setup and setup["store_choice"] not in ("none", "oda", "meny", "mathem"):
+        raise HouseholdError("unknown household store choice")
     for field in ("reviewed_at", "noninteractive_defaults_applied_at"):
         if setup.get(field) is not None and (not isinstance(setup[field], str) or len(setup[field]) > 100):
             raise HouseholdError("household first-run setup timestamp is invalid")
