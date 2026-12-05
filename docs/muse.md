@@ -1,6 +1,19 @@
-# Muse: protected Oda MCP and local planning
+# Muse household connections
 
-Muse has two explicit client modes. Protected Oda mode uses Muse's connected
+At first setup ask whether the owner wants Oda, MENY, Mathem or to continue
+without a store. A Muse host with the [managed runtime prerequisites](runtime.md#what-you-need)
+can use the ordinary external household service for any of these choices.
+Follow [install and attach](runtime.md#install-and-attach) with `--manager external`
+and the selected `--provider`. Start that installation's `install.sh run` in
+the host's supported executor. Use the installed `cli.py --socket SOCKET`
+with the original household's socket and skill for the setup question, store
+connection and ordinary shopping. Reuse an existing healthy household when
+available. Before enabling shopping, verify the selected provider and a fresh
+cart read. This route needs the selected store's managed browser and account.
+
+### Host-specific adapters
+
+The separate Muse client has two explicit modes. Protected Oda mode uses Muse's connected
 credential helper through the ordinary service and CLI. It supports MCP catalog,
 cart, delivery and order reads, guarded cart changes and delivery selection.
 Browser checkout is opt-in as described below. Order edits, email and scheduling remain unavailable. The

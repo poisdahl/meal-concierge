@@ -966,18 +966,33 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
         if self.provider == "none":
             for key in ("purchasing", "confirmation_policy", "checkout_payment", "payment_choices", "payment_note"):
                 result.pop(key, None)
+            result["store_choice"] = state["setup"].get("store_choice")
         return result
 
     def _setup_question(self, state: Mapping[str, Any]) -> dict[str, Any]:
         required = (state.get("setup") or {}).get("status") != "complete"
+        question = "Keep all current/default Meal Concierge settings? Answer once, or provide only the values you want to change."
+        next_step = "Call meal_concierge_setup action=apply with keep_current=true, or keep_current=false and only the requested changes."
+        if self.provider == "none":
+            choice = (state.get("setup") or {}).get("store_choice")
+            names = {"oda": "Oda", "meny": "MENY", "mathem": "Mathem"}
+            if choice in names:
+                question = f"You chose {names[choice]}. Keep the other household settings or describe any changes."
+            elif choice is None:
+                question = ("Would you like to connect a grocery store? Choose Oda (Norway), MENY (Norway), "
+                            "Mathem (Sweden), or continue without a store. You may also change any other household settings.")
+            next_step = ("Use the owner's saved choice when present. Record a new answer with action=apply, "
+                         "keep_current=false and changes.store_choice (oda, meny, mathem or none). "
+                         "For a chosen store, follow the host's connection guide and verify the connection. "
+                         "For no store, continue with menus and shopping lists.")
         return {
             "configuration_required": required,
             "configuration_status": (state.get("setup") or {}).get("status"),
             "current": self._setup_summary(state),
             "store_readiness": self._store_readiness(state.get("checkout_payment")),
             "guide": self._user_guide(),
-            "question": "Keep all current/default Meal Concierge settings? Answer once, or provide only the values you want to change." if required else None,
-            "next": "Call meal_concierge_setup action=apply with keep_current=true, or keep_current=false and only the requested changes." if required else "Use action=rerun to review this configuration again.",
+            "question": question if required else None,
+            "next": next_step if required else "Use action=rerun to review this configuration again.",
         }
 
     def _user_guide(self) -> dict[str, Any]:
@@ -1025,9 +1040,11 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
             raise HouseholdError("setup apply needs keep_current true or false and an optional changes object")
         if keep_current and changes:
             raise HouseholdError("keep_current cannot be combined with setup changes")
-        allowed = {"provider", "confirmation_policy", "people", "portions", "diet", "weekly_menu", "recipe_sources", "recipe_source_preferences", "checkout_payment", "web_search"}
+        allowed = {"provider", "store_choice", "confirmation_policy", "people", "portions", "diet", "weekly_menu", "recipe_sources", "recipe_source_preferences", "checkout_payment", "web_search"}
         if not set(changes).issubset(allowed):
             raise HouseholdError("setup changes contain unknown fields")
+        if "store_choice" in changes and (self.provider != "none" or changes["store_choice"] not in ("none", "oda", "meny", "mathem")):
+            raise HouseholdError("a planning household can choose oda, meny, mathem or none")
         requested_provider = str(changes.get("provider") or self.provider).casefold()
         requested_policy = str(changes.get("confirmation_policy") or self.confirmation_policy).casefold()
         if requested_provider != self.provider:
@@ -1099,6 +1116,11 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
             )
             state["profile"] = profile
             setup = state["setup"]
+            if self.provider == "none":
+                if "store_choice" in changes:
+                    setup["store_choice"] = changes["store_choice"]
+                elif keep_current:
+                    setup.setdefault("store_choice", "none")
             current = self._setup_summary(state)
             if setup["status"] == "complete" and canonical(current) == canonical(before):
                 return {"configured": True, "idempotent": True, "setup": deepcopy(setup), "current": current, "guide": self._user_guide()}

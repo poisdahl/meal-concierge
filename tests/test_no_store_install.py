@@ -31,6 +31,14 @@ class NoStoreInstallTests(unittest.TestCase):
         return ['install.py', 'install', '--manager', 'external', '--home', str(self.home),
                 '--code-root', str(self.code), '--provider', 'none', '--household', 'Synthetic meals']
 
+    def test_planning_install_can_carry_an_explicit_store_answer_without_connecting(self):
+        args = self.install_arguments() + ['--initial-store-choice', 'mathem']
+        with patch.object(sys, 'argv', args), patch.object(install, 'publish') as publish:
+            install.main()
+        meta, _, _, settings = publish.call_args.args
+        self.assertEqual((settings['provider'], settings['initial_store_choice']), ('none', 'mathem'))
+        self.assertNotIn('tokens', meta['paths'])
+
     def test_install_and_update_need_only_household_paths(self):
         with patch.object(sys, 'argv', self.install_arguments()), \
              patch.object(install, 'discover_browser_paths', side_effect=AssertionError('browser discovery')), \

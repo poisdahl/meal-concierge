@@ -11,8 +11,8 @@ Send this to Codex, Claude Code or another agent with access to your OpenClaw ho
 > for my existing OpenClaw installation. Follow docs/openclaw.md.
 > Connect to my existing household if present; otherwise install the latest
 > published stable program release using docs/runtime.md#choose-a-program-release.
-> Pin its tag to a full commit; do not install main. Ask which host, store and
-> household to use as needed.
+> Pin its tag to a full commit; do not install main. Identify the host and household. For a new setup,
+> ask whether I want to connect Oda, MENY or Mathem, or continue without a store.
 > Preserve my data and settings. Verify the running build, tools, skill and store
 > connection, report the release tag and running commit, and help me complete
 > login and activation.

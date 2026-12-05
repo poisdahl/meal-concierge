@@ -1298,6 +1298,8 @@ def main():
     parser.add_argument('--uv', help='explicit uv executable when it is not on the host PATH')
     parser.add_argument('--name', default='meal-concierge' if platform.system() == 'Linux' else 'com.meal-concierge')
     parser.add_argument('--provider', choices=['none', 'oda', 'meny', 'mathem'])
+    parser.add_argument('--initial-store-choice', choices=['none', 'oda', 'meny', 'mathem'],
+                        help="new store-free installation: the owner's explicit answer to the store question")
     parser.add_argument('--oda-plugin', help='new external Oda foreground installation with this ChatGPT plugin ID')
     parser.add_argument('--no-browser', action='store_true', help='store-login: use the local private OAuth handoff for a headless host')
     parser.add_argument('--household')
@@ -1332,6 +1334,8 @@ def main():
                 args.browser_xauthority))
     ):
         raise RuntimeError('--oda-plugin requires a new external Oda install without local tokens or browser settings')
+    if args.initial_store_choice is not None and (args.action != 'install' or args.provider != 'none' or args.adopt):
+        raise RuntimeError('--initial-store-choice applies to a new install with --provider none')
     if args.action == 'resolve-recipe-conflict':
         if not args.prepared or not args.pack_recipe_id or args.expected_revision is None or args.expected_revision < 1 or args.resolution is None:
             raise RuntimeError('resolve-recipe-conflict requires --prepared, --pack-recipe-id, --expected-revision and --resolution')
@@ -1650,6 +1654,8 @@ def main():
                 if args.adopt or not args.provider or not args.household:
                     raise RuntimeError('new install requires --provider and --household; adoption requires an existing config')
                 settings = {'household': args.household, 'instance': 'household', 'provider': args.provider, 'confirmation_policy': 'fresh', 'primary_recipe_library_id': 'builtin', 'recipe_libraries': [{'library_id': 'builtin', 'provider': 'builtin', 'read_only': False}]}
+                if args.initial_store_choice is not None:
+                    settings['initial_store_choice'] = args.initial_store_choice
                 if args.oda_plugin is not None:
                     settings['hosted_oda_plugin'] = args.oda_plugin
             if configured_provider(settings) == 'none' or settings.get('hosted_oda_plugin'):
