@@ -1612,7 +1612,27 @@ through the Dot’s Scheduled view. Shell background execution is not a schedule
 
 ### Updates and troubleshooting
 
-Select a new published stable program tag and resolve it to its full commit.
+Before updating a hosted Oda home whose `tools.cart_write_command` is
+`library-shopping`, retain its original release and home. The private v2
+register is bound to that build and Oda connection. Preserve the private
+file ID, recovery-key file, latest verified `library_checkpoint` and any
+paired planning home. Keep keys in the owner's approved private storage.
+If shopping has started, reopen the original shopping UUID on the issuing
+build with `{"action":"status"}`. For a never-used register, verify its
+enrollment receipt and checkpoint.
+
+To move ordinary shopping to a new build, first settle the original operation
+and confirm the replacement file and exclusive cart with the owner. On the old
+build, issue `{"action":"retire"}` against the settled register and retain its
+returned checkpoint. Verify `library_retired:true` on the original shopping
+receipt. A never-used register can be retired under a fresh UUID. In that
+case reopen the original file on the old build and check the enrollment
+receipt for `status:"library_retired"`. Enroll the designated new private v2 file from a separate hosted
+home on the new build. Preserve its new key separately. Use the **old key,
+old file, original build and connection** to reopen historical receipts as
+described in [ordinary Oda shopping with a private Library file](#ordinary-oda-shopping-with-a-private-library-file).
+
+For a same-home update, select a published stable program tag and resolve it to its full commit.
 From that checkout, use the same home in `prepare-program` and `update` with the
 returned `--prepared-program` ID, following [bounded maintenance](maintenance.md).
 Wait for active foreground work to finish. Use the same `current` path afterward

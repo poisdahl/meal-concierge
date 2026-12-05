@@ -205,6 +205,8 @@ class HostedOdaMenuTests(unittest.TestCase):
                            for i in range(n)]
                    for query, start, n, size, price in ((queries[0], 2000, 6, "400 g", "12.90"),
                                                         (queries[1], 4000, 12, "1 kg", "21.50"))}
+        # The same SKU can legitimately appear in different query groups in one reply.
+        catalog["jasminris"][5] = deepcopy(catalog["hermetiske tomater"][0])
         selected = [row["requirement_id"] for row in context["requirements"]]
         choices = {row["requirement_id"]: 2000 if row["item"] == "Hermetiske tomater" else 4004
                    for row in context["requirements"]}
@@ -218,7 +220,18 @@ class HostedOdaMenuTests(unittest.TestCase):
             return facts
 
         first = self.begin("keep", preserve_existing=True, selected_requirement_ids=selected)
+        def check_contradictions(action, frame):
+            for change in ({"price": "99.99"}, {"availability": {"isAvailable": False}},
+                           {"description": "900 g"}, {"name": "Different tomatoes"}):
+                conflicting = deepcopy(catalog)
+                conflicting["jasminris"][5].update(change)
+                with self.subTest(action=action, change=change), self.assertRaisesRegex(
+                        HouseholdError, "conflicting observations for the same product across search queries"):
+                    self.step(action, **search(frame, conflicting))
+
+        check_contradictions("observe_menu_search", first)
         initial = search(first, catalog)
+        self.assertEqual([batch["query"] for batch in initial["catalog"]["result"]], queries[::-1])
         raw = deepcopy(initial["catalog"])
         found = self.step("observe_menu_search", **initial)
         self.assertEqual(initial["catalog"], raw)
@@ -234,6 +247,7 @@ class HostedOdaMenuTests(unittest.TestCase):
         verify = self.step("approve_menu", review_digest=review["review_digest"])
         self.step("observe", **self.reads(verify, data=baseline))
         fresh = self.step("add")
+        check_contradictions("observe", fresh)
         moved = deepcopy(catalog)
         moved[queries[1]][4], moved[queries[1]][5] = moved[queries[1]][5], moved[queries[1]][4]
         with self.assertRaisesRegex(ValueError, "approved_candidate_scope_changed"):
@@ -244,11 +258,13 @@ class HostedOdaMenuTests(unittest.TestCase):
             self.step("observe", **search(fresh, changed_price))
         invalid_choice = deepcopy(catalog)
         invalid_choice[queries[1]][4]["name"] = ""
-        with self.assertRaises(HouseholdError) as failure:
+        with self.assertRaisesRegex(HouseholdError, "product observation text is invalid") as failure:
             self.step("observe", **search(fresh, invalid_choice))
         self.assertFalse(hasattr(failure.exception, "observations"))
         self.assertFalse(self.step("status")["dispatch"])
-        confirmed = self.step("observe", **search(fresh, catalog))
+        valid = search(fresh, catalog)
+        valid["catalog"]["result"].reverse()
+        confirmed = self.step("observe", **valid)
         self.assertCountEqual(confirmed["hosted_request"]["arguments"]["operations"],
                               [{"productId": 2000, "quantity": 2}, {"productId": 4004, "quantity": 1}])
 
@@ -273,13 +289,70 @@ class HostedOdaMenuTests(unittest.TestCase):
         self.assertTrue(view(product_rows([1] * 6))["scope"]["has_more"])
         self.assertFalse(view(rows[:5])["scope"]["has_more"])
         self.assertEqual(view(product_rows(range(1, 21)))["scope"]["provider_returned"], 20)
-        for bad in (product_rows(range(1, 22)), [*rows, {**example, "price": "21.51"}], [*rows, {**example, "error": {}}],
-                    [*rows, {**example, "id": 8, "name": ""}], [*rows, {**example, "id": 8, "brand": "a\x00b"}]):
-            with self.subTest(count=len(bad)), self.assertRaises((HouseholdError, ValueError)):
-                view(bad)
-        for fields in ({"query": "wrong"}, {"hasMore": None}, {"error": {}}, {"isError": True}):
-            with self.subTest(fields=fields), self.assertRaises((HouseholdError, ValueError)):
-                view(rows, **fields)
+        with self.assertRaisesRegex(HouseholdError, "more than 20 products for one query"):
+            view(product_rows(range(1, 22)))
+        for fields in ({"price": "21.51"}, {"name": "Different rice"}, {"availability": False}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(HouseholdError, "conflicting duplicate product ids"):
+                view([*rows, {**example, **fields}])
+        for token in ({"error": {}}, {"isError": True}):
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, "successful structured Oda product search"):
+                view([*rows, {**example, "id": 8, **token}])
+            with self.assertRaisesRegex(ValueError, "successful structured Oda product search"):
+                view(rows, **token)
+        with self.assertRaisesRegex(HouseholdError, "product observation text is invalid"):
+            view([*rows, {**example, "id": 8, "name": ""}])
+        with self.assertRaisesRegex(ValueError, "display contains control text"):
+            view([*rows, {**example, "id": 8, "brand": "a\x00b"}])
+        with self.assertRaisesRegex(HouseholdError, "Product search batch query changed"):
+            view(rows, query="Jasminris")
+        with self.assertRaisesRegex(HouseholdError, "Product search result changed"):
+            view(rows, hasMore=None)
+        with self.assertRaisesRegex(HouseholdError, "Product search result changed"):
+            hosted_oda.product_search_views({"result": [{"query": "jasminris", "products": rows}]}, arguments, seen)
+        other = {"query": "rice", "products": rows, "hasMore": False}
+        two = {**arguments, "queries": ["jasminris", "rice"]}
+        for groups, message in (([other, other], "batch query changed"), ([other], "batch scope changed")):
+            with self.subTest(groups=len(groups)), self.assertRaisesRegex(HouseholdError, message):
+                hosted_oda.product_search_views({"result": groups}, two, seen)
+
+    def test_preflight_approves_unchanged_quote_across_independent_search_changes(self):
+        baseline = cart_data({TOMATO: 2, PASTA: 1, OATS: 2})
+
+        def search(frame):
+            reply = self.reads(frame, data=baseline)
+            for group in reply["catalog"]["result"]:
+                chosen, = group["products"]
+                group["products"].extend({**chosen, "id": chosen["id"] * 100 + i} for i in range(1, 12))
+                group["hasMore"] = True
+            return reply
+
+        for change in ("suffix", "exact_size", "has_more", "listed_order", "other_price"):
+            with self.subTest(change=change):
+                self.identifier = str(uuid.uuid4())
+                first = self.begin("keep", preserve_existing=True)
+                found = self.step("observe_menu_search", **search(first))
+                self.assertTrue(all(row["has_more"] for row in found["candidates"]))
+                review = self.step("select_menu", choices=self.choices)
+                verify = self.step("approve_menu", review_digest=review["review_digest"])
+                self.step("observe", **self.reads(verify, data=baseline))
+                fresh = search(self.step("add"))
+                for group in fresh["catalog"]["result"]:
+                    products = group["products"]
+                    if change == "suffix":
+                        products[5:] = products[5:][::-1]
+                        products[6]["price"] = "47.00"
+                    elif change == "exact_size":
+                        del products[5:]
+                    elif change == "has_more":
+                        del products[5:]
+                        group["hasMore"] = False
+                    elif change == "listed_order":
+                        products[:5] = products[:5][::-1]
+                    elif change == "other_price":
+                        products[2]["price"] = "33.33"
+                ending = self.step("observe", **fresh)
+                self.assertEqual((ending["status"], ending["dispatch"]), ("unchanged", False))
+                self.assertEqual(ending["quote"], review["quote"])
 
     def test_drained_weight_requires_an_explicit_pack_estimate_in_the_review(self):
         self.planning["menu"]["dishes"][0]["shopping_requirements"][0]["item"] = "Tomater, avrent"

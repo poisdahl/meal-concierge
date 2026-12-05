@@ -609,6 +609,25 @@ class HostedOdaForegroundTests(unittest.TestCase):
         self.assertNotIn("rosenkål", payload)
         self.assertNotIn("Synthetic sprouts", payload)
 
+    def test_hosted_catalog_at_page_limit_completes_without_truncation(self):
+        maximum = hosted_oda.MAX_PRODUCTS
+        request = {"operation": "catalog", "action": "products", "query": "ris", "response_view": "agent"}
+        with self.assertRaisesRegex(ValueError, f"limit of 1 to {maximum}"):
+            self.begin({**request, "limit": maximum + 1})
+        pending, _ = self.begin({**request, "limit": maximum})
+        frame = pending["hosted_request"]
+        self.assertEqual(frame["arguments"], {"queries": ["ris"], "page": 1, "size": maximum})
+        rows = [{"id": i + 1, "name": f"Synthetic rice {i}"} for i in range(maximum)]
+        batch = {"query": "ris", "hasMore": False, "products": rows}
+        binding = {key: frame[key] for key in ("read_id", "plugin_id", "tool", "arguments")}
+        result, code = self.finish({**binding, "observed_at": datetime.now(timezone.utc).isoformat(),
+                                    "catalog": {"result": [batch]}})
+        self.assertEqual(code, 0)
+        scope = result["result"]["scope"]
+        self.assertEqual((scope["requested_size"], scope["provider_returned"], scope["returned"]),
+                         (maximum, maximum, maximum))
+        self.assertFalse(scope["truncated"] or scope["has_more"])
+
     def test_catalog_recipe_search_keeps_only_distinct_recipe_identity_and_shop_link(self):
         request = {"operation": "catalog", "action": "recipes", "query": "pasta", "limit": 2,
                    "response_view": "agent"}
