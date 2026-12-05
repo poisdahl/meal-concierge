@@ -38,6 +38,17 @@ steps, time estimates and measured shopping requirements describe the same
 version. Keep dry lentils distinct from cooked drained lentils when matching
 packages.
 
+At first setup present the store question and all four choices in the owner's
+language. Reuse any explicit selection from installation. If they skip, apply
+the other preferences and continue with menus and shopping lists. A later
+request to connect a store opens that store's own setup path.
+
+For MENY, use `tools.native_meny` and follow the native MENY enrollment in
+the installed guide. For Mathem, use the official Mathem ChatGPT connection
+at `https://www.mathem.se/mcp` and the signed-in Swedish cloud browser.
+Follow **Connect Mathem** in the installed guide and use `tools.native_mathem`
+for the selected account, delivery, cart and saved-card checkout in SEK.
+
 When the owner selects Oda, continue from the planning household. Explain
 that this Dot shops through Oda’s official ChatGPT app. Reuse the connected
 entry or guide the owner through Plugins → + → Add custom MCP server, name

@@ -53,7 +53,7 @@ or a ChatGPT Dot's cloud computer**.
 | [Codex and ChatGPT Work Local](docs/client-install.md) | Same local package; Codex desktop/CLI or Work Local on the service host. |
 | [Claude Code](docs/client-install.md) | CLI or Claude Desktop **Code → Local**, on the service host. |
 | [Grok Bot](docs/grok.md) | Grok's cloud computer. |
-| [ChatGPT Dots](docs/dots.md) | Cloud meal planning with separate Oda and MENY households. Dots with temporary storage can keep an [Oda shopping register](docs/dots.md#ordinary-oda-shopping-with-a-private-library-file) or [MENY test journal](docs/dots.md#private-library-journal-for-a-meny-test) in a private Library file. See [store availability and live coverage](docs/dots.md#store-availability). |
+| [ChatGPT Dots](docs/dots.md) | Cloud meal planning and shopping with Oda, MENY or Mathem. See [store setup and coverage](docs/dots.md#store-availability). |
 
 ### Requirements
 
@@ -83,7 +83,7 @@ This table describes the managed store runtimes.
 | MENY | Norway / NOK | Vipps; home delivery only. |
 
 Managed store installations use your Norwegian mobile number from their private
-configuration for Vipps checkout. On Dots, checkout for Oda and MENY runs in
+configuration for Vipps checkout. On Dots, checkout for all three stores runs in
 the Dot's signed-in cloud browser. Use the official Vipps form for the mobile number
 and approve payment requests privately in the Vipps app. Follow the
 [Dots store guide](docs/dots.md#store-availability) for the cloud browser and
@@ -109,21 +109,20 @@ Send this in your private Dot conversation:
 > Set up Meal Concierge on your own cloud computer from https://github.com/poisdahl/meal-concierge.
 > Follow docs/dots.md at the latest published stable release that supports Dots.
 > Reuse my household if present, load the installed skill and show me the setup question.
-> Show my weekly menu and shopping list in chat. If I choose Oda, guide me
-> through the connection and verify it before shopping. Tell me the exact commit you installed.
+> Show my weekly menu and shopping list in chat. For a new household, ask whether I want
+> to connect Oda, MENY, Mathem or continue without a store. Guide me through my choice
+> and verify the connection before shopping. Tell me the exact commit you installed.
 
-**Choosing Oda on a Dot.** The Dot uses Oda’s official ChatGPT app for product
-and recipe searches, the cart and delivery. It uses its signed-in cloud browser
-for checkout. When you first choose Oda, the Dot checks for an existing
-connection. If needed, open **Plugins → + → Add custom MCP server**, name it
-**Oda**, enter `https://oda.com/mcp`, and sign in with OAuth. Enable the
-connection for your Dot. The Dot then binds it to Meal Concierge, checks the
-cart and guides you through any private login or payment approval.
-[Oda’s setup instructions](https://oda.com/mcp) · [First use on a Dot](docs/dots.md#first-use)
+**Choosing a store on a Dot.** Oda and Mathem use their respective official ChatGPT
+apps for products, cart and delivery. The Dot reuses an existing connection
+or guides you through adding the selected store's MCP server and private sign-in.
+MENY uses its signed-in website in the Dot's cloud browser. You can also start
+with menus and lists and choose a store later.
+[Oda setup](https://oda.com/mcp) · [Mathem setup](https://www.mathem.se/mcp) · [First use on a Dot](docs/dots.md#first-use)
 
 On a new Dot, ask it to reopen the saved menu and its receipt in a later task.
 The [Dots installation guide](docs/dots.md#install-with-your-dot) covers connecting
-to the registered computer, private backups and separate Oda or MENY setup.
+to the registered computer, private backups and each store's setup.
 
 ### Set up with your agent
 
@@ -135,7 +134,8 @@ to **Grok Bot** for its cloud installation. Replace the bracketed name:
 > Follow the matching installation guide. Connect to my existing household if
 > present; otherwise install the latest published stable program release using
 > docs/runtime.md#choose-a-program-release. Pin its tag to a full commit; do not
-> install main. Ask which host and household to use, and whether I want a store connection. Preserve my
+> install main. Ask which host and household to use. For a new household, ask whether
+> I want to connect Oda, MENY or Mathem, or continue without a store. Preserve my
 > data and settings. Verify the running build, tools and skill. Help me complete
 > store login and activation if requested; otherwise verify local recipes, menus
 > and the shopping list without a store. Report the release
@@ -148,6 +148,8 @@ Setup reuses an existing household without upgrading it. See
 
 > Plan four dinners for two, starting Thursday. Use the carrots we already have.
 
+At first setup your agent asks which store to connect, including the option to
+continue without a store. It reuses any choice you made during installation.
 On first use, your agent reviews household settings, dietary goals and recipe
 sources. Keep the defaults or describe changes. New households start with an
 **editable Norwegian dietary-guideline preset**.

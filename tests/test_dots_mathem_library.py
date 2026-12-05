@@ -1,0 +1,306 @@
+"""Cold scratch recovery and compare-and-swap at the Mathem merchant boundary."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+import hashlib
+from datetime import datetime, timedelta, timezone
+import io
+import os
+from pathlib import Path
+import tempfile
+from threading import Barrier, Lock
+import unittest
+from unittest.mock import patch
+import uuid
+
+from clients import dots
+from core import HouseholdError
+import dots_mathem as native
+import dots_mathem_library as portable
+from test_dots_mathem import Host
+from test_meal_concierge_planner import recipe
+
+
+class LibraryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.fresh("first")
+        self.host = Host()
+        self.env = self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
+        self.enterContext(patch("dots_mathem_planning.seed_planning_state"))
+        self.file = "libfile_mathem_synthetic"
+        self.version, self.data = 0, portable.SEED.encode()
+        self.lock = Lock()
+        self.hook = None
+        self.enterContext(patch.object(portable.library, "exchange", self.exchange))
+        self.build = {"source_commit": "a"*40, "source_sha256": "b"*64, "installed_runtime_sha256": "c"*64,
+                      "source_modified": False, "dependencies_sha256": "d"*64, "python": "3.12.12", "interface_version": 1}
+        self.config = {"household": "Swedish test kitchen", "plugin_id": "plugin_mathem_fixture",
+                       "selected_address_id": 7, "target_registry": str(self.home / ".meal-concierge-dots-targets"),
+                       "browser_binding": {"origin": native.ORIGIN, "browser_id": "browser", "tab_id": "tab",
+                                           "account_sha256": "f"*64, "cart_context_sha256": "e"*64}}
+        self.host.first = deepcopy(self.config)
+        native.run(self.home, "init", self.host, emit=self.host.emit)
+
+    def fresh(self, label):
+        path = self.temp / label
+        path.mkdir(mode=0o700)
+        return path
+
+    def exchange(self, frame, _input, _output):
+        self.assertEqual(frame["library_file_id"], self.file)
+        if self.hook:
+            self.hook(frame)
+        with self.lock:
+            if frame["kind"] == "read_current_library_file":
+                Path(frame["download_path"]).write_bytes(self.data)
+                return {"library_file_id": self.file, "version_id": str(self.version),
+                        "sha256": hashlib.sha256(self.data).hexdigest()}
+            self.assertEqual(frame["kind"], "replace_library_file")
+            if self.version != frame["expected_current_version"]:
+                return {"status": "version_conflict"}
+            self.data = Path(frame["upload_path"]).read_bytes()
+            self.version += 1
+            return {"status": "succeeded", "library_file_id": self.file, "current_version_number": self.version}
+
+    def run_at(self, home, action, value, *, host=None):
+        host = host or self.host
+        return portable.run(home, action, value, self.build, host, io.BytesIO(), io.StringIO(), host.emit)
+
+    def enroll(self):
+        return self.run_at(self.home, "library-bind", {"library_file_id": self.file})
+
+    def test_discovery_distinguishes_first_use_pending_cold_and_corrupt_registration(self):
+        fresh = self.fresh("empty")
+        self.assertEqual(portable.discovery(fresh)["call_command"], "init")
+        self.assertEqual(portable.discovery(self.home)["call_command"], "call")
+        bound = self.enroll()
+        self.reopen(fresh, bound)
+        self.assertFalse((fresh / "native-mathem/config.json").exists())
+        self.assertEqual(portable.discovery(fresh)["call_command"], "library-call")
+        self.assertTrue(portable.discovery(fresh)["enrolled"])
+        pointer = fresh / portable.POINTER
+        header = native.read_record(pointer)
+        del header["checkpoint"]
+        pointer.write_bytes(dots.encoded(header))
+        self.assertEqual(portable.discovery(fresh)["library_status"], "finish_or_recover_enrollment")
+        pointer.write_bytes(b"broken")
+        self.assertEqual(portable.discovery(fresh)["call_command"], "library-bind")
+        self.assertFalse(portable.discovery(fresh)["enrolled"])
+
+    def reopen(self, home, bound):
+        value = {"library_file_id": self.file, "registration_file": bound["registration_file"],
+                 "target_registry": str(home / ".meal-concierge-dots-targets")}
+        with patch.dict(os.environ, HOME=str(home)):
+            return self.run_at(home, "library-bind", value)
+
+    def call(self, home, request, command_id=None, **kw):
+        return self.run_at(home, "library-call", {"request_id": command_id or str(uuid.uuid4()), "request": request}, **kw)
+
+    def test_entire_bank_asset_and_receipt_survive_new_scratch(self):
+        photos = self.home / "native-mathem/state/recipe-assets"
+        photos.mkdir(exist_ok=True, mode=0o700)
+        blob = b"fixture cover bytes"
+        name = hashlib.sha256(blob).hexdigest() + ".jpg"
+        (photos / name).write_bytes(blob)
+        enrolled = self.enroll()
+        self.assertNotIn(self.config["plugin_id"].encode(), self.data)
+        version_one = self.data
+        saved = self.call(self.home, {"operation": "recipes", "action": "save",
+                         "recipe": recipe("Fixture rice", "rice", ingredient="ris"),
+                         "idempotency_key": "mathem-library-recipe"})
+        self.assertTrue(saved["ok"], saved)
+        command = str(uuid.uuid4())
+        q = {"operation": "cart", "action": "change", "operations": [{"productId": 12, "quantity": 2}]}
+        result = self.call(self.home, q, command)
+        self.assertTrue(result["ok"], result)
+        self.assertIsNone(result["library_pending"])
+        self.assertEqual(self.host.quantity, 2)
+        new = self.fresh("next")
+        self.reopen(new, enrolled)
+        replay = self.call(new, q, command)
+        self.assertTrue(replay["historical"], replay)
+        self.assertEqual(self.host.quantity, 2)
+        retained = self.call(new, {"operation": "recipes", "action": "get", "recipe_id": saved["result"]["recipe"]["id"]})
+        self.assertTrue(retained["ok"], retained)
+        for field in ("id", "revision", "name", "ingredients", "steps"):
+            self.assertEqual(retained["result"]["recipe"][field], saved["result"]["recipe"][field])
+        key = portable.read_key(enrolled["registration_file"])
+        state = portable.unseal(self.data, key, portable.envelope(self.file, portable.program_identity(self.build), self.version))
+        self.assertIn(name, state["snapshot"]["assets"])
+        self.assertGreater(len(state["snapshot"]["bank"]), 100)
+        self.host.first = {"request_id": str(uuid.uuid4()), "request": q}
+        with self.assertRaisesRegex(HouseholdError, "Library"):
+            native.run(self.home, "call", self.host, emit=self.host.emit)
+        self.version, self.data = 1, version_one
+        with self.assertRaisesRegex(ValueError, "checkpoint"):
+            self.call(new, q)
+
+    def test_unconfirmed_publication_never_dispatches_the_cart_write(self):
+        self.enroll()
+        def fail(frame):
+            if frame["kind"] == "replace_library_file":
+                raise ValueError("Library write lost")
+        self.hook = fail
+        with self.assertRaisesRegex(ValueError, "not confirmed"):
+            self.call(self.home, {"operation": "cart", "action": "change", "operations": [{"productId": 12, "quantity": 1}]})
+        self.assertFalse(any(f["effect"] == "write" for f in self.host.frames))
+        self.assertEqual(self.host.quantity, 0)
+
+    def test_lost_process_preserves_guard_and_original_action_across_tasks(self):
+        bound = self.enroll()
+        command = str(uuid.uuid4())
+        class LostTask(BaseException):
+            pass
+        def lose_after_dispatch(frame, reply):
+            if frame["tool"] == "manipulate_cart":
+                raise LostTask
+        self.host.reply_filter = lose_after_dispatch
+        request = {"operation": "cart", "action": "change", "operations": [{"productId": 12, "quantity": 1}]}
+        with self.assertRaises(LostTask):
+            self.call(self.home, request, command)
+        self.host.reply_filter = None
+        new = self.fresh("recovered")
+        reopened = self.reopen(new, bound)
+        self.assertEqual(reopened["pending"]["request_id"], command)
+        self.assertEqual(self.call(new, request, command)["status"], "incomplete")
+        self.assertEqual(self.call(new, request)["status"], "original_write_pending")
+        self.assertTrue(self.call(new, {"operation": "cart", "action": "get"})["ok"])
+        with patch("dots_mathem_library.wall_time", return_value=10**11), patch.object(
+                native, "wall_now", return_value=datetime.now(timezone.utc) + timedelta(hours=1)):
+            result = self.call(new, {"operation": "cart", "action": "reconcile_change"})
+        self.assertTrue(result["ok"], result)
+        self.assertIsNone(result["library_pending"])
+        self.assertEqual(self.host.quantity, 1)
+
+    def test_concurrent_different_scratch_tasks_only_one_write(self):
+        bound = self.enroll()
+        homes = [self.fresh("parallel1"), self.fresh("parallel2")]
+        for home in homes:
+            self.reopen(home, bound)
+        both = Barrier(2)
+        first = self.version
+        def synchronize(frame):
+            if frame["kind"] == "replace_library_file" and frame["expected_current_version"] == first:
+                both.wait(timeout=10)
+        self.hook = synchronize
+        request = {"operation": "cart", "action": "change", "operations": [{"productId": 12, "quantity": 1}]}
+        hosts = [Host(), Host()]
+        with ThreadPoolExecutor(2) as tasks:
+            calls = [tasks.submit(self.call, home, request, host=host) for home, host in zip(homes, hosts)]
+            results = [job.exception() or job.result() for job in calls]
+        self.assertEqual(sum(isinstance(r, ValueError) for r in results), 1, results)
+        self.assertEqual(sum(h.quantity for h in hosts), 1)
+
+    def test_checkout_survives_lost_scratch_after_payment_click(self):
+        from core import StateStore
+        from dots_mathem_checkout import DotsMathemBrowser, SITE
+        from service import Application
+        from test_dots_mathem_checkout import CheckoutTests
+        from test_meal_concierge_mathem import MathemGuardedCheckoutTests
+
+        fixture = MathemGuardedCheckoutTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        page = CheckoutTests()
+        page.setUp()
+        page.observation["address"] = page.receipt["address"] = fixture.cart["deliveryAddress"]
+        page.receipt.update(order_number="123456", url=SITE + "account/orders/123456/")
+        fixture.shop.provider = "mathem"
+        app_call = fixture.shop.call
+        def shop_read(tool, arguments, **kw):
+            if tool == "get_delivery_addresses":
+                return {"result": [{"id": 123, "address": fixture.cart["deliveryAddress"], "isSelected": True}]}
+            return app_call(tool, arguments, **kw)
+        fixture.shop.call = shop_read
+        def application(state, config, provider):
+            provider.store = StateStore(state, native.settings_for(config))
+            return Application(provider.store, fixture.shop,
+                               DotsMathemBrowser(fixture.shop, provider.browser_exchange, tab_id="tab"))
+        self.enterContext(patch.object(native, "application", application))
+        class TaskLost(BaseException):
+            pass
+        class BrowserHost(Host):
+            def line(self, deadline):
+                frame = self.frames[-1]
+                if frame["kind"] != "mathem_browser_request":
+                    return super().line(deadline)
+                if frame["effect"] == "write":
+                    raise TaskLost()
+                value = page.exchange(frame["operation"], frame["arguments"])
+                return {"reply_to": frame["call_id"], "browser_binding": frame["browser_binding"],
+                        "operation": frame["operation"], "arguments_sha256": frame["arguments_sha256"],
+                        "observed_at": datetime.now(timezone.utc).isoformat(), "isError": False, "result": value}
+        host = BrowserHost()
+        bound = self.enroll()
+        self.call(self.home, {"operation": "setup", "action": "apply", "keep_current": True}, host=host)
+        prepared = self.call(self.home, {"operation": "checkout", "action": "prepare"}, host=host)
+        self.assertTrue(prepared["ok"], prepared)
+        confirm = {"operation": "checkout", "action": "confirm", "confirmation_id": prepared["result"]["confirmation_id"]}
+        command = str(uuid.uuid4())
+        with self.assertRaises(TaskLost):
+            self.call(self.home, confirm, command, host=host)
+        new = self.fresh("checkout-recovery")
+        reopened = self.reopen(new, bound)
+        self.assertEqual(reopened["pending"]["operation"], "mathem_checkout_submit")
+        last = self.temp / "pending-checkpoint.json"
+        last.write_bytes(dots.encoded(reopened["library_checkpoint"]))
+        with patch.dict(self.build, source_commit="7"*40), self.assertRaisesRegex(ValueError, "original build"):
+            self.run_at(new, "library-upgrade", {"library_file_id": self.file,
+                        "registration_file": bound["registration_file"], "checkpoint_file": str(last)})
+        self.assertEqual(self.call(new, confirm, host=host)["status"], "original_write_pending")
+        fixture.shop.orders.append(fixture.order())
+        fixture.shop.tracking = "paid_and_modifiable"
+        fixture.shop.cart = {"items": [], "subtotal": 0, "delivery": None}
+        with patch("dots_mathem_library.wall_time", return_value=10**11), patch.object(
+                native, "wall_now", return_value=datetime.now(timezone.utc) + timedelta(hours=1)):
+            result = self.call(new, {**confirm, "action": "reconcile"}, host=host)
+        self.assertTrue(result["ok"] and result["result"]["confirmed"], result)
+        self.assertIsNone(result["library_pending"])
+        self.assertEqual(sum(f["effect"] == "write" for f in host.frames), 1)
+
+    def test_idle_upgrade_reopens_same_registry_and_preserves_receipts_on_new_build(self):
+        old = self.enroll()
+        identifier = str(uuid.uuid4())
+        previous = self.call(self.home, {"operation": "cart", "action": "get"}, identifier)
+        checkpoint = self.temp / "checkpoint.json"
+        checkpoint.write_bytes(dots.encoded(previous["library_checkpoint"]))
+        args = {"library_file_id": self.file, "registration_file": old["registration_file"],
+                "checkpoint_file": str(checkpoint)}
+        fresh = self.fresh("new-program")
+        with patch.dict(self.build, source_commit="8"*40):
+            upgrade = self.run_at(fresh, "library-upgrade", args)
+            self.assertEqual(upgrade["previous_program_commit"], "a"*40)
+            self.assertEqual(upgrade["program_commit"], "8"*40)
+            receipt = self.run_at(fresh, "library-receipt", {"request_id": identifier})
+            self.assertTrue(receipt["historical"])
+            self.assertEqual(receipt["result"], previous["result"])
+            version = self.version
+            self.assertEqual(self.run_at(fresh, "library-upgrade", args)["library_checkpoint"],
+                             upgrade["library_checkpoint"])
+            self.assertEqual(self.version, version)
+        with self.assertRaisesRegex(ValueError, "original Mathem Library"):
+            self.call(self.home, {"operation": "cart", "action": "get"})
+        with self.assertRaisesRegex(ValueError, "retired Mathem build"):
+            self.run_at(self.home, "library-upgrade", args)
+
+    def test_nonvirgin_unauthenticated_or_wrong_build_fails_closed(self):
+        native_call = {"request_id": str(uuid.uuid4()), "request": {"operation": "cart", "action": "get"}}
+        self.host.first = native_call
+        native.run(self.home, "call", self.host, emit=self.host.emit)
+        with self.assertRaisesRegex(ValueError, "before any"):
+            self.enroll()
+        self.assertEqual(self.version, 0)
+
+    def test_private_key_ciphertext_and_checkpoint_are_verified_on_reopen(self):
+        original = self.enroll()
+        key = self.temp / "different.key"
+        key.write_text("d"*64)
+        key.chmod(0o600)
+        other = self.fresh("unused")
+        with self.assertRaisesRegex(ValueError, "authenticate"):
+            self.reopen(other, {**original, "registration_file": str(key)})
+        envelope = portable._json(self.data)
+        envelope.update(file="libfile_not_the_original")
+        self.data = dots.encoded(envelope)
+        with self.assertRaisesRegex(ValueError, "original Mathem Library"):
+            self.reopen(other, original)

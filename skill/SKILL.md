@@ -8,9 +8,19 @@ description: Operate an installed Meal Concierge household service for meals, gr
 Use this household's currently discovered Meal Concierge tools. On ChatGPT Dots,
 use the household's [foreground tool binding](references/dots.md). The runtime
 owns the configured household, recipe bank and any connected store/account/payment
-path. With `provider=none`, recipes, menus and ordinary shopping lists work
+path. During first-time setup ask the owner whether to connect Oda (Norway),
+MENY (Norway), Mathem (Sweden), or continue without a store. Present the
+four choices in their language. Use a store or skip choice already given during
+installation. For a planning household, read `current.store_choice` and record
+a new answer through `setup.apply` with `keep_current=false` and
+`changes.store_choice`. This records a preference. Complete the separate
+connection step for the selected retailer. For an existing store-bound household, guide the owner through
+that store's private sign-in when needed. On a Dot use the selected store's
+entry in the foreground guide. On a managed installation use the first-store
+connection in the host's installation guide. Verify a fresh store read before
+reporting that shopping is ready. With `provider=none`, recipes, menus and ordinary shopping lists work
 without login. Do not require store, delivery or payment setup for these tasks.
-For hosted Oda authorization, use the original attached plugin as described
+For Oda or Mathem authorization on a Dot, use the corresponding original attached app as described
 in the [Dots guide](references/dots.md). For an Oda or Mathem sign-in problem
 in a managed service, call status with
 `check_store_connection=true`. If sign-in is required, explain the private

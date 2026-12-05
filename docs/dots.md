@@ -2,7 +2,8 @@
 
 Use Meal Concierge on your Dot’s cloud computer. Its foreground runner opens
 the same private household for each command. Planning needs only the foreground
-runner. Oda shopping uses the official Oda app attached to the Dot. The household
+runner. Oda and Mathem use their respective official apps attached to the Dot.
+MENY uses its signed-in cloud browser. The household
 stores your recipes, menus, shopping lists and command receipts on the cloud
 computer. Verify that the Dot can reopen the same household in a later task.
 
@@ -15,8 +16,8 @@ Paste this into your Dot:
 > published stable release that includes the Dots commands. Reuse my existing
 > household if present. Load the shared skill, verify the commands, show me
 > the setup question and report the release and exact commit. Start with meal
-> planning and shopping lists in chat. When I choose Oda, guide me through its
-> ChatGPT connection and set up shopping from this saved household.
+> planning and shopping lists in chat. Ask whether I want to connect Oda, MENY
+> or Mathem, or continue without a store. Guide me through the store I choose.
 
 If you are testing a pull request, give your Dot the **full reviewed commit**
 and ask for a separate test installation at that commit. Use that commit’s
@@ -72,6 +73,14 @@ household uses a different layout and ownership model; keep using its original
 commands and registry. Never open it as an installer-managed household.
 
 ### First use
+
+Ask the owner whether to connect Oda, MENY, Mathem or continue without a store.
+If they have already answered, use that choice. Install the planning home with
+`--provider none` in all four cases. When the owner has given an explicit
+answer before installation, pass the chosen value, for example
+`--initial-store-choice mathem`. Otherwise `setup.show` asks the question.
+Save that answer with `setup.apply`, `keep_current=false` and
+`changes.store_choice` set to `oda`, `meny`, `mathem` or `none`.
 
 On the attached computer, open the selected Git checkout. Run
 `git rev-parse HEAD` there and compare its full output with the selected commit.
@@ -142,6 +151,13 @@ and cart in the Dot's cloud browser. If setup stops, identify the missing
 connection, sign-in or private storage step. Resume the saved plan after it
 succeeds. [Oda connection guide](https://oda.com/mcp)
 
+**For MENY**, the Dot can already browse the public catalog. For signed-in
+shopping, use `tools.native_meny`, privately sign in on the owner's selected
+MENY browser tab and enroll the account and ordinary cart as described in the
+[native MENY guide](#native-browser-requests-over-stdinstdout). **For Mathem**,
+follow [Connect Mathem](#connect-mathem). For **no store**, finish the household
+preferences and continue directly to recipes, menus and lists.
+
 Use the planning home's saved source preferences. A store-free plan can use
 its bank and enabled websites. The hosted home's `catalog.recipes` searches
 Oda when requested. Its results are suggestions with IDs and links. The
@@ -150,6 +166,12 @@ transferred to the hosted shopping home. Keep Oda attribution on Oda recipes.
 Choosing Oda for shopping preserves the dishes already saved.
 
 ### Store availability
+
+| Store | Route on a Dot | Payment |
+|---|---|---|
+| Oda (Norway) | Attached Oda app and its signed-in website | NOK, saved card or Vipps |
+| MENY (Norway) | Public catalog and signed-in MENY website | NOK, Vipps |
+| Mathem (Sweden) | Attached Mathem app and its signed-in Swedish website | SEK, saved card |
 
 The planning installation uses `provider=none`. A separate hosted Oda
 installation can search products and recipes and read the cart, delivery
@@ -222,6 +244,75 @@ without a dispatch record may qualify for an [owner-approved local reset](#reset
 Shopping-list matching and guarded cart changes have fixture coverage. The
 native client has [reviewed home delivery selection and owner handoffs](#meny-delivery-and-owner-handoffs).
 Keep each store in its original private household.
+
+### Connect Mathem
+
+1. Open `tools.native_mathem` from the installed **planning home**. Reuse the
+   official Mathem app when it is already enabled for this Dot. Otherwise guide
+   the owner through **Plugins → + → Add custom MCP server**, name **Mathem**,
+   server `https://www.mathem.se/mcp`, OAuth, private sign-in and enabling the
+   app for this Dot. [Mathem's setup instructions](https://www.mathem.se/mcp)
+2. In the Dot's signed-in cloud browser open Mathem and verify the intended
+   account, selected delivery address and ordinary cart. Keep account details
+   in the private session. Use the numeric address ID exposed by the selected
+   browser address and the actual attached plugin entry ID. Pin the original
+   browser and tab, with the account and cart fingerprints from that session.
+   Use the same canonical target registry for households sharing a browser.
+3. Run the **installed** `foreground.py --home PLANNING_HOME native-mathem init`.
+   Send a JSON line with `household` (exact planning household name), `plugin_id`,
+   `selected_address_id` and `browser_binding` containing `origin`
+   (`https://www.mathem.se`), `browser_id`, `tab_id`, `account_sha256` and
+   `cart_context_sha256`. Service its fresh address and cart reads before reporting
+   a connection. Initial enrollment seeds the saved menu, measured list, recipe
+   bank and preferences into the separate Mathem household. Continue subsequent
+   edits and shopping from that Mathem household.
+4. On retained storage, use `native-mathem call` with a JSON line containing a
+   new canonical UUID in `request_id` and the ordinary Meal Concierge `request`.
+   Use `tools.native_mathem.store_actions` for the available store operations.
+   Catalog, product matching, the guarded cart, delivery windows and order reads
+   use the attached app. Review the total in SEK and exact goods, address,
+   window and saved card before confirming checkout on the bound browser tab.
+   When the card issuer requires private authentication, hand over that exact step.
+   Verify the original order and receipt before reporting payment.
+5. Keep the process open. For each `mathem_app_request`, invoke the emitted
+   tool and arguments on that plugin. Echo the frame's `call_id` as `reply_to`,
+   its `plugin_id`, `tool` and `arguments_sha256`, the actual `observed_at`,
+   `isError` and the original `structuredContent`. For `mathem_browser_request`
+   perform the stated action in the bound tab and return the named observation
+   fields in `result`, echoing `browser_binding` and `operation` instead of the
+   plugin and tool. Use the exact command ID for its `receipt`. If the original
+   purchase outcome is uncertain, reconcile that checkout before another write.
+
+For temporary storage, enroll a fresh, owner-only versioned Library file using
+the exact `tools.native_mathem.library_seed` and `native-mathem library-bind`
+before the first Mathem command after enrollment. Send
+`{"library_file_id":"<the actual private Library file ID>"}`. Service the
+emitted private download, conditional replace and independent readback frames.
+Retain the returned `registration_file` privately, separately from the Library
+file, and save the latest returned `library_checkpoint` as JSON. Keep the
+exact program commit with that record. The key and backup belong in the owner's
+private storage. Use `library-call` and `library-receipt` with the same JSON
+input as `call` and `receipt`. The portable register has a 32 MiB limit,
+including the encoded recipe bank, cover images and receipts, and reserves
+space to finish an active write. Use the retained private workspace route for
+larger collections.
+
+On fresh scratch, reopen the original file with `library-bind` on the original
+build. Supply `library_file_id`, the absolute private `registration_file` and
+`checkpoint_file`. This restores the saved Mathem plan and command history
+without starting another purchase. If a write is pending, inspect its original
+receipt, cart or delivery and reconcile that exact attempt. For an interrupted
+payment use `checkout.reconcile` with the original confirmation ID. Keep the
+original account and browser tab available for card authentication.
+
+For a planned program update, reconcile outstanding shopping on the original
+build first. On the new clean build use `native-mathem library-upgrade` with
+the same file, private key and latest checkpoint. It verifies the idle register
+and upgrades that same file. When an update already occurred while a payment
+was pending, install the previous recorded commit into a separate planning
+home, reopen the original private register with `library-bind`, and reconcile
+before upgrading it. The register records what the Dot sent. A matching
+merchant receipt verifies the purchase.
 
 ### Public MENY catalog
 
