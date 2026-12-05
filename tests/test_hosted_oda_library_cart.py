@@ -333,6 +333,48 @@ class OrdinaryLibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "undisturbed"):
             self.step("observe_order_eligibility", operation=reader, **args)
 
+    def test_cancelled_tracking_reopens_without_change_controls_or_a_new_observation(self):
+        order = "SYNTHETIC"
+        start = self.step("begin_order_eligibility", order_id=order, authorized_addresses=delivery.ADDRESS)
+        stamp = self.shop.clock.return_value.isoformat()
+        report = self.step("observe_order_eligibility", frame_id=start["hosted_request"]["frame_id"],
+                           plugin_id=self.plugin, addresses=delivery.ADDRESS, address_observed_at=stamp,
+                           tracking={"orderNumber": order, "status": "cancelled"}, order=None, browser=None,
+                           order_observed_at=stamp)
+        cold = self.home("reopened-cancellation")
+        self.bind(state=cold, registration=self.secret)
+        self.shop.clock.return_value += timedelta(days=1)
+        receipt = self.step("status", state=cold)
+        self.assertEqual(receipt, {
+            "ok": True, "status": "historical_order_eligibility", "operation_id": self.operation,
+            "dispatch": False, "library_version": report["library_version"], "library_checkpoint": report["library_checkpoint"],
+            "order_id": order, "tracking": "cancelled", "observed_at": stamp,
+        })
+
+    def test_historical_terminal_tracking_uses_only_evidence_stored_for_that_order(self):
+        order = "SYNTHETIC"
+        binding = cart.read_private(self.state / cart.LIBRARY_BINDING)
+        journal = shopping.decrypt(binding, binding["version"], self.current["text"].encode())
+        # Reopen records in the existing format, including ones without full observation details.
+        reports = [
+            ({"order_id": order, "tracking": "delivered"}, {"order_id": order, "tracking": "delivered"}),
+            ({"order_id": order, "tracking": "failed"}, {"order_id": order, "tracking": "failed"}),
+            ({"order_id": order, "eligible_changes": ["cancel"]}, {}),
+            ({"order_id": "OTHER", "tracking": "cancelled"}, {}),
+        ]
+        records = {str(uuid.uuid4()): (report, expected) for report, expected in reports}
+        journal["order_reports"] = {key: {"order_id": order, "result": report} for key, (report, _) in records.items()}
+        shopping.publish(self.state, binding, journal, binding["version"], io.BytesIO(), io.StringIO())
+        cold = self.home("reopened-eligibility")
+        self.bind(state=cold, registration=self.secret)
+        for operation, (_, expected) in records.items():
+            with self.subTest(operation=operation):
+                receipt = self.step("status", state=cold, operation=operation)
+                self.assertEqual(receipt["status"], "historical_order_eligibility")
+                self.assertFalse(receipt["dispatch"])
+                self.assertEqual({k: receipt[k] for k in ("order_id", "tracking", "observed_at") if k in receipt}, expected)
+                self.assertNotIn("eligible_changes", receipt)
+
     def test_existing_v1_or_canonical_registration_cannot_change_storage(self):
         for filename, value in ((cart.LIBRARY_BINDING, {"file": "libfile_prior", "retired": False}),
                                 (cart.BINDING_NAME, {"registry": "original"}), (cart.GENERATION_NAME, {"key": "old"})):

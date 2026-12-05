@@ -48,8 +48,17 @@ request to connect a store opens that store's own setup path.
 For MENY, use `tools.native_meny` and follow the native MENY enrollment in
 the installed guide. For Mathem, use the official Mathem ChatGPT connection
 at `https://www.mathem.se/mcp` and the signed-in Swedish cloud browser.
+For a new connection use **Connect a store app in ChatGPT** in the installed
+guide. Give the chosen retailer's name, description, server URL, OAuth,
+private retailer sign-in, tool review, installation and enabling for this Dot.
+Reuse a working entry. If its ID is hidden, ask once for the installed entry's
+ChatGPT details link from the owner's usual window. The installed verifier
+accepts that link for Oda and Mathem.
 Follow **Connect Mathem** in the installed guide and use `tools.native_mathem`
 for the selected account, delivery, cart and saved-card checkout in SEK.
+Complete the household preferences before initial enrollment. Subsequent
+planning and shopping use the seeded Mathem household. On scratch, bind its
+private Library file before the first native command following enrollment.
 
 When the owner selects Oda, continue from the planning household. Explain
 that this Dot shops through Oda’s official ChatGPT app. Reuse the connected

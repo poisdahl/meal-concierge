@@ -117,6 +117,10 @@ Send this in your private Dot conversation:
 **Choosing a store on a Dot.** Oda and Mathem use their respective official ChatGPT
 apps for products, cart and delivery. The Dot reuses an existing connection
 or guides you through adding the selected store's MCP server and private sign-in.
+Start in your usual ChatGPT window. After installation the Dot checks that
+it can read the store. Mathem also needs a private sign-in on the Dot's
+cloud browser during enrollment. Oda uses that browser for checkout.
+[Connect Oda or Mathem in ChatGPT](docs/dots.md#connect-a-store-app-in-chatgpt).
 MENY uses its signed-in website in the Dot's cloud browser. You can also start
 with menus and lists and choose a store later.
 When setting up Oda, you can also include its published recipes in the same

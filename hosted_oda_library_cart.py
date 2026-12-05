@@ -405,6 +405,12 @@ def order_eligibility(state, binding, version, data, journal, operation, request
                 raise ValueError("this eligibility request belongs to a different order")
         remember(state, binding, journal, version, data)
         status = "historical_order_eligibility" if "result" in existing else "awaiting_order_eligibility"
+        report = existing.get("result")
+        if (action == "status" and isinstance(report, dict) and report.get("order_id")
+                and report["order_id"] == existing.get("order_id")
+                and report.get("tracking") in ("cancelled", "delivered", "failed")):
+            historical = {key: report[key] for key in ("order_id", "tracking", "observed_at") if key in report}
+            return administrative_result(binding, operation, status, **historical)
         return administrative_result(binding, operation, status)
     if journal["retired"]:
         raise ValueError("the original Oda shopping register was permanently retired")

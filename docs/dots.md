@@ -144,10 +144,9 @@ and receipt. The shared directory can be mounted while an earlier home is absent
 
 **When the owner first selects or switches to Oda**, explain that the hosted
 shopping connection is the official Oda app enabled for this Dot in ChatGPT.
-Check existing connections first. If missing, guide the owner through **Plugins
-→ + → Add custom MCP server**, name **Oda**, URL `https://oda.com/mcp`, and
-OAuth. Use the private sign-in for authorization. Enable the connected app in
-this conversation. If it is already connected, reuse it. Follow
+Check existing connections first. Reuse a working app or walk the owner
+through [connecting a store app in ChatGPT](#connect-a-store-app-in-chatgpt).
+Follow
 [Oda cart reads](#oda-cart-reads) to open or create the separate hosted Oda home
 and complete a fresh read through the installed runner. Keep the planning
 home, recipes and menu. Enroll it in the ordinary shopping register on
@@ -166,6 +165,10 @@ preferences and continue directly to recipes, menus and lists.
 The planning home's `store_readiness` separates the chosen store, household
 preferences, previous verified connection, available shopping storage and
 checkout checks. When reporting a previous read, give its observation time.
+For Mathem, the planning status can identify the original local enrollment
+and its workspace or private Library command. A fresh account and browser
+check still belongs to that Mathem household. When its registration is
+partial or unavailable, use the recovery step it reports.
 Check current access with a fresh read. If the computer is unreachable, tell
 the owner which saved menu or shopping operation still needs verification.
 
@@ -256,17 +259,48 @@ Shopping-list matching and guarded cart changes have fixture coverage. The
 native client has [reviewed home delivery selection and owner handoffs](#meny-delivery-and-owner-handoffs).
 Keep each store in its original private household.
 
+### Connect a store app in ChatGPT
+
+Give these steps in the owner's language, for the selected store. Start in
+the ChatGPT window they normally use. When the app is already installed,
+enable it for this Dot and check it with a read through Meal Concierge.
+Create a connection only when the store is missing.
+
+1. Open **Plugins** in ChatGPT. Some accounts call the directory **Apps**.
+   Choose **+ → Add custom MCP server** if that option is available. When
+   ChatGPT displays a workspace restriction, tell the owner what it says.
+2. Enter **Oda** with `https://oda.com/mcp` for Norway, or **Mathem** with
+   `https://www.mathem.se/mcp` for Sweden. Enter a short description such as
+   “Grocery shopping with Oda” or “Grocery shopping with Mathem”. Choose
+   **OAuth** if asked to select an authentication method.
+3. Review the connection warning and permissions, then choose **Create as a
+   plugin** or the creation action shown. Sign in privately on the retailer's
+   own page, approve access, review the tools ChatGPT found and finish
+   installing. Enable the installed app for this Dot and return to the chat.
+4. Ask the Dot to connect the store. The Dot runs the installed account/cart
+   check. If it can use the app but cannot see its entry ID, open the installed
+   app's details in your usual ChatGPT window and copy its **ChatGPT details
+   link** into the chat. The Dot can use the full link, including
+   `?directoryTab=personal`. Mathem also needs a private sign-in to its website
+   in the Dot's cloud browser during enrollment. For Oda, the attached app can
+   pass the cart read first. Shopping then needs the same account in the
+   signed-in Oda browser and the private shopping register.
+
+[Oda's ChatGPT instructions](https://oda.com/mcp?lang=en) · [Mathem's ChatGPT instructions](https://www.mathem.se/mcp)
+
 ### Connect Mathem
 
 1. Open `tools.native_mathem` from the installed **planning home**. Reuse the
-   official Mathem app when it is already enabled for this Dot. Otherwise guide
-   the owner through **Plugins → + → Add custom MCP server**, name **Mathem**,
-   server `https://www.mathem.se/mcp`, OAuth, private sign-in and enabling the
-   app for this Dot. [Mathem's setup instructions](https://www.mathem.se/mcp)
-2. In the Dot's signed-in cloud browser open Mathem and verify the intended
+   official Mathem app when it is already enabled for this Dot. Otherwise use
+   [the ChatGPT connection steps](#connect-a-store-app-in-chatgpt). Finish the
+   first household preference review before initializing the Mathem home so
+   it starts with the owner's chosen portions and diet.
+2. Open Mathem in the Dot's cloud browser. If a sign-in is needed, the owner
+   signs in privately there. Verify the intended
    account, selected delivery address and ordinary cart. Keep account details
    in the private session. Use the numeric address ID exposed by the selected
-   browser address and the actual attached plugin entry ID. Pin the original
+   browser address. Use the attached entry ID from trusted host metadata or
+   pass the owner's ChatGPT plugin details link in `plugin_id`. Pin the original
    browser and tab, with the account and cart fingerprints from that session.
    Use the same canonical target registry for households sharing a browser.
 3. Run the **installed** `foreground.py --home PLANNING_HOME native-mathem init`.
@@ -276,7 +310,10 @@ Keep each store in its original private household.
    `cart_context_sha256`. Service its fresh address and cart reads before reporting
    a connection. Initial enrollment seeds the saved menu, measured list, recipe
    bank and preferences into the separate Mathem household. Continue subsequent
-   edits and shopping from that Mathem household.
+   edits and shopping from that Mathem household. On temporary storage, bind
+   the private Library register immediately after initialization, **before the
+   first native call**, including status. The private registration and checkpoint
+   are needed to reopen it in a new workspace.
 4. On retained storage, use `native-mathem call` with a JSON line containing a
    new canonical UUID in `request_id` and the ordinary Meal Concierge `request`.
    Use `tools.native_mathem.store_actions` for the available store operations.
@@ -1171,6 +1208,12 @@ Supply fresh `addresses`, `address_observed_at`, `tracking`, `order`,
 `browser` and `order_observed_at` from the official plugin and signed-in
 shop. Continue staging only when the fresh `order_eligibility_observed`
 report lists `items` in `eligible_changes`. The read issues no store action.
+After cancelling a verified order, obtain a fresh tracking read for that
+exact order. Keep its eligibility request UUID. After reopening the original
+private register, `status` on that UUID reports the saved terminal
+`order_id`, `tracking` and `observed_at` when recorded. Report that time
+when describing historical evidence. Check the merchant's receipt separately
+for the cancellation confirmation and distinguish it from any bank release.
 
 To preserve a menu across complete scratch loss, run `checkpoint_planning`
 while the shopping household is idle. Supply the bound `planning_home`

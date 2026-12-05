@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from clients import dots, dots_session
 from core import HouseholdError, StateStore, cart_contents
 import dots_mathem_rebind
+from install import chatgpt_plugin_id
 import on_demand
 from retail_mcp import MATHEM_ENDPOINT, REQUIRED_TOOLS, RetailMcpClient, RetailPreDispatchError
 from runtime_ownership import file_lock
@@ -79,18 +80,21 @@ def cart_target(config):
     return digest({key: binding[key] for key in ("origin", "account_sha256", "cart_context_sha256")})
 
 
-def configuration(value):
+def configuration(value, *, accept_plugin_link=False):
     required = {"household", "plugin_id", "selected_address_id", "browser_binding"}
     dots.object_fields(value, required | {"target_registry"}, required)
     binding = value["browser_binding"]
     keys = {"origin", "browser_id", "tab_id", "account_sha256", "cart_context_sha256"}
     dots.object_fields(binding, keys, keys)
-    for label, text in (("household", value["household"]), ("plugin_id", value["plugin_id"]),
+    for label, text in (("household", value["household"]),
                         ("browser_id", binding["browser_id"]), ("tab_id", binding["tab_id"])):
         if not isinstance(text, str) or not 1 <= len(text) <= 200 or text != text.strip() or not text.isprintable():
             raise ValueError(f"Mathem needs a bounded {label}")
-    if not re.fullmatch(r"plugin_[A-Za-z0-9_-]{1,120}", value["plugin_id"]):
-        raise ValueError("use the installed official Mathem plugin entry ID")
+    plugin = chatgpt_plugin_id(value["plugin_id"])
+    if plugin is None:
+        raise ValueError("use the installed official Mathem plugin entry ID or its ChatGPT plugin details link")
+    if plugin != value["plugin_id"] and not accept_plugin_link:
+        raise ValueError("restore the installed official Mathem plugin entry ID")
     if binding["origin"] != ORIGIN or any(not isinstance(binding[key], str) or not re.fullmatch(r"[a-f0-9]{64}", binding[key])
                                           for key in ("account_sha256", "cart_context_sha256")):
         raise ValueError("Mathem needs its signed-in browser, account and ordinary cart binding")
@@ -103,7 +107,7 @@ def configuration(value):
                 or str(registry.resolve(strict=False)) != value["target_registry"]):
             raise ValueError("use the canonical private native target registry")
         dots.existing_root(registry.parent)
-    return value
+    return {**value, "plugin_id": plugin}
 
 
 def selected_address(value, expected_id):
@@ -486,12 +490,14 @@ def reopen_enrollment(home, root, prepared, requested, reader, emit, locks):
 
 
 def initialize(home, root, value, reader, emit):
-    config = configuration(value)
+    config = configuration(value, accept_plugin_link=True)
     anchor = home / "native-mathem-enrollment.json"
     prepared = home / ".native-mathem-prepared"
     owner = dots_session.target_owner(root, config)
     with ExitStack() as locks:
         locks.enter_context(file_lock(home / "native-mathem-init.lock"))
+        if os.path.lexists(home / "native-mathem-library.json"):
+            raise HouseholdError("reopen the original private Mathem Library journal using tools.native_mathem")
         if os.path.lexists(anchor):
             return reopen_enrollment(home, root, prepared, config, reader, emit, locks)
         if os.path.lexists(root):

@@ -118,6 +118,26 @@ class MathemTransportTests(unittest.TestCase):
         provider.store = native.StateStore(self.home / str(uuid.uuid4()), native.settings_for(self.config))
         return provider
 
+    def test_init_accepts_a_chatgpt_details_link_and_reopens_the_same_plugin(self):
+        plugin = self.config["plugin_id"]
+        link = f"https://chatgpt.com/plugins/{plugin}?directoryTab=personal"
+        for invalid in (link.replace("chatgpt.com", "chatgpt.com.example"),
+                        link.replace("directoryTab=personal", "plugin=other"), None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "ChatGPT plugin details link"):
+                self.run_action("init", {**self.config, "plugin_id": invalid})
+        self.assertFalse(self.host.frames)
+        from_link = {**self.config, "plugin_id": link}
+        self.assertTrue(self.run_action("init", from_link)["ok"])
+        stored = self.home / "native-mathem" / "config.json"
+        self.assertEqual(native.read_record(stored), self.config)
+        self.assertTrue(self.connect()["ok"])
+        self.assertTrue(self.run_action("init", from_link)["ok"])
+        self.assertEqual({frame["plugin_id"] for frame in self.host.frames if "tool" in frame}, {plugin})
+        with self.assertRaisesRegex(HouseholdError, "original Mathem household, app and account"):
+            self.run_action("init", {**self.config, "plugin_id": link.replace(plugin, "plugin_other")})
+        with self.assertRaisesRegex(ValueError, "restore the installed official Mathem plugin entry ID"):
+            native.configuration(from_link)
+
     def test_init_search_swedish_goods_and_receipt_replay_without_contact(self):
         self.assertTrue(self.connect()["ok"])
         self.assertEqual([f.get("tool", f.get("operation")) for f in self.host.frames], ["get_delivery_addresses", "get_cart", "mathem_connect"])

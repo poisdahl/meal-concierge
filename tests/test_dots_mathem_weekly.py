@@ -296,6 +296,8 @@ class InstalledMathemWeekTests(unittest.TestCase):
         discovery = self.run_cli(["tools"], None)
         self.assertEqual(set(discovery["store_connections"]), {"oda", "meny", "mathem", "none"})
         self.assertIn("library-call", discovery["native_mathem"]["actions"])
+        selected = self.planning(operation="setup", action="apply", keep_current=False, changes={"store_choice": "mathem"})
+        self.assertEqual(selected["store_readiness"]["shopping_storage"]["status"], "no_local_registration")
         self.planning(operation="setup", action="apply", keep_current=True)
         recipe = {
             "name": "Fixture weekly pantry",
@@ -324,6 +326,11 @@ class InstalledMathemWeekTests(unittest.TestCase):
         )["menu"]
         ref = {key: menu[key] for key in ("menu_id", "revision", "digest")}
         self.run_cli(["native-mathem", "init"], self.conf)
+        frames = self.frame_count
+        ready = self.planning(operation="status", response_view="agent")["store_readiness"]
+        self.assertEqual(ready["connection_check"]["status"], "historical_enrollment")
+        self.assertEqual(ready["shopping_storage"]["command"], "native-mathem call")
+        self.assertEqual(self.frame_count, frames)
         original = self.conf["browser_binding"]["tab_id"]
         self.conf["browser_binding"]["tab_id"] = "next-visit"
         reopened = self.shop(operation="mathem_browser", action="replace_tab", previous_tab_id=original, tab_id="next-visit")

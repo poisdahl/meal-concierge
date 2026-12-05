@@ -490,15 +490,22 @@ def configured_provider(settings):
     return provider
 
 
-ODA_PLUGIN_ID = r'plugin_[A-Za-z0-9_-]{1,120}'
+CHATGPT_PLUGIN_ID = r'plugin_[A-Za-z0-9_-]{1,120}'
+
+
+def chatgpt_plugin_id(value):
+    if not isinstance(value, str):
+        return None
+    if re.fullmatch(CHATGPT_PLUGIN_ID, value):
+        return value
+    link = re.fullmatch(r'https://chatgpt\.com/plugins/(' + CHATGPT_PLUGIN_ID + r')/?(?:\?directoryTab=personal)?', value)
+    return link.group(1) if link else None
 
 
 def oda_plugin_argument(value):
-    if re.fullmatch(ODA_PLUGIN_ID, value):
-        return value
-    link = re.fullmatch(r'https://chatgpt\.com/plugins/(' + ODA_PLUGIN_ID + r')/?(?:\?directoryTab=personal)?', value)
-    if link:
-        return link.group(1)
+    plugin = chatgpt_plugin_id(value)
+    if plugin is not None:
+        return plugin
     raise argparse.ArgumentTypeError('use the exact Oda plugin ID or its ChatGPT plugin details link')
 
 
@@ -506,7 +513,7 @@ def hosted_oda_plugin(meta, settings):
     plugin = settings.get('hosted_oda_plugin')
     if plugin != meta.get('hosted_oda_plugin') or (plugin is not None and (
         configured_provider(settings) != 'oda' or meta['manager'] != 'external'
-        or not isinstance(plugin, str) or not re.fullmatch(ODA_PLUGIN_ID, plugin)
+        or not isinstance(plugin, str) or not re.fullmatch(CHATGPT_PLUGIN_ID, plugin)
     )):
         raise RuntimeError('original hosted Oda installation binding changed')
     return plugin
