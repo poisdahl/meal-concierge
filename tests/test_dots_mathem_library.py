@@ -370,6 +370,109 @@ class LibraryTests(unittest.TestCase):
             native.run(self.home, "call", self.host, emit=self.host.emit)
         self.assertEqual(self.enroll()["library_checkpoint"]["version"], 1)
 
+    def test_first_bind_retries_across_staged_key_pointer_and_retained_key_publication(self):
+        pointer, staged = self.home / portable.POINTER, self.home / portable.STAGED_KEY
+        frames = list(self.host.frames)
+
+        def lose_after(write):
+            def interrupt(*args, **kwargs):
+                write(*args, **kwargs)
+                raise TaskLost
+            return interrupt
+
+        with patch.object(portable, "publish_key", side_effect=TaskLost), self.assertRaises(TaskLost):
+            self.enroll()
+        self.assertFalse(staged.exists() or pointer.exists())
+        with patch.object(portable, "write_json", side_effect=TaskLost), self.assertRaises(TaskLost):
+            self.enroll()
+        original = portable.read_key(staged)
+        self.assertFalse(pointer.exists() or native.has_retained_library_key(self.home))
+        self.assertEqual(portable.discovery(self.home)["call_command"], "call")
+
+        with patch.object(portable, "write_json", side_effect=lose_after(portable.write_json)), self.assertRaises(TaskLost):
+            self.enroll()
+        binding = native.read_record(pointer)
+        self.assertEqual(binding["key_sha256"], portable.library.digest(original))
+        self.assertFalse(native.has_retained_library_key(self.home))
+        self.assertEqual(portable.discovery(self.home)["call_command"], "library-bind")
+        with patch.object(portable.library, "exchange", side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, "original Mathem file"):
+                self.run_at(self.home, "library-bind", {"library_file_id": "libfile_other"})
+            with self.assertRaisesRegex(ValueError, "finish native-mathem library-bind"):
+                self.call(self.home, {"operation": "status"})
+            staged.write_text("1" * 64)
+            with self.assertRaisesRegex(ValueError, "original Mathem registration"):
+                self.enroll()
+            self.assertIsNone(portable.discovery(self.home)["call_command"])
+            staged.write_text(original.hex())
+
+        with patch.object(portable, "retain_key", side_effect=lose_after(portable.retain_key)), self.assertRaises(TaskLost):
+            self.enroll()
+        self.assertEqual(portable.read_key(portable.key_path(self.home, binding)), original)
+        self.assertEqual(portable.discovery(self.home)["call_command"], "library-bind")
+        witness = portable.marker(Path(self.config["target_registry"]), self.config)
+        self.assertFalse(witness.exists())
+        self.assertEqual((self.version, self.data), (0, portable.SEED.encode()))
+        result = self.enroll()
+        self.assertEqual(result["registration_sha256"], binding["key_sha256"])
+        self.assertEqual(result["library_checkpoint"]["version"], 1)
+        self.assertEqual(self.enroll()["library_checkpoint"], result["library_checkpoint"])
+        self.assertFalse(staged.exists())
+        self.assertEqual(portable.discovery(self.home, self.build)["call_command"], "library-call")
+        self.host.first = deepcopy(self.config)
+        with self.assertRaisesRegex(HouseholdError, "open tools.native_mathem"):
+            native.run(self.home, "init", self.host, emit=self.host.emit)
+        self.assertEqual(self.host.frames, frames)
+
+    def test_process_death_on_each_key_link_leaves_only_the_returned_key_after_retry(self):
+        untouched = self.home / "owner-private-key.tmp"
+        untouched.write_bytes(b"synthetic unrelated file")
+        before = set(self.home.iterdir())
+        staged = self.home / portable.STAGED_KEY
+        temp = self.home / portable.KEY_TEMP
+        link = os.link
+        for final, after_link in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(final=final, after_link=after_link):
+                pid = os.fork()
+                if pid == 0:
+                    def interrupt(src, dst, **options):
+                        destination = Path(dst)
+                        if destination.parent == self.home and (
+                                destination.name.startswith("mathem-shopping-") if final else destination == staged):
+                            if after_link:
+                                link(src, dst, **options)
+                            os._exit(72)
+                        return link(src, dst, **options)
+
+                    def check_read(frame):
+                        if frame["kind"] != "read_current_library_file":
+                            os._exit(73)
+
+                    try:
+                        self.hook = check_read
+                        with patch.object(portable.os, "link", interrupt), patch.object(self.host, "emit", side_effect=AssertionError):
+                            self.enroll()
+                    finally:
+                        os._exit(74)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 72)
+                self.assertEqual(temp.stat().st_mode & 0o777, 0o600)
+                if not final and not after_link:
+                    # The same temporary name may also survive an interrupted first write.
+                    temp.write_bytes(b"partial")
+                if after_link:
+                    durable = portable.key_path(self.home, native.read_record(self.home / portable.POINTER)) if final else staged
+                    self.assertTrue(temp.samefile(durable))
+        frames = list(self.host.frames)
+        bound = self.enroll()
+        self.assertEqual(bound["library_checkpoint"]["version"], 1)
+        self.assertEqual(self.enroll()["library_checkpoint"], bound["library_checkpoint"])
+        final = Path(bound["registration_file"])
+        self.assertEqual(portable.library.digest(portable.read_key(final)), bound["registration_sha256"])
+        self.assertEqual(set(self.home.iterdir()) - before, {final, self.home / portable.POINTER, self.home / ".mathem-library.lock"})
+        self.assertEqual(untouched.read_bytes(), b"synthetic unrelated file")
+        self.assertEqual(self.host.frames, frames)
+
     def test_lost_process_preserves_guard_and_original_action_across_tasks(self):
         bound = self.enroll()
         command = str(uuid.uuid4())
