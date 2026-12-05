@@ -99,6 +99,56 @@ class DotsOdaRecipesTests(unittest.TestCase):
             "hasMore": False, "recipes": [{"id": int(s["source"]["external_id"]), "title": s["name"],
                                            "url": s["source"]["url"]} for s in sources]})
 
+    def test_readiness_recovers_the_existing_shopping_journal_after_local_metadata_loss(self):
+        import hosted_oda_cart as cart
+        import hosted_oda_library_cart as shopping
+
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda"})
+        self.bind(self.cart_receipt(), False)
+
+        def readiness():
+            return self.call("setup", "show")["result"]["store_readiness"]
+
+        empty = readiness()["shopping_storage"]
+        self.assertEqual(empty["status"], "requires_registration")
+        self.assertIn("only for first enrollment", empty["next_action"])
+        recovery = empty["existing_library_recovery"]
+        self.assertIn("library-shopping-bind FILE_ID --registration-file PRIVATE_KEY_FILE", recovery)
+        self.assertIn("--checkpoint-file", recovery)
+        self.assertIn("confirmed published v2", recovery)
+        self.assertIn("clean hosted Oda home", recovery)
+        self.assertIn("original version-zero seed", recovery)
+
+        state = self.shop / "state"
+        program = shopping.program_identity({**self.build, "dependencies_sha256": "f" * 64,
+                                             "python": "3.12.12", "interface_version": 1})
+        binding = shopping.new_binding("libfile_fixture", "d" * 64, "e" * 64, program)
+        install.write_json(state / cart.LIBRARY_BINDING, binding)
+        interrupted = readiness()["shopping_storage"]
+        self.assertIn("pending local registration", interrupted["next_action"])
+        self.assertIn("--planning-home only if originally selected", interrupted["next_action"])
+        self.assertNotIn("existing_library_recovery", interrupted)
+
+        install.write_json(state / cart.GENERATION_NAME, shopping.ownership_marker(binding))
+        (state / cart.LIBRARY_BINDING).unlink()
+        marker_only = readiness()["shopping_storage"]
+        self.assertEqual(marker_only, {"status": "requires_recovery", "command": "library-shopping-bind",
+                                      "next_action": recovery})
+        install.write_json(state / cart.LIBRARY_BINDING, {**binding, "file": "libfile_other"})
+        self.assertEqual(readiness()["shopping_storage"], marker_only)
+        for damaged in ({"registration": None}, {"version": "0"}, {"retired": "false"}):
+            with self.subTest(damaged=damaged):
+                install.write_json(state / cart.LIBRARY_BINDING, {**binding, **damaged})
+                self.assertEqual(readiness()["shopping_storage"], marker_only)
+        self.shop.rename(self.root / "detached-shop")
+        missing = readiness()
+        self.assertEqual(missing["connection_check"]["pairing"], "unavailable")
+        self.assertEqual(missing["shopping_storage"]["status"], "not_checked")
+        self.assertEqual(recovery, missing["shopping_storage"]["existing_library_recovery"])
+        self.assertIn("original hosted workspace", missing["shopping_storage"]["next_action"])
+        self.assertIn("already open", missing["shopping_storage"]["next_action"])
+        self.assertIn("Keep the saved planning pairing", missing["connection_check"]["next_action"])
+
     def test_mixed_exact_refs_reopen_as_measured_list_and_feed_oda_shopping(self):
         self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda"})
         self.call("setup", "apply", keep_current=True)

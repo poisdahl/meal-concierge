@@ -35,20 +35,30 @@ def chatgpt_store_setup(name, url):
             f"at {name}, approve access, review the discovered tools and finish installing. Then enable {name} for "
             f"this Dot and return here. If adding a custom server is disabled, report the restriction shown by "
             f"ChatGPT. Use the plugin ID from trusted host metadata or a previously supplied details link. Only "
-            f"if the ID is hidden, ask once for the installed plugin's ChatGPT details link (/plugins/plugin_…).")
+            f"if the ID is hidden, ask once for the installed plugin's ChatGPT details link (/plugins/plugin_…). "
+            f"If the {name} website challenges sign-in during setup or checkout, hand the owner that exact cloud tab. Name "
+            f"the Dot's browser and ask them to sign in privately there, check that their delivery addresses "
+            f"page opens, then choose Return control. After any confirmation, including 'I signed in', check who "
+            f"has control. If the owner still has it, ask only for Return control. Then read the same tab and "
+            f"compare the signed-in account with the attached {name} app through "
+            f"the installed flow. Resume the original step. Ask again only if that tab still shows sign-in. "
+            f"Local Chrome and the store app have separate sessions.")
 
 
 ODA_CONNECTION_GUIDE = (chatgpt_store_setup("Oda", "https://oda.com/mcp") +
                         " Follow 'Oda cart reads' in guides.dots to verify the separate installed Oda home and "
                         "link its cart receipt to the planning home. The app can read the cart first. Before "
                         "changing the cart or checking out, verify the same Oda account and cart in the Dot's "
-                        "cloud browser. Ask the owner to sign in privately there if needed.")
+                        "cloud browser. Ask the owner to sign in privately there if needed. For an existing cart, "
+                        "reopen its original journal using shopping_storage.next_action when provided.")
 STORE_GUIDES = {
     "oda": ODA_CONNECTION_GUIDE,
     "meny": ("Open native_meny in tools. Use the public catalog for browsing or connect the owner's signed-in MENY "
              "cloud browser for shopping. Follow the MENY enrollment in guides.dots and verify the designated cart."),
     "mathem": (chatgpt_store_setup("Mathem", "https://www.mathem.se/mcp") +
-               " To finish Mathem setup, the owner also signs in privately to Mathem in the Dot's cloud browser. "
+               " Check the selected Mathem tab in the Dot's cloud browser and reuse its signed-in session. "
+               "For first enrollment, open https://www.mathem.se/ there if no Mathem tab is selected. "
+               "Ask the owner to sign in privately there only if Mathem requires it. "
                "Follow tools.native_mathem to verify the Swedish account, cart and signed-in browser. "
                "Continue Mathem planning and shopping in its initialized household. On scratch use the private "
                "Library register before the first native call, including status. Mathem checkout uses SEK and a saved card."),
@@ -130,11 +140,24 @@ def library_shopping_discovery(state):
     if not isinstance(binding, dict):
         return {"cart_write_unavailable": "Recover the original supported Oda shopping registration"}
     if binding.get("format") == shopping.FORMAT:
-        if not binding["version"]:
-            return {"library_shopping_setup": "library-shopping-bind"}
-        if not os.path.lexists(marker) or read_private(marker) != shopping.ownership_marker(binding):
-            return {"cart_write_unavailable": "Recover the original Oda shopping registration",
+        recovery = {"cart_write_unavailable": "Verify the original private Oda file and its registration",
                     "library_shopping_recovery": "library-shopping-bind"}
+        if (not isinstance(binding.get("file"), str) or not hosted_oda_library.FILE_ID.fullmatch(binding["file"])
+                or not all(isinstance(binding.get(k), str) and hosted_oda_library.HEX.fullmatch(binding[k])
+                           for k in ("registration", "connection"))
+                or not hosted_oda_library.valid_program(binding.get("program"))
+                or type(binding.get("version")) is not int or binding["version"] < 0
+                or type(binding.get("retired")) is not bool or type(binding.get("planning_source_bound")) is not bool):
+            return recovery
+        if binding["version"] > 0 and (not isinstance(binding.get("digest"), str)
+                                       or not hosted_oda_library.HEX.fullmatch(binding["digest"])):
+            return recovery
+        if os.path.lexists(marker) and read_private(marker) != shopping.ownership_marker(binding):
+            return recovery
+        if not binding["version"]:
+            return {"library_shopping_setup": "library-shopping-bind", "library_shopping_interrupted": True}
+        if not os.path.lexists(marker):
+            return recovery
         discovered = {"library_shopping_command": "library-shopping", "library_shopping_retired": binding["retired"],
                       "planning_source_bound": binding["planning_source_bound"]}
         if not binding["retired"]:

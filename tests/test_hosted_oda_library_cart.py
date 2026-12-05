@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hosted_oda_cart as cart
 import hosted_oda_library as legacy
 import hosted_oda_library_cart as shopping
+from foreground import library_shopping_discovery
 import test_hosted_oda_delivery as delivery
 import test_hosted_oda_library as single
 import test_hosted_oda_menu as menu_fixture
@@ -59,6 +60,68 @@ class OrdinaryLibraryTests(unittest.TestCase):
     def step(self, action, *, state=None, operation=None, **fields):
         return shopping.run(state or self.state, operation or self.operation, {"action": action, **fields},
                             self.plugin, self.build, io.BytesIO(), io.StringIO())
+
+    def test_discovery_requires_the_published_register_connection_program_and_digest(self):
+        path = self.state / cart.LIBRARY_BINDING
+        original = cart.read_private(path)
+        self.assertEqual(library_shopping_discovery(self.state)["cart_write_command"], "library-shopping")
+
+        for field, damaged in (("connection", "invalid"), ("program", {**original["program"], "interface_version": True}),
+                               ("digest", "invalid")):
+            for present in (False, True):
+                with self.subTest(field=field, present=present):
+                    binding = original.copy()
+                    if present:
+                        binding[field] = damaged
+                    else:
+                        del binding[field]
+                    shopping.write_json(path, binding)
+                    discovered = library_shopping_discovery(self.state)
+                    self.assertEqual(discovered["library_shopping_recovery"], "library-shopping-bind")
+                    self.assertNotIn("cart_write_command", discovered)
+                    self.assertNotIn("checkout_vipps_start", discovered)
+
+    def test_unpublished_first_bind_resumes_from_original_local_registration(self):
+        self.file = "libfile_pending_first_bind"
+        self.current = {"library_file_id": self.file, "version_id": "0", "text": shopping.SEED}
+        state = self.home("initial-bind")
+        planning = self.home("planning")
+
+        def bind_original():
+            return shopping.bind(state, self.file, None, self.plugin, self.build,
+                                 io.BytesIO(), io.StringIO(), planning_home=planning)
+
+        with patch.object(shopping.hosted_oda_menu, "bind_registered_source", return_value={"home": str(planning)}) as source:
+            with patch.object(legacy, "replace_current", side_effect=OSError("interrupted before publication")), \
+                    self.assertRaises(OSError):
+                bind_original()
+            self.assertEqual(self.current["version_id"], "0")
+            path = state / cart.LIBRARY_BINDING
+            saved = cart.read_private(path)
+            self.assertEqual(cart.read_private(state / cart.GENERATION_NAME), shopping.ownership_marker(saved))
+            self.assertTrue(library_shopping_discovery(state)["library_shopping_interrupted"])
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, "first use requires"):
+                self.bind(state=self.home("seed-with-key"), registration=saved["registration"])
+            shopping.write_json(path, saved)
+            bound = bind_original()
+            self.assertEqual(source.call_count, 2)
+        self.assertTrue(bound["planning_source_bound"])
+        self.assertEqual(bound["registration_sha256"], shopping.ownership_marker(saved)["private_registration_sha256"])
+        self.assertEqual(bound["library_version"], 1)
+
+    def test_published_register_with_conflicting_local_marker_reopens_in_clean_home(self):
+        marker = self.state / cart.GENERATION_NAME
+        shopping.write_json(marker, {"library_shopping_file": "libfile_other", "private_registration_sha256": "e"*64})
+        with self.assertRaisesRegex(ValueError, "recover the original household"):
+            self.bind(registration=self.secret)
+        checkpoint = self.root / "original-checkpoint.json"
+        shopping.write_json(checkpoint, self.bound["library_checkpoint"])
+        original = self.current.copy()
+        result = self.bind(state=self.home("clean-scratch"), registration=self.secret, checkpoint_file=checkpoint)
+        self.assertEqual(result["library_checkpoint"], self.bound["library_checkpoint"])
+        self.assertFalse(result["planning_source_bound"])
+        self.assertEqual(self.current, original)
 
     def test_registered_reservation_survives_cold_ack_and_archives_original_receipt(self):
         write = self.shop.step("observe_delivery", **self.shop.observation(self.shop.preflight()))

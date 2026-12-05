@@ -149,8 +149,9 @@ through [connecting a store app in ChatGPT](#connect-a-store-app-in-chatgpt).
 Follow
 [Oda cart reads](#oda-cart-reads) to open or create the separate hosted Oda home
 and complete a fresh read through the installed runner. Keep the planning
-home, recipes and menu. Enroll it in the ordinary shopping register on
-scratch-only computers. Before changing the cart or checking out, verify the same account
+home, recipes and menu. On scratch, reopen the cart's existing ordinary
+shopping register, or enroll it for the first time if it has none. Before
+changing the cart or checking out, verify the same account
 and cart in the Dot's cloud browser. If setup stops, identify the missing
 connection, sign-in or private storage step. Resume the saved plan after it
 succeeds. [Oda connection guide](https://oda.com/mcp)
@@ -165,6 +166,12 @@ preferences and continue directly to recipes, menus and lists.
 The planning home's `store_readiness` separates the chosen store, household
 preferences, previous verified connection, available shopping storage and
 checkout checks. When reporting a previous read, give its observation time.
+If the planning home cannot verify its Oda pairing, keep that pairing and
+recheck the original hosted home and cart-read receipt on matching builds
+after any active command finishes. If those records are confirmed missing,
+restore the original private backup if available. A fresh installed cart read checks
+current app access. Request private sign-in only when the app or site
+actually asks for it.
 For Mathem, the planning status can identify the original local enrollment
 and its workspace or private Library command. A fresh account and browser
 check still belongs to that Mathem household. When its registration is
@@ -281,11 +288,21 @@ Create a connection only when the store is missing.
    check. If it can use the app but cannot see its entry ID, open the installed
    app's details in your usual ChatGPT window and copy its **ChatGPT details
    link** into the chat. The Dot can use the full link, including
-   `?directoryTab=personal`. Mathem also needs a private sign-in to its website
-   in the Dot's cloud browser during enrollment. For Oda, the attached app can
+   `?directoryTab=personal`. During enrollment, Mathem checks its selected tab
+   in the Dot's cloud browser. It reuses the signed-in session and asks you
+   to sign in privately only when the site requires it. For Oda, the attached app can
    pass the cart read first. Before changing the cart or checking out, the Dot
    verifies the same account and cart in its signed-in Oda browser. On a
    scratch-only computer it also needs the private shopping register.
+
+If the store website shows a sign-in challenge during setup or checkout, the Dot opens
+a private handoff for that exact tab and names its cloud browser. Sign in
+privately there, check that your delivery addresses page opens, then choose
+**Return control** in that browser. After you confirm, the Dot checks who
+has control. If the handoff is still open, it asks only for **Return control**.
+Once control returns, it reads the same tab and compares the signed-in
+account with the attached store app before resuming the original step.
+Local Chrome and the store app have separate sessions.
 
 [Oda's ChatGPT instructions](https://oda.com/mcp?lang=en) · [Mathem's ChatGPT instructions](https://www.mathem.se/mcp)
 
@@ -296,8 +313,10 @@ Create a connection only when the store is missing.
    [the ChatGPT connection steps](#connect-a-store-app-in-chatgpt). Finish the
    first household preference review before initializing the Mathem home so
    it starts with the owner's chosen portions and diet.
-2. Open Mathem in the Dot's cloud browser. If a sign-in is needed, the owner
-   signs in privately there. Verify the intended
+2. Check the selected Mathem tab in the Dot's cloud browser and reuse its
+   signed-in session. For first enrollment, open [Mathem](https://www.mathem.se/)
+   there if no Mathem tab is selected. Ask the owner to sign in privately
+   only if Mathem requires it. Verify the intended
    account, selected delivery address and ordinary cart. Keep account details
    in the private session. Use the numeric address ID exposed by the selected
    browser address. Use the attached entry ID from trusted host metadata or
@@ -1178,6 +1197,27 @@ its registration and verify retirement. Retain it for receipt lookup.
 A new empty home cannot
 discover a different private register that another shopper still controls.
 
+If the original hosted directory is unavailable, first identify the journal
+the cart already used. Workspace shopping requires its original retained
+workspace. If the original shopping journal is already open, continue eligible
+operations through its installed commands. Preserve the saved planning pairing
+and recheck the original hosted home and its cart-read receipt separately.
+If a first ordinary Library bind was interrupted, inspect the
+original file's revision, the local registration and ownership marker, and
+any saved checkpoint before continuing. The marker may precede publication.
+If the file still contains the original version-zero seed and the records
+agree it was never published, restore the pending registration in its
+original hosted home and repeat `library-shopping-bind FILE_ID` there.
+Include `--planning-home` if supplied on the original attempt. If the
+pending records are missing or a later publication was witnessed, pause
+shopping until the original records are recovered.
+
+For a confirmed published v2 register with missing or conflicting local
+records, complete step 1 with the original v2 build and connection,
+verify the matching browser account and cart, then use step 5. Keep the
+original cart and file if the private key still needs recovery. A registered one-product file has its own
+[recovery and transfer procedure](#one-product-cart-in-chatgpt-library).
+
 1. Install a separate external Oda home from an exact published commit and
    attach the official Oda plugin. Use the actual signed-in checkout and
    the plugin to verify the same authorized account and selected address.
@@ -1213,12 +1253,15 @@ discover a different private register that another shopper still controls.
    conditional write. A fresh preflight is then
    required. A published payment or handoff stage stays guarded and must
    be reconciled.
-5. After scratch loss, install the same verified program with the original
-   official Oda connection and run `library-shopping-bind FILE_ID
+5. To recover a published v2 register after scratch loss or conflicting
+   local records, install the build that published the v2 register in a
+   **clean hosted Oda home on writable scratch**. Use the same official
+   Oda connection and original private file. Run `library-shopping-bind FILE_ID
    --registration-file PRIVATE_KEY_FILE`. Supply `--checkpoint-file CHECKPOINT_JSON`
    when you have a saved `library_checkpoint`. The runner rejects an older
    revision or different bytes for the recorded revision. With just the key
-   it authenticates the version the Library reports as current. Reopen the original UUID with
+   it authenticates the version the Library reports as current. If a
+   shopping operation had begun, reopen its original UUID with
    `{"action":"status"}`. A recovered receipt describes that operation.
    Reopen the registered planning source as well before continuing menu
    shopping. Keep a retired register available for historical reads.
