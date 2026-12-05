@@ -1,10 +1,12 @@
 # Routine updates with bounded agent work
 
-Use this procedure for an existing installation maintained by Grok Bot, Hermes,
-OpenClaw, NanoClaw, Codex, ChatGPT Work Local or Claude Code. For ChatGPT Dots,
-follow the [foreground program update guide](dots.md#updates-and-troubleshooting)
-and use the collection steps below between foreground calls. Keep maintenance
-to the requested program update or collection sync.
+Use this procedure for a managed household on Hermes, OpenClaw, NanoClaw,
+Codex, ChatGPT Work Local, Claude Code, Grok Bot or Muse. On Grok and on a
+managed Muse installation, use the external executor that owns the service.
+Muse's separate [host-specific adapters](muse.md#host-specific-adapters) keep
+their own source, home and run arguments. Follow their [runner recovery guide](muse.md#resume-after-a-guest-restart)
+for an existing adapter. On ChatGPT Dots, use the [foreground program update guide](dots.md#updates-and-troubleshooting)
+and run collection steps between foreground calls.
 
 Read this page first, then only the applicable command section in
 [runtime updates](runtime.md#updates-failures-and-recovery) or
@@ -25,7 +27,9 @@ into the conversation.
    or the exact published version requested. Record its tag and full commit once
    and retain that clean checkout. Do not select `main` or a `recipes-*` release.
    If the same unmodified build is already running, verify it and report that no
-   program update is needed. Otherwise run the target checkout's `check-browser`
+   program update is needed. If the installed commit is newer than the selected
+   stable tag, keep it and report both versions. If their relationship is unclear,
+   resolve it before treating the change as an upgrade. For a forward update, run the target checkout's `check-browser`
    against the existing home before stopping. Then use `prepare-program` while
    available and retain the exact ID for `update --prepared-program ID`; downloads
    and the initial compatibility rehearsal happen before the service stops.
@@ -65,10 +69,11 @@ Use the installer's successful result and these bounded checks:
 
 - Confirm the intended source commit/release, same household/store/home and healthy
   service. If identity or version cannot be established, report that limitation.
-- After a program update, confirm the matching MCP tools/skill are connected and
-  use one read-only status request plus one authenticated cart read for a previously
-  connected store. Do not shop, pay, send, log in again or test every tool. An
-  expired external login is a separate limitation, not a reason to reinstall.
+- After a program update, verify the installed skill and read status in the
+  connected client. On a managed Muse host, use the installed CLI and the
+  original household socket. For a previously connected store, also verify one
+  authenticated cart read. Keep verification read-only and report an expired
+  login separately.
 - For a collection update, read the import's completion status, pack version,
   created/updated/unchanged/deleted counts and conflicts/failures. Its validated
   report is the check; no recipe-by-recipe recount or quality review is needed.

@@ -1,7 +1,9 @@
 # Versioned culinary document contract
 
 Recipe document versions and SQLite versions are separate. The culinary
-document uses schema 2; bank origin metadata uses SQLite schema 7 (schema 6 introduced origins; schema 7 adds publisher-status provenance). Stored schema-1 documents,
+document uses schema 2. The bank uses SQLite schema 8. Schema 6 introduced
+entry origins, schema 7 records publisher versus household status changes, and
+schema 8 preserves household deletions of collection entries. Stored schema-1 documents,
 revisions, discovery references and digests are decoded by their original rules;
 reads do not migrate them. Unversioned legacy text-only requests retain schema 1.
 New producers specify `schema_version: 2`; supplying a new typed field also
@@ -40,7 +42,7 @@ search results and discovery summaries expose the saved classification.
 
 Classification is separate from a scheduled meal: a recipe can be both breakfast
 and dinner, while one saved slot names a specific date, meal type and person
-count. See [explicit meal additions](reference.md#explicit-meal-additions).
+count. See [explicit meal additions](reference.md#exact-meal-occurrence-edits).
 
 ## Quantities and matching
 

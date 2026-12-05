@@ -448,17 +448,22 @@ unrelated extras using each returned `extra_id` as input `id`; use the full row
 Checks mean list completion, not confirmed pantry stock. Changed quantities and
 new independent menus reopen rows; explicit replans preserve unchanged checks.
 
-Only when the user wants retailer suggestions, call `match` with the current
-`list_ref`. A connected account is needed, but ordering is optional. Explain that
+When the owner wants Oda product suggestions on a Dot, read the measured list
+in the planning home. Use the separate Oda home's `menu_shopping_command` to
+compare the basket or prepare requested additions from the saved ingredients.
+[Hosted Oda saved-menu shopping](references/dots.md#hosted-oda-saved-menu-shopping).
+
+For a connected household that supports `shopping_list.match`, use the current
+`list_ref` when the owner wants retailer suggestions. Ordering is optional. Explain that
 product suggestions/prices cover menu ingredients; personal extras stay on the
 ordinary list and are excluded from that estimate, along with recurring goods
 and delivery. If offline, keep the ordinary list usable. Oda products used as a
 REMA reference do not establish REMA assortment, price or stock. Do not imply
 cross-retailer comparison from a single connected store.
 
-Follow the returned product-review continuations and use `products.get` for
-later pages. If the user then requests a cart, continue through the existing
-reviewed `products.apply` and checkout flow below. Neither list checks nor
+For this `match` workflow, follow the returned product-review continuations
+and use `products.get` for later pages. If the user then requests a cart,
+continue through the reviewed `products.apply` and checkout flow below. Neither list checks nor
 matching is permission to mutate a cart, place an order or pay.
 
 ## Select products and update the cart

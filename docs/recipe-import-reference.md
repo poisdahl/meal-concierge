@@ -489,7 +489,7 @@ references retain the same digest.
 `export_private_archive(destination, store)` exports one coherent recipe snapshot
 from an explicit `RecipeStore`. Its caller holds the installation's offline
 ownership locks throughout the database and asset reads. It opens SQLite directly
-in read-only mode and checks the exact household and bank schema 6 or 7 internally. It
+in read-only mode and checks the exact household and bank schema (6, 7 or 8). It
 does not migrate, clean up or checkpoint the source. The current rollback-journal
 bank is supported; WAL mode or a nonempty journal fails explicitly because a
 read-only WAL connection can create source-side shared-memory files.
@@ -514,13 +514,15 @@ The command does not stop or restart services, adopt legacy paths, or use a
 pending installation manifest. An optional `--state-directory` must match the
 manifest. Normal JSON/image imports still require `--state-directory`.
 
-The private manifest has exactly `format: meal-concierge-recipes`,
+Every private manifest contains `format: meal-concierge-recipes`,
 `format_version: 1`, `kind: private`, `private_schema_version`, `recipes_count`,
-`records_count` and `files`. Private schema 1 remains readable for archives with
-the original user/bundled/unknown origins. The writer emits private schema 2
-when any entry has collection origin, or schema 3 when a pack entry carries
-status provenance; older runtimes must be updated before restoring those archives. Each canonical revision retains its own recipe schema 1
-or 2, so there is no single recipe schema version in the manifest. Members are
+`records_count` and `files`. The writer selects the format required by the bank
+contents. Schema 1 supports the original user, bundled and unknown origins.
+Collection origin requires at least schema 2, and pack status provenance
+requires at least schema 3. The writer uses schema 4 and adds `pack_deletions`
+to the manifest when the bank records household deletions of collection entries.
+Restore with a runtime that supports the archive’s schema. Each canonical
+revision retains its own recipe schema 1 or 2. Archive members are
 `records.jsonl` and managed `assets/<sha256>.jpg` only; shared ZIP framing,
 inventory and path checks still apply.
 
@@ -532,7 +534,7 @@ Each recipe occupies one contiguous group in the JSONL stream:
   `recipe_id`, `revision`, `status`, `document` and `created_at`.
 
 `pack` is null or `{pack_id, recipe_id, version, baseline_hash}` for bundled or
-collection entries. In private schema 3, a tracked pack also carries
+collection entries. In private schemas 3 and 4, a tracked pack can also carry
 `status_provenance: {applied_revision, local_status}`. This distinguishes publisher
 status changes from local status decisions across export and restore.
 `favorite` is null if there was never a favorite row; otherwise it holds
@@ -727,7 +729,8 @@ Legacy histories without provenance cannot distinguish who made a status-only
 revision: their existing conservative local-intent interpretation is retained.
 The first successful import records provenance for subsequent changes. This does
 not automatically repair previously ambiguous local/publisher decisions. Older
-runtimes reject schema 7; use the pre-update installation backup for a rollback.
+runtimes reject newer bank schemas. Follow the [program rollback and recovery
+guide](runtime.md#technical-status-rollback-and-retention) before attempting a downgrade.
 
 Collection withdrawal reports include the removed recipe's saved name and whether
 it was a favorite, in addition to stable identities and the publisher's reason.

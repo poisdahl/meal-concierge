@@ -4,8 +4,9 @@ The easiest setup is to use the [installation prompt](../README.md#installation)
 and the guide for your already installed agent. This page gives the shared
 manual steps and the information an installing agent needs.
 
-Meal Concierge runs as a separate service. Your agent connects to it; recipes,
-settings and store login belong to the service installation.
+On a managed host, Meal Concierge runs as a separate service. Your agent connects
+to the household that holds its recipes, settings and store login. For a ChatGPT
+Dot, use the [foreground installation and store guide](dots.md#install-with-your-dot).
 
 ## Choose a program release
 
@@ -25,13 +26,15 @@ For a new installation or a requested program update, use the
    guide for version-specific requirements. Keep the selected commit even if
    an older tagged guide still says to obtain “latest main”.
 
-For example, this checks out **v0.1.2**, not a moving “latest” version. With Git
-installed, replace the tag and the new, unused source path for your selection:
+Set `program_tag` to the exact tag you selected above and `source_dir` to a
+new directory outside the household data. With Git installed, run:
 
 ```sh
-git clone --branch v0.1.2 --depth 1 \
-  https://github.com/poisdahl/meal-concierge.git /absolute/meal-concierge-v0.1.2
-cd /absolute/meal-concierge-v0.1.2
+program_tag='vMAJOR.MINOR.PATCH'  # Replace with the selected published tag
+source_dir="/absolute/meal-concierge-$program_tag"
+git clone --branch "$program_tag" --depth 1 \
+  https://github.com/poisdahl/meal-concierge.git "$source_dir"
+cd "$source_dir"
 git checkout --detach
 git rev-parse HEAD
 git status --short

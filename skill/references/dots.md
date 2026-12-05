@@ -46,7 +46,8 @@ If they skip the store, finish this review and continue with menus and lists. A 
 request to connect a store opens that store's own setup path.
 
 For MENY, use `tools.native_meny` and follow the native MENY enrollment in
-the installed guide. For Mathem, use the official Mathem ChatGPT connection
+the installed guide. Save recipes and the menu for signed-in shopping in that
+native household. For Mathem, use the official Mathem ChatGPT connection
 at `https://www.mathem.se/mcp` and the signed-in Swedish cloud browser.
 For a new connection use **Connect a store app in ChatGPT** in the installed
 guide. Give the chosen retailer's name, description, server URL, OAuth,
@@ -67,8 +68,10 @@ for the selected account, delivery, cart and saved-card checkout in SEK.
 Reuse the signed-in Mathem browser tab. Ask the owner for private sign-in
 only when Mathem requires it. For first enrollment, open Mathem in a
 cloud browser tab if one is needed.
-Complete the household preferences before initial enrollment. Subsequent
-planning and shopping use the seeded Mathem household. On scratch, bind its
+Complete the household preferences before initial enrollment. Mathem copies
+the planning bank, menu, list and preferences once. Continue in the seeded
+Mathem household for later changes. Its store actions support new saved-card
+checkout and reads of existing orders. On scratch, bind its
 private Library file before the first native command following enrollment.
 
 When the owner selects Oda, continue from the planning household. Explain
@@ -293,12 +296,16 @@ UUID with fresh address, receipt and form observations. Honor the expiry
 printed on each frame. An approved reduction requires a fresh preflight.
 Read the exact changed order independently. An unresolved read stays pending.
 
+## Hosted Oda saved-menu shopping
+
 For saved-menu Oda shopping, use the discovered `menu_shopping_command`
 and the saved-menu workflow in the installed guide.
 Use `begin_menu` with `mode:"compare"` to show the measured shortfall and
 extra cart items even when the current basket already has a delivery slot.
 The comparison ends after choosing exact product matches. Share its itemized
-result, stock uncertainties and any excluded fees.
+result, stock uncertainties and any excluded fees. If the owner then requests
+additions, start a new `begin_menu` operation with `mode:"keep"` and review
+its exact additions before applying them.
 Use `shopping_list.get` in the original planning home. For named ingredients,
 follow its pages and pass exactly their measured `kind:"ingredient"` row IDs
 in `begin_menu.selected_requirement_ids`. Keep the original menu, list and stock
@@ -328,6 +335,8 @@ Use the original attached mutation response and independent cart reads
 before each next stage. Stop on an unknown ending. Keep test writes out of
 scheduled planning.
 
+## Recipe delivery and scheduled planning
+
 For a saved-menu delivery, prepare the actual job and export its exact frozen part
 to a new file in a private directory. Pass the
 `recipe_delivery.read` `job_id` and `part_id` using `call REQUEST_UUID
@@ -355,8 +364,11 @@ read supplied attachments on the cloud computer before passing a transcript.
 
 For a plan-only native schedule, name the planning household, task and chat in
 the schedule. Reuse the same installed paths on its later turn. Check the
-destination for the actual result. For the separate native MENY interface,
-follow account binding and receipt recovery in `native_meny.guide`. Review an
+destination for the actual result.
+
+## Native MENY checkout and order changes
+
+For the separate native MENY interface, follow account binding and receipt recovery in `native_meny.guide`. Review an
 exact calendar window and obtain reservation approval before
 `delivery.select`. For an expired hold whose window still shows as selected,
 follow **Renew a selected MENY delivery window** in the installed guide.

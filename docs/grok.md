@@ -14,9 +14,10 @@ Paste this into the Grok Bot that will use Meal Concierge:
 > published stable program release using docs/runtime.md#choose-a-program-release.
 > Pin its tag to a full commit; do not install main. Identify the household. For a new setup,
 > ask whether I want to connect Oda, MENY or Mathem, or continue without a store.
-> Preserve my data and settings. Verify the running build, tools, skill and store
-> connection, report the release tag and running commit, and help me complete
-> login and activation.
+> Preserve my data and settings. Verify the running build, tools and skill. If I
+> choose a store, help me sign in privately and verify a cart read. If I choose
+> no store, show me a menu and its shopping list. Report the release tag and
+> running commit.
 
 This connects to the existing household when one is already installed.
 For a program update, use the [update prompt](../README.md#update-meal-concierge).
@@ -28,18 +29,16 @@ To choose a specific release, use the
 - An existing Grok Bot with cloud Shell access, native background execution, MCP
   registration and skills. Complete setup interactively so you can handle login
   and platform approvals.
-- Python 3.10+, `uv`, and the selected store's
-  [runtime prerequisites](runtime.md#install-and-attach).
-- A visible dedicated cloud browser for the user to complete store login. Login
-  on another computer does not authenticate the cloud installation.
+- Python 3.10+ and `uv` for every installation.
+- For a connected store, the [browser prerequisites](runtime.md#what-you-need)
+  and a dedicated browser visible on Grok's cloud computer for private sign-in.
 
 ## Manual setup
 
 ### 1. Install or reuse the household service
 
-Inspect shared files, active services, registrations and skills before creating
-anything. Reuse the intended healthy household, not another household or a test
-installation. Repeating setup does not authorize an update or reset.
+Check the intended household's known installation path, service registration
+and skill before creating anything. Reuse its healthy service on repeat setup.
 
 For a new installation, [choose a stable program release](runtime.md#choose-a-program-release)
 and retain its exact commit and checkout. A commit-specific GitHub ZIP is also
@@ -47,13 +46,16 @@ suitable; inspect archive paths before extracting into a new directory. Retain
 the release tag and archive provenance separately, since an archive installation
 cannot report its Git commit. Keep source separate from household data.
 
-Follow [external service setup](runtime-reference.md#externally-managed-hosts). Use
-`./install.sh install --manager external` with the chosen store, household and
-explicit paths, including the validated browser adapter and Chrome/Chromium.
-Keep data, OAuth tokens and browser profiles in a dedicated
-`/workspace` directory; separate replaceable code and short sockets can use
-`/tmp`. Installation leaves the service stopped and imports no collection.
-For Grok's visible cloud desktop, discover its actual display and install with
+Follow [external service setup](runtime-reference.md#externally-managed-hosts).
+Use `./install.sh install --manager external` with the household name and
+explicit home, code and socket paths. Keep household data in a dedicated
+`/workspace` directory. Install with `--provider none --initial-store-choice none`
+when the owner chose planning without a store. Continue to **Start and connect**.
+
+For a connected store, select `--provider oda`, `--provider meny` or
+`--provider mathem` and supply the validated browser adapter and Chrome/Chromium
+paths. Keep OAuth tokens and the dedicated browser profile in the private
+workspace. Discover Grok's visible cloud display and install with
 `--browser-mode headed --browser-display DISPLAY_VALUE`. If that desktop uses
 Xauthority, also pass `--browser-xauthority ABSOLUTE_AUTHORITY_FILE`; the browser
 user must have access to that file and display. These launch choices are saved
@@ -112,9 +114,9 @@ local bank is normal. Recipes from your selected, connected store are available
 without the optional collection. See
 [first use](usage.md) and [adding recipes](recipe-import.md).
 
-Installation does not enable orders, outgoing messages or schedules. Complete
-login below, then check authenticated cart access; product search alone does not
-prove login.
+For a store-free household, ask Grok for a menu and its shopping list. If you
+chose a store, complete the private login below and verify an authenticated
+cart read. Orders, outgoing messages and schedules require separate setup.
 
 ### Browser and login
 

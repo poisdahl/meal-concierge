@@ -29,21 +29,15 @@ details. Run shell examples from the repository root.
 
 ## Message presentation
 
-The shared [skill's destination profiles](../skill/SKILL.md#messages-and-destination-profiles)
-control meal-concierge replies. The installer copies this self-contained skill.
-There is no separate renderer,
-per-household formatting setting or duplicated agent instruction file.
+The installer copies the shared Meal Concierge skill. Its
+[conversation guidance](../skill/SKILL.md#guide-the-conversation) explains how
+to present choices in the user’s language and when to ask for confirmation.
+Use numbered text choices in ordinary messages and the host’s own choice
+fields when using a supported question tool.
 
-The profiles cover simple text, formatted chat and larger-screen interfaces,
-with terminal defaults and channel-specific differences. Grok Bot uses simple
-text where required by its delivery surface. These instructions do not
-change the [available agent integrations](../README.md#agent-support): preparing
-a profile for Codex, Claude Code or Grok does not install its connector.
-
-The agent selects content and style; the existing messaging adapter/tool owns
-the supported output format and conversion. A platform feature is usable only
-when the actual delivery path exposes it. Do not add a second conversion layer
-or advertise buttons, reaction-based choices or tables from client support alone.
+The host determines which formatting, controls and attachments reach the
+recipient. For recipe text, PDFs and images, follow the
+[delivery guide](recipe-delivery.md) for that agent and destination.
 
 Before claiming a destination is verified, exercise its real delivery path in
 a sandbox/test conversation, or an explicitly authorized recipient conversation:
