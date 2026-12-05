@@ -5,7 +5,14 @@ the original intent and identifiers. A timeout or missing notification is not
 proof that a write failed. Preparation, cart updates and generic order listings
 are not confirmation of a new purchase or order change.
 
+On a ChatGPT Dot, follow the issuing store command and its original journal.
+Hosted Oda uses the discovered shopping command, native MENY uses its checkout,
+edit and cancellation actions, and native Mathem supports reconciliation of its
+original checkout and read-only access to existing orders. [Dots store workflows](dots.md).
+
 ## Choose the operation
+
+For a managed service, use the matching tool for the requested change.
 
 | Situation | Existing tool path |
 |---|---|

@@ -13,9 +13,10 @@ Send this to Codex, Claude Code or another agent with access to your Hermes host
 > published stable program release using docs/runtime.md#choose-a-program-release.
 > Pin its tag to a full commit; do not install main. Identify the host and household. For a new setup,
 > ask whether I want to connect Oda, MENY or Mathem, or continue without a store.
-> Preserve my data and settings. Verify the running build, tools, skill and store
-> connection, report the release tag and running commit, and help me complete
-> login and activation.
+> Preserve my data and settings. Verify the running build, tools and skill. If I
+> choose a store, help me sign in privately and verify a cart read. If I choose
+> no store, show me a menu and its shopping list. Report the release tag and
+> running commit.
 
 This connects to the existing household when one is already installed.
 For a program update, use the [update prompt](../README.md#update-meal-concierge).
@@ -95,10 +96,10 @@ flow. For a running gateway, apply its normal reload/restart procedure when idle
 Ask Hermes to load the Meal Concierge skill and show setup, the selected
 household/store, store connection and available recipe sources.
 
-An empty new local bank is normal. Recipes from your selected, connected store
-are available without the optional collection. Follow
-[first use](usage.md), [store login](runtime.md#provider-oauth) and, if wanted,
-[adding recipes](recipe-import.md). Verify authenticated cart access after login.
+For a store-free household, ask Hermes to plan a meal and show its shopping list.
+If you chose a store, complete [store login](runtime.md#provider-oauth) and verify
+an authenticated cart read. A new local bank may be empty. See [first use](usage.md)
+and [adding recipes](recipe-import.md).
 Installation does not enable orders, outgoing email or schedules.
 
 Only trusted household users should access an attached Hermes chat: the service

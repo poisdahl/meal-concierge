@@ -13,8 +13,9 @@ Give the agent a recipe link, paste the text or attach a supported file:
 Or simply paste the link or the text and say "save this recipe". The agent reads
 it, translates it to your language and metric measures when needed, and saves it
 in a form you can plan and shop from. Each ingredient keeps its original line.
-Amounts the source states stay marked as source amounts; anything the agent had
-to work out, such as cups, a can or "1 onion", is saved as a labelled estimate.
+The recipe keeps source amounts such as “1 onion” as written. If the agent
+estimates the onion’s weight or the contents of a can whose size is missing,
+it labels the estimate and records its assumption.
 
 For example, send “Save this recipe” with the URL or pasted text, or “Use
 this for dinner on Friday” to include it in a menu. The agent checks the
@@ -54,11 +55,12 @@ domains, replace the list or turn web discovery off. Searching the wider web is
 off by default and can be enabled separately. Disabled domains remain excluded
 even in broad search. These are search preferences, not licensed integrations.
 
-The agent uses its available web-search tool and submits selected, assessed
-recipes to the normal menu planner alongside local and store recipes. Search
-or page failures are reported; they do not disable local/store planning. Exact
-portions and ingredients must come from the recipe, not a search snippet.
-User-supplied recipe links and text still work with automatic web search off.
+By default, Meal Concierge searches the enabled sites directly. An installation
+can also use the agent’s own search tool or a configured search provider.
+The agent reads the selected recipes for their portions and ingredients before
+planning alongside local and store recipes. It reports search or page failures.
+You can still give it recipe links and text when automatic web search is off.
+See [recipe search](recipe-search.md#choose-a-backend).
 
 ## Sources and files
 
@@ -92,16 +94,18 @@ The **Optional Recipe Collection** adds recipes to the local bank for use withou
 fetching their source pages. To **install it or update an existing copy**, send:
 
 > Synchronize the latest Optional Recipe Collection into my existing Meal
-> Concierge installation. Permanently remove collection recipes that are no
-> longer included. Preserve every other local recipe and favorite. Report the
-> imported version and any conflicts or incomplete results. Follow docs/maintenance.md
-> and use the installer’s pack operation, not individual recipe tools.
+> Concierge installation. If the publisher has withdrawn entries, show me the
+> counts and sample, including affected edits and favorites. Import only if I
+> approve those withdrawals as a group. Report the version and any conflicts.
+> Follow docs/maintenance.md and use the installer’s pack operation.
 
-The agent uses `prepare-recipes` to download and validate the current published
-collection while the service remains available, without a GitHub API token.
-It waits for active work to finish, stops the service, imports the exact prepared
-archive offline, then starts the service again. You do not have to find a release
-number or download the file yourself.
+The agent downloads and verifies the collection with `prepare-recipes`.
+If the update would delete entries, the preview reports the number affected,
+including edits and favorites, and shows a sample. The agent applies the
+prepared archive offline once your approval covers those withdrawals. On a
+persistent service, it waits for active work to finish, stops the service for
+the import and restarts it when recovery permits. On a foreground installation,
+it imports between calls. No GitHub API token is needed.
 
 **Updating the program does not update the collection.** If you have an older
 installation, update the program first. You can request both together using the

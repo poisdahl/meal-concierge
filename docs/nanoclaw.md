@@ -15,9 +15,10 @@ Send this to Codex, Claude Code or another agent with access to your NanoClaw ho
 > Pin its tag to a full commit; do not install main. Identify the host and household. For a new setup,
 > ask whether I want to connect Oda, MENY or Mathem, or continue without a store.
 > Use my intended trusted NanoClaw group.
-> Preserve my data and settings. Verify the running build, tools, skill and store
-> connection, report the release tag and running commit, and help me complete
-> login and activation.
+> Preserve my data and settings. Verify the running build, tools and skill. If I
+> choose a store, help me sign in privately and verify a cart read. If I choose
+> no store, show me a menu and its shopping list. Report the release tag and
+> running commit.
 
 This connects to the existing household when one is already installed.
 For a program update, use the [update prompt](../README.md#update-meal-concierge).
@@ -95,8 +96,9 @@ start another household service.
 In the attached group's actual conversation, ask NanoClaw to load the Meal
 Concierge skill and show setup, the selected household/store, store connection
 and available recipe sources. Verify that an unrelated group has no attachment.
-Complete [store login](runtime.md#provider-oauth) on the host as needed, then
-verify an authenticated cart read.
+For a store-free household, ask the group agent for a menu and its shopping
+list. If you chose a store, complete [store login](runtime.md#provider-oauth)
+on the host, then verify an authenticated cart read from the group.
 
 An empty new local bank is normal. Recipes from your selected, connected store
 are available without the optional collection. See

@@ -4,8 +4,9 @@ The easiest setup is to use the [installation prompt](../README.md#installation)
 and the guide for your already installed agent. This page gives the shared
 manual steps and the information an installing agent needs.
 
-Meal Concierge runs as a separate service. Your agent connects to it; recipes,
-settings and store login belong to the service installation.
+On a managed host, Meal Concierge runs as a separate service. Your agent connects
+to the household that holds its recipes, settings and store login. For a ChatGPT
+Dot, use the [foreground installation and store guide](dots.md#install-with-your-dot).
 
 ## Choose a program release
 
@@ -25,13 +26,15 @@ For a new installation or a requested program update, use the
    guide for version-specific requirements. Keep the selected commit even if
    an older tagged guide still says to obtain “latest main”.
 
-For example, this checks out **v0.1.2**, not a moving “latest” version. With Git
-installed, replace the tag and the new, unused source path for your selection:
+Set `program_tag` to the exact tag you selected above and `source_dir` to a
+new directory outside the household data. With Git installed, run:
 
 ```sh
-git clone --branch v0.1.2 --depth 1 \
-  https://github.com/poisdahl/meal-concierge.git /absolute/meal-concierge-v0.1.2
-cd /absolute/meal-concierge-v0.1.2
+program_tag='vMAJOR.MINOR.PATCH'  # Replace with the selected published tag
+source_dir="/absolute/meal-concierge-$program_tag"
+git clone --branch "$program_tag" --depth 1 \
+  https://github.com/poisdahl/meal-concierge.git "$source_dir"
+cd "$source_dir"
 git checkout --detach
 git rev-parse HEAD
 git status --short
@@ -188,18 +191,18 @@ an order or send email.
 
 ## Provider OAuth
 
-Oda and Mathem use the same connection procedure with separate store accounts.
-First authorize the connection using the installed helper. Substitute the
-program and token paths recorded in the installation's `runtime.json`:
+For an installer-managed Oda or Mathem household, run this on its host in
+the runtime owner's private terminal. Use the household’s actual home.
 
 ```sh
-/absolute/program/current/venv/bin/python -I /absolute/program/current/provider_oauth.py \
-  --provider oda --tokens /absolute/data-home/tokens
+./install.sh store-login --home /absolute/data-home
 ```
 
-For Mathem, use `--provider mathem`. Complete the authorization in the browser.
-Adding `--status` inspects saved authorization only; ask the service to check
-that it can actually reach the store after login.
+Complete authorization in the browser. The installer uses the household's
+configured store, program and token directory. Ask the agent to check the
+store connection and read the cart. For a deployment managed by another host
+or container, follow its private sign-in procedure. For a Dot, follow the
+[ChatGPT store connection guide](dots.md#connect-a-store-app-in-chatgpt).
 
 For checkout, also log into the **same account** in the installation's dedicated
 browser and check its delivery address and saved payment method. Authorization
@@ -358,10 +361,10 @@ reconcile the original operation first.
 ### Add or update the recipe collection
 
 > Synchronize the latest Optional Recipe Collection into my existing Meal
-> Concierge installation. Permanently remove collection recipes that are no
-> longer included. Preserve every other local recipe and favorite. Tell me which
-> version was imported and whether any conflicts need my attention. Follow
-> docs/maintenance.md and use the installer’s pack operation, not individual recipe tools.
+> Concierge installation using the installer’s pack operation in docs/maintenance.md.
+> Show the withdrawal preview if any entries, edits or favorites would be removed.
+> If there are withdrawals, import only if I approve the whole preview. Tell me
+> the imported version and any conflicts.
 
 The same request **adds the collection for the first time or updates it later**.
 If you have an older program version, update the program first. This also applies

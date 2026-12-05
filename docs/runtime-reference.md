@@ -106,17 +106,21 @@ Oda or MENY require the authorized provider setup.
 
 `install --provider none` needs neither `agent-browser` nor Chromium. The service
 owns its local state and socket with the same process/alias checks as connected
-installations. No retailer or checkout browser is constructed. Omitting a
-provider retains the legacy Oda default; `none` is explicit.
+installations. No retailer or checkout browser is constructed. When creating a
+new configuration, omitting `--provider` prompts for Oda, MENY, Mathem or no
+store in an interactive terminal. For a non-interactive install, ask the owner
+and pass the choice with `--provider oda|meny|mathem|none`. When the installer
+reads an existing configuration that lacks a provider, it interprets it as Oda.
 
 Only a store-free installation can use `connect-store --provider oda|mathem|meny`.
 Stop it first. Browser validation runs before private documents change. The
-installer backs up the complete private installation and old `runtime.json`,
+installer backs up the state tree, configuration and original `runtime.json`,
 stages the exact connected state/config/runtime documents, and records their
 before/after digests in `pending-store.json` and `maintenance.json`. It publishes
 those documents and the stopped supervisor unit, then clears the journals.
-Recipes and shopping-list state remain in place. This is not a provider switch
-for an existing shopping account, and direct config editing remains rejected.
+Recipes, menus, household preferences and shopping-list entries stay in the
+same home. The household reopens its setup review. An installation already
+bound to a retailer needs a separate home to use another store.
 
 If interrupted, rerun `connect-store` with the same provider and original browser
 settings/paths. It resumes only if each document matches its exact original or
@@ -250,8 +254,11 @@ Repeated setup should discover the matching installation, inspect its identity
 and attach to its healthy service. `install` refuses an existing installation;
 it does not mean update. Before stopping a healthy execution for `update`, run
 `check-browser` from the new source while the exact execution remains active.
-Repair missing prerequisites first. Then the owner must stop that execution and
-establish that no service survives. Before a backup, stop it directly. External offline
+Repair missing prerequisites and run `prepare-program` against that home while
+the service is available. Keep its `prepared_program` ID. Once idle, stop that
+exact execution, establish that no service survives and apply the prepared
+update as described [below](#updates-failures-and-recovery). Before a backup,
+stop the execution directly. External offline
 checks use the existing ownership locks; acquiring those checks can create lock
 files and remove a proven-stale socket, so they are not read-only inventory.
 Busy, invalid or uncertain targets fail without permission to take them over.
@@ -420,9 +427,16 @@ cannot later restart: disabling/retiring that old owner remains mandatory.
 
 ```sh
 ./install.sh check-browser --home /private/household
+./install.sh prepare-program --home /private/household
+```
+
+Keep the returned `prepared_program` ID. Once active work has finished and
+uncertain operations are resolved, apply that exact preparation. For native
+service owners, use the same home throughout:
+
+```sh
 ./install.sh stop --home /private/household
-./install.sh backup --home /private/household --backup /private/backups/manual-copy
-./install.sh update --home /private/household
+./install.sh update --home /private/household --prepared-program PREPARATION_ID
 ./install.sh start --home /private/household
 ./install.sh attach --home /private/household
 ```
@@ -430,16 +444,21 @@ cannot later restart: disabling/retiring that old owner remains mandatory.
 Run `check-browser` from the candidate source before stopping a healthy owner;
 when explicit executable paths are needed, pass the same values to both the check
 and `update`. The check neither takes ownership nor changes the installation.
-The installer refuses updates/backups while the owner is active. It builds and
-checks the candidate venv before migration; under offline lifetime locks it copies
-the full state tree/config, opens and migrates both JSON and SQLite, publishes
-its own native definition and switches code. Updates preserve exact recipe refs,
+Preparation stages dependencies and rehearses the JSON and SQLite migrations
+on private copies while the service is still available. The offline update
+checks the preparation again, backs up the full state tree and config under
+ownership locks, migrates both stores, publishes its native service definition
+and switches code. To keep an additional named backup while stopped, use
+`./install.sh backup --home /private/household --backup /private/backups/manual-copy`.
+Updates preserve exact recipe refs,
 local edits, histories and outstanding operations. They do not rerun the selective
 `migrate.py` importer, change primary libraries or reconcile provider effects.
 
 `maintenance.json` blocks service start after a migration/publication failure.
 `pending-install.json` preserves exact paths if first installation is interrupted.
-Retry `update --home ...` to finish from the current data. Native registration is
+For an interrupted update, retry `update --home ...` from the original pinned
+checkout, using its existing maintenance record. Omit `--prepared-program`
+during this recovery. Native registration is
 an exclusive link to that home's durable definition: retry cannot overwrite a
 foreign service unit. Partial build directories and backups are retained for
 inspection, not automatically pruned. A failed migration can have upgraded one
@@ -789,8 +808,8 @@ Verify helper completion and secret-free `--status`, then normal native service
 status and authenticated cart read. A product search alone does not prove login.
 On timeout or an uncertain result, check the original helper and stored-grant
 status before starting another login. Follow the shared
-[session and payment guidance](../skill/SKILL.md#store-setup-and-payment-readiness)
-and [confirmation policy](../skill/SKILL.md#delivery-checkout-and-email).
+[store connection guidance](runtime.md#provider-oauth) and
+[checkout confirmation guidance](../skill/SKILL.md#delivery-and-orders).
 
 ## Checkout identity and Oda payment attempts
 

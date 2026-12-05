@@ -16,11 +16,12 @@ optional offline collection.
 ## Set up your household
 
 At first setup, choose Oda (Norway), MENY (Norway), Mathem (Sweden) or
-continue without a store. Your agent guides you through the selected store's
-connection. If you already chose during installation, it uses that answer.
-Then review the household, portions, dietary preferences, meal plan
-and recipe sources. Keep the suggested settings or describe what you want to
-change. Ask to review your setup again at any time.
+continue without a store. Your agent reuses a choice you already made during
+installation. Review the household size, portions, dietary preferences, meal
+plan and recipe sources. Keep the suggested settings or describe your changes.
+On a ChatGPT Dot, complete this first preference review in the planning
+household before enrolling the store. Your agent then guides you through any
+sign-in the store requires. You can revisit your preferences at any time.
 
 Reset only the settings you name. For agent tools, profile `reset` requires
 explicit `paths` such as `["meals.portions"]`; `["*"]` resets the entire profile,
@@ -197,11 +198,17 @@ live cart and accounts for verified goods already there. It may need your choice
 where a quantity, substitution or package size is unclear.
 
 - “Show the groceries and estimated cost before changing the cart.”
-- “Make sure we have two cartons of milk in the cart.”
-- “Add our usual household items as well.”
 - “Compare a cheaper version of this menu.”
 - “Find suitable offers on dinner ingredients, then suggest meals around them.”
-- “Just order these groceries; I don't need a meal plan.”
+
+On a managed store installation, you can also ask for groceries without a
+menu. For example, “Make sure we have two cartons of milk in the cart” or
+“Add our usual household items as well.”
+
+On a ChatGPT Dot, Oda can add all or selected measured ingredients from your
+saved menu. For example, “Show the milk and carrots from this menu and add
+the packages I approve.” Personal extras can stay on the shopping list.
+See [Oda saved-menu shopping](dots.md#oda-saved-menu-shopping).
 
 For a one-off order, ask for the earliest delivery or tomorrow's options.
 With flexible dates the agent checks today and tomorrow in the store's
@@ -234,22 +241,27 @@ and allergens yourself; missing information is not proof a product is suitable.
 
 ## Checkout and existing orders
 
-Oda and Mathem follow the same workflow: review the cart, choose delivery,
+Review the cart and choose delivery with your agent. For Oda and Mathem,
 prepare checkout, then confirm the final summary. Both support saved-card
 checkout in their dedicated browser. Oda also supports Vipps; MENY uses Vipps.
 Complete any store, bank or phone approval yourself.
 
-Preparing checkout does not place an order. The default is to ask for your
-confirmation before submitting. You can separately arrange standing authorization,
-which lets a clear request to order or cancel proceed after the current summary
-has been verified. It does not remove payment-provider approvals.
+“Show my cart and available delivery windows” and “Prepare checkout and show
+the final total” both stop before placing an order. A managed installation
+asks for confirmation by default. With standing authorization, a clear request
+to order or cancel can proceed after the agent verifies the current summary.
+On a Dot, shopping uses the store’s foreground review and approval steps.
 
-- “Show my cart and available delivery windows.”
-- “Prepare checkout and show the final total.”
+On a managed installation, you can ask to change an eligible existing order:
+
 - “Add milk to my existing order.”
 - “Remove one item from that order.”
 - “Move the delivery to Friday.”
 - “Cancel this order.”
+
+On a ChatGPT Dot, Oda and MENY support changes to eligible orders. Mathem
+can show the order list and the details of a selected order. See the
+[Dot store guide](dots.md#store-availability) for each store’s supported steps.
 
 Changes depend on the store's current cutoff and available controls. Review
 any price change. An accepted merchant change does not prove a bank refund has
@@ -261,17 +273,22 @@ the original attempt before making another one.
 > Give me the recipes for the saved menu as a PDF.
 
 Chat text is the default for new installations; PDF and available images depend
-on your agent's actual attachment support. Email is optional and contains the
-complete recipes without a duplicate PDF by default. Choose delivery after
+on your agent's actual attachment support. On a managed installation with a
+configured sender, recipe email contains the complete recipes by default.
+Choose delivery after
 confirmed purchase to receive that order's saved recipes promptly. Grocery-only
 orders produce no recipe message. A PDF remains useful through a supported
 message destination when email is unavailable or when explicitly requested. See
 [recipe delivery](recipe-delivery.md) for setup, timing and limitations.
 
-For repetition, ask your agent to schedule the weekly plan or shopping preparation.
-The agent needs a persistent scheduler and an available host. Automatic ordering
-is a separate opt-in with delivery rules and any spending limit you choose; ordinary planning does
-not enable it. Vipps still requires approval on your phone.
+On a managed installation with a persistent scheduler and an available host,
+you can schedule a weekly plan or shopping preparation. Automatic ordering
+requires a separate opt-in with delivery rules and any spending limit you
+choose. Vipps still requires approval on your phone.
+
+On a ChatGPT Dot, the native scheduler supports planning only. Choose the
+task, time zone and destination chat, then check that a later plan arrives
+there. See [scheduled planning on a Dot](dots.md#attachments-and-scheduled-planning).
 
 Ask to show, change or pause the schedule. Pausing recipe messages is separate
 from pausing grocery planning or ordering. Confirm which activity you want to stop.
@@ -282,9 +299,12 @@ from pausing grocery planning or ordering. Confirm which activity you want to st
 [update the optional collection](runtime.md#versioned-recipe-package-integration)
 separately. Neither requires starting a new household.
 
-If tools disappear, open a new conversation and ask the agent to inspect its
-connection to the existing service. To check Oda or Mathem after a sign-in
-problem, ask your agent to check the store connection now. If sign-in is
+For a ChatGPT Dot, use its [update and troubleshooting guide](dots.md#updates-and-troubleshooting).
+
+If tools disappear from a managed installation, open a new conversation and ask
+the agent to inspect its connection to the existing service. To check Oda or
+Mathem after a sign-in problem, ask your agent to check the store connection
+now. If sign-in is
 required, complete the household's private login on its installation host.
 For standalone installs, run `./install.sh store-login` from the project directory
 in the runtime owner's private terminal, with the same `--home` used at installation.
@@ -313,12 +333,13 @@ quantities are labeled estimates with assumptions. Ask to save an adaptation
 when it should become a lasting bank entry. Oda, Mathem and MENY recipes retain
 their store binding and use the existing schema-2 format.
 
-If Oda or Mathem loses the reply to an ordinary grocery cart update, Meal
-Concierge reads the cart again. When the whole cart has the requested items
+If a managed Oda or Mathem installation loses the reply to an ordinary cart
+update, Meal Concierge reads the cart again. When the whole cart has the requested items
 and quantities, shopping can continue. The original write stays recorded as
 uncertain and is never resent by recovery. If that first read is unavailable,
-preparing checkout checks the cart again. If the quantities differ, Bob can show the cart. Tell Bob “use this cart and
-continue” to accept those contents. Bob checks them again before continuing.
+preparing checkout checks the cart again. If the quantities differ, ask your
+agent to show the cart. Say “use this cart and continue” to accept those contents. The agent checks them again before
+continuing.
 A cart observation cannot confirm payment or an existing order change.
 
 An explicit request to empty the cart uses its freshly observed digest. The menu

@@ -11,20 +11,21 @@ computer. Verify that the Dot can reopen the same household in a later task.
 
 Paste this into your Dot:
 
-> Set up Meal Concierge on your own cloud computer from
-> https://github.com/poisdahl/meal-concierge. Follow docs/dots.md at the latest
-> published stable release that includes the Dots commands. Reuse my existing
-> household if present. Load the shared skill, verify the commands, show me
-> the setup question and report the release and exact commit. Start with meal
-> planning and shopping lists in chat. Ask whether I want to connect Oda, MENY
-> or Mathem, or continue without a store. Guide me through the store I choose.
+> Set up Meal Concierge on your cloud computer from https://github.com/poisdahl/meal-concierge.
+> Reuse my household if one is already installed. For a new installation, follow docs/dots.md from
+> the latest stable program release. Load the installed skill and verify the
+> foreground runner. For a new household, ask whether I want Oda, MENY, Mathem
+> or no store. Show my household settings and ask whether to keep or change them.
+> Guide me through the store I choose and verify the connection before shopping.
+> Show menus and shopping lists in chat when I plan. Tell me the installed tag and commit.
 
-If you are testing a pull request, give your Dot the **full reviewed commit**
-and ask for a separate test installation at that commit. Use that commit’s
-instructions. Report it as a test build; an untagged commit is not a published
-stable release. For a normal install use the
-[published program release selection](runtime.md#choose-a-program-release).
-If no published release has these commands, ask for an exact candidate commit.
+For a new installation, select a published stable program tag and resolve its
+full commit. Use its `docs/dots.md` and installed `foreground.py`. Run `tools`
+in the intended household and verify the commands for the store you chose.
+[Choose a program release](runtime.md#choose-a-program-release).
+
+For an explicitly requested PR test, give your Dot the full reviewed commit.
+Use a separate test installation and the guide from that commit.
 
 For a live MENY test, have the owner designate the retailer account and
 ordinary cart. Bind the signed-in cloud browser with writes disabled, using
@@ -188,11 +189,18 @@ portions and significant substitutions.
 
 ### Store availability
 
-| Store | Route on a Dot | Payment |
+| Store | Where to plan and shop | Checkout and existing orders |
 |---|---|---|
-| Oda (Norway) | Attached Oda app and its signed-in website | NOK, saved card or Vipps |
-| MENY (Norway) | Public catalog and signed-in MENY website | NOK, Vipps |
-| Mathem (Sweden) | Attached Mathem app and its signed-in Swedish website | SEK, saved card |
+| Oda (Norway) | Keep menus in the planning home. In the separate hosted Oda home, use the attached app to compare or add all or selected measured ingredients from a saved menu. | Saved card or Vipps in the signed-in shop, in NOK. Eligible orders support additions, reductions and delivery moves. Use the signed-in receipt for cancellation. |
+| MENY (Norway) | Browse the public catalog from the planning home. For signed-in shopping, save the recipes and menu in the separate native MENY household and use its bound browser tab. | Vipps for home delivery, in NOK. Read the exact order for eligible edits or cancellation. |
+| Mathem (Sweden) | Enrollment copies the planning home's recipes, current menu, list and preferences once. Continue planning and shopping in the Mathem household with the attached app and signed-in Swedish tab. | Saved card for a new purchase, in SEK. Existing-order tools read the order list and individual receipts. |
+
+On hosted Oda, the one-package cart test adds and removes its unit. For a request
+to keep groceries in the cart, use the saved-menu workflow with the owner's
+measured ingredients. A comparison can include an existing delivery reservation
+or grouped items. Adding groceries requires an unreserved cart with unique,
+ungrouped product lines. Keep an existing reservation unless the owner asks
+to change it. [Shop a saved Oda menu](#oda-saved-menu-shopping).
 
 The planning installation uses `provider=none`. A separate hosted Oda
 installation can search products and recipes and read the cart, delivery
@@ -1612,6 +1620,12 @@ through the Dot’s Scheduled view. Shell background execution is not a schedule
 
 ### Updates and troubleshooting
 
+> Update Meal Concierge on this Dot to the latest compatible stable program release.
+> Check the original household and any active shopping before switching builds.
+> Preserve my menus, keys and receipts. If a private shopping register needs to
+> change, explain the effect and ask before retiring it. Verify the updated
+> household and reopen a previous receipt.
+
 Before updating a hosted Oda home whose `tools.cart_write_command` is
 `library-shopping`, retain its original release and home. The private v2
 register is bound to that build and Oda connection. Preserve the private
@@ -1641,14 +1655,21 @@ the saved menu and a prior receipt. In the hosted Oda home, verify `tools`,
 reopen a previous receipt and use the attached plugin for a fresh read.
 Reuse the original home for repeat setup.
 
-The installed `native-meny` launcher keeps the original verified release
-selected across a planning update. Resolve any original MENY review, cart
-change, payment, edit or cancellation with that release. Then run
-`native-meny use-current` with the same `--home`, recheck
-`tools.native_meny.build`, and reopen an old receipt
-and a fresh signed-in cart or order read. Keep the native household and its
-browser target registry. Standalone MENY households keep their original
-compatible launcher paths.
+The installed MENY launcher keeps its issuing release across a planning
+update. For an idle workspace household without a Library registration, run
+`native-meny use-current` in the same planning home with its discovered root.
+Verify the build in that root's discovery entry, reopen an old receipt, and make
+a fresh signed-in cart or order read. A Library registration uses
+`native-meny library-use-current` for a verified read-only registration before
+shopping, or for the specific recovery cases in its guide. Keep active
+shopping on the issuing release and original journal. Standalone MENY households
+keep their compatible launcher. [MENY Library update and recovery](#private-library-journal-for-a-meny-test).
+
+For a Mathem Library household, settle outstanding shopping on its original
+build, then run `native-mathem library-upgrade` on the new build with the
+original file, private key and latest checkpoint. If already updated, a
+compatible build can inspect or reconcile the original attempt with
+`native-mathem library-recover`. [Mathem update and recovery](#connect-mathem).
 
 For an explicitly requested PR test, use a clean checkout of the reviewed
 full commit and the same staged update steps. Confirm `tools` reports that
@@ -1684,7 +1705,13 @@ MENY cart change, reconcile in the original household as described below.
 Keep its target registry and operation receipt available through recovery.
 
 Use the existing [Optional Recipe Collection procedure](runtime.md#versioned-recipe-package-integration)
-in the planning home. Run `install.sh prepare-recipes` with its explicit
+in the planning home. Imports, updates and removals apply to that home's
+recipe bank. Native MENY has its own bank. For a new Mathem household, import
+a requested collection before enrollment to include it in the initial copy.
+An enrolled Mathem household keeps its own bank. For a Mathem Library journal,
+allow for its 32 MiB encoded storage limit when choosing a collection.
+
+Run `install.sh prepare-recipes` with the planning home's explicit
 `--home` and confirm the prepared version and digest match the intended archive.
 If `withdrawals.count` is positive, check the deletion count, favorite
 and edit counts, and sample entries. Leave the collection in place until the

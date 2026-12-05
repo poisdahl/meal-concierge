@@ -14,9 +14,11 @@ four choices in their language. Use a store or skip choice already given during
 installation. For a planning household, read `current.store_choice` and record
 a new answer through `setup.apply` with `keep_current=false` and
 `changes.store_choice`. On a Dot, this choice alone leaves the other household
-preferences open. Offer the owner the current preferences and the option to keep
-the defaults or change them. Complete the separate
-connection step for the selected retailer. For an existing store-bound household, guide the owner through
+preferences open. Show the current settings and ask whether to keep or change them.
+On a managed store-free service, `setup.apply` completes setup. Review the settings
+with the owner before applying the store choice and any preference changes together.
+Complete the connection step for the selected retailer. For an existing
+store-bound household, guide the owner through
 that store's private sign-in when needed. On a Dot use the selected store's
 entry in the foreground guide. On a managed installation use the first-store
 connection in the host's installation guide. Verify a fresh store read before
@@ -448,17 +450,23 @@ unrelated extras using each returned `extra_id` as input `id`; use the full row
 Checks mean list completion, not confirmed pantry stock. Changed quantities and
 new independent menus reopen rows; explicit replans preserve unchanged checks.
 
-Only when the user wants retailer suggestions, call `match` with the current
-`list_ref`. A connected account is needed, but ordering is optional. Explain that
+For a standalone product search in hosted Oda, use `catalog.products`. For
+suggestions for a saved menu, read its measured list in the planning home.
+Use the separate Oda home's `menu_shopping_command` to compare the basket or
+prepare requested additions from the saved ingredients.
+[Hosted Oda saved-menu shopping](references/dots.md#hosted-oda-saved-menu-shopping).
+
+For a connected household that supports `shopping_list.match`, use the current
+`list_ref` when the owner wants retailer suggestions. Ordering is optional. Explain that
 product suggestions/prices cover menu ingredients; personal extras stay on the
 ordinary list and are excluded from that estimate, along with recurring goods
 and delivery. If offline, keep the ordinary list usable. Oda products used as a
 REMA reference do not establish REMA assortment, price or stock. Do not imply
 cross-retailer comparison from a single connected store.
 
-Follow the returned product-review continuations and use `products.get` for
-later pages. If the user then requests a cart, continue through the existing
-reviewed `products.apply` and checkout flow below. Neither list checks nor
+For this `match` workflow, follow the returned product-review continuations
+and use `products.get` for later pages. If the user then requests a cart,
+continue through the reviewed `products.apply` and checkout flow below. Neither list checks nor
 matching is permission to mutate a cart, place an order or pay.
 
 ## Select products and update the cart
@@ -653,7 +661,7 @@ fees and unknown prices. Ask once which window to reserve. Reuse a choice
 that already covers the current basket and payable terms. Respect an explicit
 deadline with dated reads. The weekly schedule applies to recurring planning.
 
-Delivery `list` queries each supplied ISO date separately, at most seven per
+Managed delivery `list` queries each supplied ISO date separately, at most seven per
 call. For Oda/Mathem, an undated call observes one provider-selected date; it is
 not a search of the whole week. Report an empty result only for the bounds checked,
 without inferring that the retailer is fully booked. When the user's request

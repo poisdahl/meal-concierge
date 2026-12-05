@@ -21,18 +21,10 @@
 **Plan meals, save recipes and shop for groceries through your AI agent.**
 
 Use food you already have and shop through **Oda, Mathem or MENY**.
-Meal Concierge keeps your recipes and household preferences between conversations.
-It runs on the computer hosting your agent. ChatGPT Dots can run meal planning
-and shopping lists on their own cloud computer through the foreground runner.
-For a new Dot, verify the saved menu and its receipt in a later task. If the
-Dot has only task-local storage, keep a verified planning backup in owner-only
-storage that a later task can reopen. The menu and shopping list appear in chat.
-[Continue a saved menu](docs/dots.md#recover-a-store-free-planning-household).
-A Dot with writable temporary storage can keep its Oda shopping records in
-a private Library file. The ordinary workflow covers saved menus, delivery
-and checkout. A separate one-package test verifies a real cart addition and
-removal. [Shop with Oda](docs/dots.md#ordinary-oda-shopping-with-a-private-library-file)
-· [Test one package](docs/dots.md#one-product-cart-in-chatgpt-library)
+Meal Concierge saves your recipes, menus and preferences in your household.
+On a ChatGPT Dot, your weekly menu and shopping list appear in the conversation.
+You can plan without a store or connect Oda, MENY or Mathem to shop. The Dot
+guides you through the account connection and any private payment approval.
 
 [Install](#installation) · [Set up a Dot](#set-up-with-a-chatgpt-dot) · [First use](#first-use) ·
 [Update](#update-meal-concierge) · [Recipe collection](#add-or-update-the-recipe-collection) ·
@@ -40,8 +32,8 @@ removal. [Shop with Oda](docs/dots.md#ordinary-oda-shopping-with-a-private-libra
 
 ## Installation
 
-Use an existing agent on **Linux, Apple Silicon macOS, Grok's cloud computer,
-or a ChatGPT Dot's cloud computer**.
+Choose the guide for the agent and computer that will hold your household.
+Use the installer and guide from the same program release. [Program releases](#program-releases-and-exact-versions)
 
 ### Agent support
 
@@ -53,6 +45,7 @@ or a ChatGPT Dot's cloud computer**.
 | [Codex and ChatGPT Work Local](docs/client-install.md) | Same local package; Codex desktop/CLI or Work Local on the service host. |
 | [Claude Code](docs/client-install.md) | CLI or Claude Desktop **Code → Local**, on the service host. |
 | [Grok Bot](docs/grok.md) | Grok's cloud computer. |
+| [Muse](docs/muse.md) | Managed household service on a compatible host. Muse also has limited native adapters. |
 | [ChatGPT Dots](docs/dots.md) | Cloud meal planning and shopping with Oda, MENY or Mathem. See [store setup and coverage](docs/dots.md#store-availability). |
 
 ### Requirements
@@ -71,8 +64,10 @@ or a ChatGPT Dot's cloud computer**.
 Use Meal Concierge **without a store** for recipes, inspiration, menus and a
 normal shopping list. No store account or browser is required in this mode.
 Optionally connect **one store per installation** for product suggestions and
-ordering; trusted agents can share the household. Catalog matching needs your
-own store connection. Delivery also needs an address in its delivery area.
+ordering. Trusted agents can share a managed household. Shopping against your
+own cart needs a verified store connection and delivery needs an address in
+the store's service area. A Dot can also search the [public MENY catalog](docs/dots.md#public-meny-catalog)
+without signing in.
 
 This table describes the managed store runtimes.
 
@@ -89,16 +84,6 @@ and approve payment requests privately in the Vipps app. Follow the
 [Dots store guide](docs/dots.md#store-availability) for the cloud browser and
 handoff steps.
 
-For a MENY trial registered in a private Library file, keep the original
-store tab. If the agreed delivery window stays selected after its reservation
-expires, the Dot can review that window for renewal and check the new expiry.
-[Renew a selected MENY delivery window](docs/dots.md#renew-a-selected-meny-delivery-window)
-
-If the original MENY tab disappears between turns and the household is idle,
-the Dot can read your orders in another tab after verifying the same account
-and ordinary cart.
-[Read MENY orders on a Dot](docs/dots.md#read-only-rendered-order-history)
-
 Enter passwords, payment details and required approvals in the trusted store
 or payment interface, never in chat.
 
@@ -106,13 +91,13 @@ or payment interface, never in chat.
 
 Send this in your private Dot conversation:
 
-> Set up Meal Concierge on your own cloud computer from https://github.com/poisdahl/meal-concierge.
-> Follow docs/dots.md at the latest published stable release that supports Dots.
-> Reuse my household if present, load the installed skill and show me the setup question.
-> Show my weekly menu and shopping list in chat. For a new household, ask whether I want
-> to connect Oda, MENY, Mathem or continue without a store. Guide me through my choice
-> and verify the connection before shopping. Show my household settings and ask
-> if I want to keep or change them. Tell me the exact commit you installed.
+> Set up Meal Concierge on your cloud computer from https://github.com/poisdahl/meal-concierge.
+> Reuse my household if one is already installed. For a new installation, follow docs/dots.md from
+> the latest stable program release. Load the installed skill and verify the
+> foreground runner. For a new household, ask whether I want Oda, MENY, Mathem
+> or no store. Show my household settings and ask whether to keep or change them.
+> Guide me through the store I choose and verify the connection before shopping.
+> Show menus and shopping lists in chat when I plan. Tell me the installed tag and commit.
 
 **Choosing a store on a Dot.** Oda and Mathem use their respective official ChatGPT
 apps for products, cart and delivery. The Dot reuses an existing connection
@@ -127,12 +112,16 @@ changing the cart or checking out, the Dot verifies the same Oda account and
 cart in its cloud browser.
 [Connect Oda or Mathem in ChatGPT](docs/dots.md#connect-a-store-app-in-chatgpt).
 MENY uses its signed-in website in the Dot's cloud browser. You can also start
-with menus and lists and choose a store later.
+with menus and lists and choose a store later. To shop an existing plan with
+MENY, save its recipes and menu in the signed-in MENY household. Mathem copies
+the current plan and recipe bank once at setup.
 When setting up Oda, you can also include its published recipes in the same
 saved menu and measured shopping list as recipes from other enabled sources.
 [Oda setup](https://oda.com/mcp) · [Mathem setup](https://www.mathem.se/mcp) · [First use on a Dot](docs/dots.md#first-use)
 
 On a new Dot, ask it to reopen the saved menu and its receipt in a later task.
+If its storage is temporary, keep the planning backup and any shopping recovery
+key in owner-only storage the Dot can reopen.
 The [Dots installation guide](docs/dots.md#install-with-your-dot) covers connecting
 to the registered computer, private backups and each store's setup.
 
@@ -142,7 +131,7 @@ Send this to an agent with access to the intended host, or
 to **Grok Bot** for its cloud installation. Replace the bracketed name:
 
 > Set up Meal Concierge from https://github.com/poisdahl/meal-concierge
-> for my existing [Hermes / OpenClaw / NanoClaw / Codex / ChatGPT Work Local / Claude Code / Grok Bot].
+> for my existing [Hermes / OpenClaw / NanoClaw / Codex / ChatGPT Work Local / Claude Code / Grok Bot / Muse (managed service)].
 > Follow the matching installation guide. Connect to my existing household if
 > present; otherwise install the latest published stable program release using
 > docs/runtime.md#choose-a-program-release. Pin its tag to a full commit; do not
@@ -184,11 +173,21 @@ With a connected store:
 - 🛒 “Show the groceries and estimated cost before changing the cart.”
 - 🧾 “Show my cart and delivery windows, then prepare checkout.”
 
-Shopping without a meal plan? “Just add milk, apples and crispbread to my cart.”
+On a managed store installation you can also shop without a menu. Try “Add milk,
+apples and crispbread to my cart.” On an Oda Dot, use a saved menu for ordinary
+shopping. Ask “Show the packages and prices for my whole menu” or “Price just
+the rice and carrots on my saved list.” Review any unresolved items, then ask
+the Dot to add the agreed groceries. It can compare a cart with a reserved
+delivery window. Adding items requires a cart with no reservation and ordinary,
+ungrouped product lines. Existing goods stay in the cart.
+[Shop a saved menu with Oda](docs/dots.md#oda-saved-menu-shopping)
 
 **Planning and preparing checkout do not place an order.** By default, you
-confirm the final summary before ordering or cancelling. Standing authorization
-and automatic ordering are separate opt-ins; bank or phone approvals still apply.
+confirm the final summary before ordering or cancelling where the store supports it.
+Managed households can opt into standing authorization and automatic ordering
+separately. A Dot can schedule planning only. A Mathem Dot can check out and
+read an existing order. For changes or cancellation, use Mathem directly.
+Bank and phone approvals stay private.
 If an order, payment or cancellation result is unclear, check the original attempt
 before trying again.
 
@@ -198,18 +197,23 @@ available host. See the [user guide](docs/usage.md) for preferences and automati
 ### Find and receive recipes
 
 Search your recipe bank, connected store or the default Norwegian recipe sites
-(no search API key needed). Broader web search is optional. You can also add
+(no search API key needed). Ask to prefer store recipes if that matters to
+your household. The planner can use a single source when it fits the menu.
+[Recipe source preferences](docs/recipe-selection.md#source-preferences)
+
+Broader web search is optional. You can also add
 links, text or supported attachments. See [recipe search](docs/recipe-search.md)
 and [adding recipes](docs/recipe-import.md).
 
-Ask for a saved menu's recipes whenever you need them; no purchase is required.
-Chat text is the default; PDF and images depend on your agent's support. Optional
-email can also deliver recipes after a confirmed menu purchase. See
+Ask for the recipes from a saved menu whenever you need them. Chat text is
+the default. PDF and images depend on your agent’s support. On a managed
+installation with a configured sender, you can also request recipe email
+after a confirmed menu purchase. See
 [recipe delivery](docs/recipe-delivery.md).
 
 ## Update Meal Concierge
 
-Ask the agent managing your installation:
+For a managed household service, ask the agent that maintains it:
 
 > Update my existing Meal Concierge installation from
 > https://github.com/poisdahl/meal-concierge to the latest published stable program
@@ -219,26 +223,34 @@ Ask the agent managing your installation:
 > prerequisites before stopping; use the bounded verification in that guide.
 > Report the release tag, running commit and health. Do not update the recipe collection.
 
-For ChatGPT Dots, use the [foreground update steps](docs/dots.md#updates-and-troubleshooting).
+If your installed build is ahead of the published tag, your agent should
+report the installed commit and available release and leave that build in place.
 
-To update **both program and collection**, replace the last sentence with:
+For a **ChatGPT Dot**, ask it to check the installed commit and settle any active
+shopping before updating. Choose a compatible program release or an explicitly
+approved full commit. An Oda private shopping register stays tied to the build
+that issued its receipts. Moving future shopping requires your approval to
+retire the old register and use a new one. Keep the original file, key,
+checkpoint and build for the old receipts. Mathem and MENY have their own
+update procedures. [Update a Dot household](docs/dots.md#updates-and-troubleshooting)
 
-> Then synchronize the latest Optional Recipe Collection. Permanently remove
-> withdrawn collection entries, including their local revisions and attached
-> favorites. Preserve all other recipes and favorites. Report the collection
-> version, result counts and any conflicts or incomplete results.
+To update **both program and collection** on a managed service, replace
+“Do not update the recipe collection” in the update request above with:
+
+> Then synchronize the latest Optional Recipe Collection. Show the withdrawal
+> preview if any entries, local edits or favorites would be removed. In that
+> case, import only if I approve the whole preview. Report the version, counts
+> and any conflicts.
 
 ### Program releases and exact versions
 
-[Program releases](https://github.com/poisdahl/meal-concierge/releases) use tags
-such as **v0.1.2**; `recipes-*` tags belong to the separate collection.
-Choose the highest published stable `vMAJOR.MINOR.PATCH` version, excluding drafts
-and prereleases. GitHub's “Latest” label may point to a recipe collection. Use the
-selected program release's own installer and matching guides.
+[Program releases](https://github.com/poisdahl/meal-concierge/releases) use
+`vMAJOR.MINOR.PATCH` tags. Choose the highest published stable program version.
+Skip drafts, prereleases and the separate `recipes-*` collection. GitHub’s
+“Latest” label can point to either a program or a collection.
 
-For a specific version, replace “the latest published stable program release”
-with “program release v0.1.2” (or your chosen published version).
-See [release selection](docs/runtime.md#choose-a-program-release).
+For a specific version, give your agent the exact published program tag to install.
+[How to select and verify the release](docs/runtime.md#choose-a-program-release)
 
 To verify an existing installation without updating it, ask:
 
@@ -256,15 +268,18 @@ The **Optional Recipe Collection** is installed and updated separately.
 To add it or synchronize the latest published version, ask:
 
 > Synchronize the latest Optional Recipe Collection into my existing Meal
-> Concierge installation. Permanently remove withdrawn collection entries,
-> including their local revisions and attached favorites. Preserve all other
-> recipes and favorites. Follow docs/maintenance.md; use the installer's pack
-> operation, not individual recipe tools. Report the version, result counts and
-> any conflicts or incomplete results.
+> Concierge installation using the pack operation in docs/maintenance.md.
+> Show the withdrawal preview if any entries, local edits or favorites would be
+> removed. In that case, import only if I approve the whole preview. Report the
+> version, counts and any conflicts or incomplete results.
 
-Your agent downloads and verifies the collection while the service runs, then
-stops it when idle to import and restarts it afterward. No GitHub account or API
-token is needed. See [import and recovery details](docs/recipe-import.md#add-or-update-the-recipe-collection).
+Your agent prepares the collection and checks the preview of any withdrawals
+against your approval before importing. A managed service stops briefly when
+idle for the import. A Dot imports into its planning home between foreground
+calls. An enrolled Mathem or MENY household keeps its own recipe bank.
+No GitHub account or API token is needed.
+[Collection import and recovery](docs/recipe-import.md#add-or-update-the-recipe-collection)
+· [Collections on Dots](docs/dots.md#updates-and-troubleshooting)
 
 ### Remove the recipe collection
 

@@ -36,8 +36,10 @@ Numeric `recipeYield` supplies base portions; other shapes fail explicitly.
 
 Swedish `st`, `tsk`, `msk` and `krm` map to count, 5 ml, 15 ml and 1 ml, while
 preserving original wording. Other ingredient text uses the shared source
-parser. Cloves, handfuls and unsupported amounts stay unresolved rather than
-becoming invented product counts.
+parser. “2 cloves garlic” and “2 handfuls” each retain their stated unit and
+scale with the portions. An unmeasured handful stays unresolved. If a store
+pack uses a different unit, its count needs a separate basis. See
+[quantities and matching](recipe-contract.md#quantities-and-matching).
 
 The two stores retain separate credentials, identities and locks. MCP login
 is separate from website login. An unavailable or failed store read remains a

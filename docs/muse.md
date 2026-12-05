@@ -5,11 +5,14 @@ without a store. A Muse host with the [managed runtime prerequisites](runtime.md
 can use the ordinary external household service for any of these choices.
 Follow [install and attach](runtime.md#install-and-attach) with `--manager external`
 and the selected `--provider`. Start that installation's `install.sh run` in
-the host's supported executor. Use the installed `cli.py --socket SOCKET`
-with the original household's socket and skill for the setup question, store
-connection and ordinary shopping. Reuse an existing healthy household when
-available. Before enabling shopping, verify the selected provider and a fresh
-cart read. This route needs the selected store's managed browser and account.
+the host's supported executor. Reuse an existing healthy household when available.
+Read its connection and skill paths with `install.sh attach --home HOUSEHOLD_HOME`.
+Set `MEAL_CONCIERGE_SOCKET` to the socket in the returned `env` and use the
+returned Python executable to run `cli.py` beside the returned `mcp_server.py`.
+Send `{"operation":"setup","action":"show"}` on stdin for the setup question.
+For planning without a store, continue with a menu and shopping list. For a
+connected store, verify the selected provider and read its cart through the CLI.
+For checkout, use the household's managed browser signed in to the same account.
 
 ### Host-specific adapters
 

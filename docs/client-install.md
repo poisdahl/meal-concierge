@@ -19,9 +19,10 @@ Paste this into your agent:
 > published stable program release using docs/runtime.md#choose-a-program-release.
 > Pin its tag to a full commit; do not install main. Identify the host and household. For a new setup,
 > ask whether I want to connect Oda, MENY or Mathem, or continue without a store.
-> Preserve my data and settings. Verify the running build, tools, skill and store
-> connection, report the release tag and running commit, and help me complete
-> login and activation.
+> Preserve my data and settings. Verify the running build, tools and skill. If I
+> choose a store, help me sign in privately and verify a cart read. If I choose
+> no store, show me a menu and its shopping list. Report the release tag and
+> running commit.
 
 This connects to the existing household when one is already installed.
 For a program update, use the [update prompt](../README.md#update-meal-concierge).
@@ -44,7 +45,7 @@ this plugin setup. They need their own connection and skill setup; installing
 this local plugin does not provide those automatically.
 
 See the platform guides for [ChatGPT local plugins](https://developers.openai.com/plugins/build/plugins#build-your-own-curated-plugin-list)
-and [Claude Code shared configuration](https://code.claude.com/docs/en/desktop#shared-configuration).
+and [Claude Desktop plugins](https://code.claude.com/docs/en/desktop#install-plugins).
 
 ## Requirements
 
@@ -121,10 +122,10 @@ just to use a desktop app:
   marketplace and install its plugin. For access from other projects, your
   installation agent can register the same source using the CLI above or a
   [personal marketplace](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually).
-- **Claude Desktop:** in **Code → Local**, use **+ → Plugins → Add plugin** to install from
-  the configured marketplace. Your installation agent can register the source
-  using the CLI above or the client's
-  [marketplace configuration](https://code.claude.com/docs/en/plugin-marketplaces).
+- **Claude Desktop:** in a local Code session, open the plugin browser from
+  **+** beside the prompt box and install Meal Concierge from the registered
+  marketplace. See [Claude Desktop plugin installation](https://code.claude.com/docs/en/desktop#install-plugins)
+  and [marketplace configuration](https://code.claude.com/docs/en/plugin-marketplaces).
 
 Follow the client's reload instructions and start a new conversation in the
 mode you intend to use. Verify both tools and skill with the steps below.
@@ -144,10 +145,10 @@ In a new conversation, ask:
 > Load the Meal Concierge skill and show my setup, store connection and available
 > recipe sources. Keep my existing settings.
 
-Verify the actual native tools and skill in this conversation, not just the
-presence of files. Missing store login does not mean the core installation
-failed. Follow [store login](runtime.md#provider-oauth), then verify an
-authenticated cart read; product search alone is not a login check.
+Check that the native tools and skill work in this conversation. For a
+store-free household, ask for a menu and its shopping list. If you chose a
+store, complete [store login](runtime.md#provider-oauth) and verify an
+authenticated cart read.
 
 A new local recipe bank may be empty. Recipes from your selected, connected
 store are available without the optional collection.
@@ -205,10 +206,11 @@ recovery tests. The native fixture does not simulate a retailer catalog or payme
 
 ### Interpreting agent measurements
 
-MCP discovery advertises the server's available tools. A host can defer tool
-schemas until search or selection; the protocol alone does not tell us which
-schemas enter each model request. Catalog characters are not context tokens,
-latency, or evidence that all 31 tools are loaded at once.
+MCP discovery advertises the tools available in the installed build. A host
+can load individual tool schemas when the agent searches for or selects them.
+The catalog measurement reports the advertised tool count and serialized size.
+Measuring the context or latency of a particular request requires client-side
+observations.
 
 Run `python -I -B tests/measure_agent_catalog.py` with the pinned runtime to
 measure the advertised catalog offline, without a client, account or service.
