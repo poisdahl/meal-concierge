@@ -357,6 +357,8 @@ def quote(context, views, choices):
         merchandise = product["merchandise_ore"]
         unit_price = option.get("merchandise_ore")
         practical = isinstance(choices[identifier], dict) and selection.get("coverage_status") == "practical_estimate"
+        if practical and selection.get("coverage") is not None:
+            raise ValueError(f"{requirement['item']} has measurable package coverage; select its product ID for an exact count")
         if (not practical and (selection.get("coverage_status", "exact") != "exact" or not selection.get("coverage"))
                 or not chosen.get("package") or chosen["package"].get("quantity_kind") in {"minimum", "expected"}
                 or option["price_kind"] != "exact" or type(unit_price) is not int

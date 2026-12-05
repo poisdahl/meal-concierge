@@ -145,6 +145,7 @@ class HostedOdaMenuTests(unittest.TestCase):
             query = menu.ingredient_search(row["item"], "oda")
             candidates = [{"id": 1000 + i * 5 + j, "name": f"{query} {j}", "description": "500 g",
                            "availability": {"isAvailable": True}, "price": "10.00"} for j in range(5)]
+            candidates[-1]["description"] = "150 g"
             catalog[query] = candidates
             product = candidates[0]
             choices[row["requirement_id"]] = product["id"]
@@ -162,8 +163,7 @@ class HostedOdaMenuTests(unittest.TestCase):
             self.assertEqual(self.step("status")["status"], "menu_search")
         found = self.step("observe_menu_search", **reading)
         self.assertEqual(len(found["candidates"]), count)
-        excess = {ref: {"product_id": pid, "package_count": 4, "quantity_basis": "Four packs per item"}
-                  for ref, pid in choices.items()}
+        excess = {ref: pid + 4 for ref, pid in choices.items()}
         with self.assertRaisesRegex(ValueError, "weekly shopping limit"):
             self.step("select_menu", choices=excess)
         review = self.step("select_menu", choices=choices)
@@ -203,6 +203,9 @@ class HostedOdaMenuTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "packages"):
             self.step("select_menu", choices=choices)
         estimate = {"product_id": TOMATO, "package_count": 3, "quantity_basis": "Allow for liquid discarded from each tin"}
+        pasta_ref = next(key for key, value in choices.items() if value == PASTA)
+        with self.assertRaisesRegex(ValueError, "exact count"):
+            self.step("select_menu", choices={ref: estimate, pasta_ref: {**estimate, "product_id": PASTA}})
         quote = self.step("select_menu", choices={**choices, ref: estimate})
         row = next(row for row in quote["quote"]["items"] if row["requirement_id"] == ref)
         self.assertEqual((row["package_count"], row["coverage_status"], row["coverage"]), (3, "practical_estimate", None))
@@ -213,6 +216,22 @@ class HostedOdaMenuTests(unittest.TestCase):
         self.step("observe", **self.reads(baseline))
         write = self.step("observe", **self.reads(self.step("add")))
         self.assertIn({"productId": TOMATO, "quantity": 3}, write["hosted_request"]["arguments"]["operations"])
+        filled = cart_data({TOMATO: 3, PASTA: 1})
+        readback = self.ack(write, filled)
+        self.step("defer")
+        legacy = self.root / "old"
+        legacy.mkdir()
+        (legacy / "hosted_oda_menu.py").touch()
+        with self.assertRaisesRegex(ValueError, "weekly Oda review"):
+            cart.require_idle(self.state, target_program=legacy)
+        cart.require_idle(self.state, target_program=Path(cart.__file__).parent)
+        self.assertEqual(self.step("observe", **self.reads(readback, data=filled))["status"], "applied")
+        original, self.identifier = self.identifier, str(uuid.uuid4())
+        check = self.step("restore_menu", applied_operation_id=original)
+        inverse = self.step("observe", **self.reads(check, data=filled))
+        self.assertIn({"productId": TOMATO, "quantity": -3}, inverse["hosted_request"]["arguments"]["operations"])
+        restored = self.step("observe", **self.reads(self.ack(inverse, cart_data())))
+        self.assertTrue(restored["restoration_amounts_match"])
 
     def test_uneven_last_batch_without_existing_cart_and_weekly_bounds(self):
         rows = self.planning["menu"]["dishes"][0]["shopping_requirements"]

@@ -338,7 +338,8 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
             if delivery_accepted:
                 arguments = delivery_acknowledgement(directory, app, arguments, received_file)
             result = app.handle({"operation": operation, **arguments})
-            if (operation == "setup" or result.get("configuration_required")) and isinstance(result.get("guide"), dict):
+            if ((operation == "setup" or result.get("configuration_required"))
+                    and app.provider == "none" and isinstance(result.get("guide"), dict)):
                 result["guide"]["oda_on_this_dot"] = ODA_CONNECTION_GUIDE
                 if result.get("question"):
                     result["question"] += " " + ODA_SETUP_NOTE
