@@ -265,12 +265,39 @@ def _package_capacities(values):
     return None, None
 
 
+def _oda_boil_in_bag_multipack(segments):
+    """Verify the inner multipack and its independently stated total."""
+    if len(segments) < 2:
+        return None
+    total = _PACKAGE_SINGLE.fullmatch(segments[-1])
+    label = re.fullmatch(r"boil[- ]in[- ]bag(?: (.+))?", segments[-2], re.IGNORECASE | re.ASCII)
+    if not total or not segments[-1].isascii() or not label:
+        return None
+    prefixes = segments[:-2]
+    expression = label[1]
+    if expression is None and prefixes:
+        expression, prefixes = prefixes[-1], prefixes[:-1]
+    if (not expression or not expression.replace("×", "x").isascii()
+            or any(not part.isascii() or not (_ODA_DISCOUNT_PREFIX.fullmatch(part) or _ODA_CUSTOMER_LIMIT_PREFIX.fullmatch(part))
+                   for part in prefixes)):
+        return None
+    pack = _PACKAGE_BEFORE_COUNT.fullmatch(expression)
+    if not pack or int(pack["count"]) <= 1 or total["unit"].casefold() == "stk":
+        return None
+    inner = _canonical_quantity(pack["amount"], pack["unit"], pack["count"])
+    stated = _canonical_quantity(total["amount"], total["unit"])
+    return _package_capacities([inner, stated])[0]
+
+
 def _described_package(text: str, provider: str):
     if provider in {"oda", "mathem"}:
         # These providers separate package sizes and descriptors with commas.
         # Commas without a following space can be decimal separators.
         segments = text.split(", ")
         if provider == "oda":
+            # Keep the full subtitle here. An unverified suffix might qualify the total.
+            if described := _oda_boil_in_bag_multipack(segments):
+                return described, None
             # Browser cards may put inert brand metadata after the size.
             # Quantity limits and qualifiers must remain visible to validation.
             while len(segments) > 1 and _package_descriptor(segments[-1]):

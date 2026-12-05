@@ -645,6 +645,65 @@ class HostedOdaMenuTests(unittest.TestCase):
         self.assertEqual(applied["status"], "applied")
         return write, baseline, filled
 
+    def test_old_unknown_baseline_package_reopens_only_for_identical_retailer_details(self):
+        between = "8x125g, Boil-in-bag, 1 kg"
+        prefix = "Boil-in-bag 8x125g, 1 kg"
+        baseline = cart_data({OATS: 1})
+        filled = cart_data({OATS: 1, PASTA: 1})
+        for data in (baseline, filled):
+            data["groups"][0]["items"][0]["product"].update(name="Synthetic jasmine rice", description=between)
+        pasta = next(key for key, sku in self.choices.items() if sku == PASTA)
+        parser = menu.parse_package
+
+        def old_parser(label, **kwargs):
+            return None if label == between else parser(label, **kwargs)
+
+        with patch.object(menu, "parse_package", side_effect=old_parser):
+            first = self.begin("keep", preserve_existing=True, selected_requirement_ids=[pasta])
+            self.step("observe_menu_search", **self.reads(first, data=baseline))
+            review = self.step("select_menu", choices={pasta: PASTA})
+            checking = self.step("approve_menu", review_digest=review["review_digest"])
+            self.step("observe", **self.reads(checking, data=baseline))
+            write = self.step("observe", **self.reads(self.step("add"), data=baseline))
+            applied = self.step("observe", **self.reads(self.ack(write, filled), data=filled))
+            self.assertEqual(applied["status"], "applied")
+        original = self.identifier
+        path = self.registry / (original + ".json")
+        saved = path.read_bytes()
+        self.assertEqual(menu.cart_snapshot(filled)["lines"][str(OATS)]["package"]["item_count"], 8)
+        self.identifier = str(uuid.uuid4())
+        checking = self.step("restore_menu", applied_operation_id=original)
+        changed = deepcopy(filled)
+        changed["groups"][0]["items"][0]["product"]["description"] = prefix
+        with self.assertRaisesRegex(ValueError, "cart changed since the applied menu receipt"):
+            self.step("observe", **self.reads(checking, data=changed))
+        inverse = self.step("observe", **self.reads(checking, data=filled))
+        self.assertEqual(inverse["hosted_request"]["arguments"]["operations"], [{"productId": PASTA, "quantity": -1}])
+        verified = self.step("observe", **self.reads(self.ack(inverse, baseline), data=baseline))
+        self.assertTrue(verified["restoration_amounts_match"] and verified["restored_lines_match"])
+        self.assertEqual(path.read_bytes(), saved)
+
+    def test_oda_subtitle_packaging_exclusion_still_blocks_at_reprice(self):
+        self.planning["profile"]["diet"] = {"rules": [{"kind": "never_buy", "term": "boil-in-bag produkter"}]}
+        self.planning["menu"]["dishes"][0]["shopping_requirements"] = [
+            {"item": "Jasminris", "quantity": 125, "unit": "g", "scalable": True}]
+        self.planning.pop("menu_ingredient_decisions")
+        install.write_json(self.planning_file, self.planning)
+        self.source = menu.menu_source(self.planning, str(self.home))["binding"]
+        rice = {"id": 8812, "name": "Synthetic jasmine rice", "description": "8x125g, 1 kg",
+                "price": "21.50", "availability": {"isAvailable": True}}
+        catalog = {"jasminris": [rice]}
+        found = self.step("observe_menu_search", **self.reads(self.begin("keep"), catalog=catalog))
+        target, = found["candidates"]
+        review = self.step("select_menu", choices={target["requirement_id"]: rice["id"]})
+        checking = self.step("approve_menu", review_digest=review["review_digest"])
+        self.step("observe", **self.reads(checking))
+        preflight = self.step("add")
+        for description in ("8x125g, Boil-in-bag, 1 kg", "Boil-in-bag 8x125g, 1 kg"):
+            with self.subTest(description=description), self.assertRaisesRegex(ValueError, "dietary_conflict_no_compatible_candidate"):
+                self.step("observe", **self.reads(preflight, catalog={"jasminris": [{**rice, "description": description}]}))
+        self.assertFalse(self.step("status")["dispatch"])
+
     def test_optional_product_thumbnail_preserves_search_and_cart_review(self):
         reads = self.reads(self.begin())
         catalog = reads["catalog"]

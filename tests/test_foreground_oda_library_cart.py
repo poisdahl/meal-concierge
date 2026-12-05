@@ -118,7 +118,7 @@ class RegisteredShoppingTests(unittest.TestCase):
         (plan.state / "recipes.sqlite3").write_bytes(b"")
         return plan
 
-    def save_menu(self, plan, portions=2, *, previous=None, week=41, include_tomatoes=False):
+    def save_menu(self, plan, portions=2, *, previous=None, week=41, include_tomatoes=False, main_ingredient=None):
         def call(operation, action, *, identifier=None, **fields):
             body = {"operation": operation, "action": action, "response_view": "agent" if operation == "menu" else "full", **fields}
             return plan.command("call", identifier or str(uuid.uuid4()), body=body)["result"]
@@ -129,6 +129,8 @@ class RegisteredShoppingTests(unittest.TestCase):
                                    "unit": "g", "scalable": True}],
                   "source": {"kind": "user", "publisher": "Fixture", "relationship": "user_supplied"},
                   "rights": {"storage": "full", "credit": "Fixture"}}
+        if main_ingredient:
+            recipe.update(name="Synthetic " + main_ingredient["item"], ingredients=[main_ingredient], steps=["Cook."])
         if include_tomatoes:
             recipe["ingredients"].append({"raw": "100 g tomater", "item": "Tomater", "quantity": 100,
                                           "unit": "g", "scalable": True})
@@ -317,12 +319,60 @@ class RegisteredShoppingTests(unittest.TestCase):
                 fields.update(cart_observed_at=seen, cart=menu.cart_data({menu.PASTA: quantity} if quantity else {}))
         return fields
 
-    def menu_ack(self, response, quantity):
+    def menu_ack(self, response, quantity, *, cart=None):
         frame = response["hosted_request"]
         return self.shopping("acknowledge", **{key: frame[key] for key in ("frame_id", "plugin_id", "tool", "arguments")},
                              dispatched_at=frame["issued_at"], observed_at=datetime.now(timezone.utc).isoformat(),
                              result_source="original_attached_mutation_response", is_error=False, invocation_id=None,
-                             cart=menu.cart_data({menu.PASTA: quantity} if quantity else {}))
+                             cart=menu.cart_data({menu.PASTA: quantity} if quantity else {}) if cart is None else cart)
+
+    def test_installed_oda_described_rice_multipack_review_reprice_and_cart_readback(self):
+        plan = self.planning()
+        self.bind(plan)
+        request = self.save_menu(plan, main_ingredient={"raw": "125 g jasminris", "item": "Jasminris",
+                                                        "quantity": 125, "unit": "g", "scalable": True})
+        sku, name = 8812, "Synthetic jasmine rice"
+        between, prefix = "8x125g, Boil-in-bag, 1 kg", "Boil-in-bag 8x125g, 1 kg"
+
+        def cart_for(quantity, label):
+            cart = menu.cart_data({menu.PASTA: quantity} if quantity else {})
+            if quantity:
+                cart["groups"][0]["items"][0]["product"].update(id=sku, name=name, description=label)
+            return cart
+
+        def read(response, quantity=0, label=between):
+            facts = self.menu_read(response)
+            if "catalog" in facts:
+                batch, = facts["catalog"]["result"]
+                self.assertEqual(batch["query"], "jasminris")
+                batch["products"][0].update(id=sku, name=name, description=label)
+            if "cart" in facts:
+                facts["cart"] = cart_for(quantity, label)
+            return facts
+
+        search = self.shopping("begin_menu", **request)
+        candidates = self.shopping("observe_menu_search", **read(search))
+        candidate, = candidates["candidates"]
+        review = self.shopping("select_menu", choices={candidate["requirement_id"]: sku})
+        row, = review["quote"]["items"]
+        self.assertEqual(row["required"], {"numerator": 125, "denominator": 1})
+        self.assertEqual(row["package"], {"quantity": {"numerator": 1000, "denominator": 1}, "unit": "g", "item_count": 8})
+        self.assertEqual((row["package_count"], row["merchandise_ore"]), (1, menu.PASTA_PRICE))
+        verify = self.shopping("approve_menu", review_digest=review["review_digest"])
+        self.shopping("observe", **read(verify))
+        checking = self.shopping("add")
+        invalid = self.shopping("observe", code=1, **read(checking, label="Boil-in-bag 8x125g, 900 g"))
+        self.assertFalse(invalid["ok"])
+        self.assertFalse(self.shopping("status")["dispatch"])
+        write = self.shopping("observe", **read(checking, label=prefix))
+        self.assertEqual(write["hosted_request"]["arguments"]["operations"], [{"productId": sku, "quantity": 1}])
+        reply = self.menu_ack(write, 1, cart=cart_for(1, between))
+        verified = self.shopping("observe", **read(reply, 1, prefix))
+        self.assertTrue(verified["cart_review"]["matches_review"])
+        inverse = self.shopping("observe", **read(self.shopping("remove"), 1, prefix))
+        self.assertEqual(inverse["hosted_request"]["arguments"]["operations"], [{"productId": sku, "quantity": -1}])
+        restored = self.shopping("observe", **read(self.menu_ack(inverse, 0)))
+        self.assertEqual((restored["status"], restored["restoration_amounts_match"]), ("restored", True))
 
     def test_registered_plan_uses_saved_menu_prices_and_restores_only_its_delta(self):
         plan = self.planning()

@@ -375,6 +375,70 @@ class ProductObservationTests(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertIsNone(parse_package(label, provider="oda"))
 
+    def test_oda_boil_in_bag_multipacks_require_equal_declared_total(self):
+        for label, amount, unit, count in (
+                ("8x125g, Boil-in-bag, 1 kg", 1000, "g", 8),
+                ("Boil-in-bag 8x125g, 1 kg", 1000, "g", 8),
+                ("Boil-in-bag 4 × 0,25 l, 1000 ml", 1000, "ml", 4),
+                ("Maks 3 til nedsatt pris, 8x125g, Boil-in-bag, 1 kg", 1000, "g", 8),
+                ("3x75g, Boil in bag, 225 g", 225, "g", 3)):
+            with self.subTest(label=label):
+                self.assertEqual(parse_package(label, provider="oda"),
+                                 {"quantity": {"numerator": amount, "denominator": 1}, "unit": unit, "item_count": count})
+        for label in ("8x125g, Boil-in-bag, 1 kg", "Boil-in-bag 8x125g, 1 kg"):
+            for provider in ("mathem", None):
+                self.assertIsNone(parse_package(label, provider=provider))
+        # MENY already understands adjacent matching measures after a descriptive prefix.
+        self.assertIsNone(parse_package("8x125g, Boil-in-bag, 1 kg", provider="meny"))
+        self.assertEqual(parse_package("Boil-in-bag 8x125g, 1 kg", provider="meny")["item_count"], 8)
+        for label in (
+            "8x125g, Boil-in-bag, 900 g", "Boil-in-bag 8x125g, 1 l", "0x125g, Boil-in-bag, 1 kg",
+            "Boil-in-bag 8x125g, ca. 1 kg", "Boil-in-bag ca. 8x125g, 1 kg",
+            "8x125g, Boil-in-bag, 1 kg avrent", "8x125g, avrent, Boil-in-bag, 1 kg",
+            "8x125g, variabel vekt, Boil-in-bag, 1 kg", "8x125g, Boil-in-bag, 2x500g",
+            "8x125g, 11, Boil-in-bag, 1 kg", "8x125g, Boil-in-bag, 20 g protein, 1 kg",
+            "250 g, 8x125g, Boil-in-bag, 1 kg", "Boil-in-bag 8x125g, 500 g, 1 kg",
+            "Boil-in-bag 8 stk, 1 kg", "Boil-in-bag 1x1000g, 1 kg",
+            "8x125g, Boil-in-bag, 1x1kg", "8x125g, Boil-in-bag, 1 kg, drenert",
+            "½ pakke, 8x125g, Boil-in-bag, 1 kg", "Ⅷ porsjoner, Boil-in-bag 8x125g, 1 kg",
+            "8x1２5g, Boil-in-bag, 1 kg", "Boil-in-bag 8x125g, 1０00 g",
+            "8x125g, Boıl-ın-bag, 1 kg", "Boİl-İn-bag 8x125g, 1 kg",
+        ):
+            with self.subTest(label=label):
+                self.assertIsNone(parse_package(label, provider="oda"))
+
+    def test_oda_described_multipack_reaches_native_planning_and_preserves_packaging_exclusion(self):
+        saved = menu({"item": "jasminris", "quantity": 125, "unit": "g"})
+        ref = menu_requirements(saved)[0][0]["requirement_id"]
+        profile = {"diet": {"rules": [{"kind": "never_buy", "term": "boil-in-bag produkter"}]}}
+        for description, excluded in (("8x125g, Boil-in-bag, 1 kg", True), ("Boil-in-bag 8x125g, 1 kg", True),
+                                      ("Uten boil-in-bag, 1 kg", False)):
+            raw = {"id": 8812, "name": "Synthetic jasmine rice", "price": "21.50",
+                   "availability": {"isAvailable": True}, "description": description}
+            observed = normalize_retail_product_search({"result": [{"query": "jasminris", "hasMore": False,
+                                                                    "products": [raw]}]}, provider="oda", observed_at=OBSERVED_AT)
+            args = {"provider": "oda", "binding": {}, "menu": saved, "observations": {ref: observed},
+                    "candidate_approvals": [{"requirement_id": ref, "candidate_refs": [8812]}], "price_mode": "estimate"}
+            with self.subTest(description=description):
+                allowed = build_product_plan(**args)
+                self.assertEqual((allowed["status"], allowed["totals"]["package_count"]), ("prepared", 1))
+                policy = build_product_plan(**args, dietary_profile=profile)
+                self.assertEqual(policy["status"], "needs_input" if excluded else "prepared")
+                finding, = policy["requirements"][0]["dietary_assessments"]
+                self.assertEqual(finding["blocked"], excluded)
+                if excluded:
+                    self.assertEqual(finding["evidence"]["package_description"], description)
+                term = "boil-in-bag produkter"
+                for diet in ({"avoid": [term]}, {"rules": [{"kind": "preference", "term": term}]}):
+                    with self.subTest(diet=diet):
+                        soft = build_product_plan(**args, dietary_profile={"diet": diet})
+                        self.assertEqual(soft["status"], "prepared")
+                        preference, = soft["requirements"][0]["selection"]["products"][0]["dietary_assessments"]
+                        self.assertEqual((preference["kind"], preference["blocked"]), ("preference", False))
+                        self.assertEqual(preference["condition"], "preference_deviation" if excluded else "unknown")
+                        if excluded:
+                            self.assertEqual(preference["evidence"]["package_description"], description)
+
     def test_fixture_backed_meny_forms_keep_money_and_offer_boundaries(self):
         fixture = json.loads((FIXTURES / "meny_product_observations.json").read_text(encoding="utf-8"))
         result = normalize_meny_product_search(fixture["response"], observed_at=OBSERVED_AT)

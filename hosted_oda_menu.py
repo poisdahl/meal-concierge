@@ -415,7 +415,7 @@ def cart_amounts(cart):
             for key in sorted(hosted_oda.BREAKDOWN_FIELDS)}
 
 
-def cart_snapshot(cart, *, combine_groups=False):
+def cart_snapshot(cart, *, combine_groups=False, baseline=None):
     lines = {}
     for group in cart["groups"]:
         for line in group["items"]:
@@ -430,6 +430,11 @@ def cart_snapshot(cart, *, combine_groups=False):
                      "package_price_ore": unit_price,
                      "details_sha256": hosted_oda.arguments_digest(details),
                      "amount_ore": ore(line["totalGrossAmount"])}
+            # An older receipt may have captured the identical label and price before
+            # its capacity was understood. Preserve its reviewed baseline representation.
+            prior = baseline["lines"].get(identity) if baseline else None
+            if prior and prior["package"] is None and prior["details_sha256"] == entry["details_sha256"]:
+                entry["package"] = None
             if identity in lines:
                 previous = lines[identity]
                 if not combine_groups or any(previous[k] != entry[k] for k in ("name", "details_sha256")):
@@ -485,7 +490,7 @@ def quote_with_baseline(quote, baseline, *, comparison=False):
 
 
 def cart_prices(cart, quote, baseline=None):
-    snapshot = cart_snapshot(cart)
+    snapshot = cart_snapshot(cart, baseline=baseline)
     expected, actual = quoted_cart_lines(quote, baseline), snapshot["lines"]
     observed_amounts = {key: row["amount_ore"] for key, row in actual.items()}
     breakdown = snapshot["amounts_ore"]
