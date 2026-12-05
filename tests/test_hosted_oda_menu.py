@@ -240,8 +240,9 @@ class HostedOdaMenuTests(unittest.TestCase):
             self.assertEqual(ids, [product["id"] for product in catalog[row["ingredient"].lower()][:5]])
             self.assertTrue(row["has_more"])
         rice_id = next(ref for ref, sku in choices.items() if sku == 4004)
-        with self.assertRaisesRegex(ValueError, "approved_candidate_scope_changed"):
-            self.step("select_menu", choices={**choices, rice_id: 4005})
+        for label, sku in (("outside the rice window", 4006), ("only in the tomato window", 2001)):
+            with self.subTest(choice=label), self.assertRaisesRegex(ValueError, "approved_candidate_scope_changed"):
+                self.step("select_menu", choices={**choices, rice_id: sku})
         review = self.step("select_menu", choices=choices)
         self.assertEqual({row["product_id"] for row in review["quote"]["items"]}, {2000, 4004})
         verify = self.step("approve_menu", review_digest=review["review_digest"])

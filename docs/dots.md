@@ -1627,8 +1627,8 @@ build, issue `{"action":"retire"}` against the settled register and retain its
 returned checkpoint. Verify `library_retired:true` on the original shopping
 receipt. A never-used register can be retired under a fresh UUID. In that
 case reopen the original file on the old build and check the enrollment
-receipt for `status:"library_retired"`. Enroll the designated new private v2 file from a separate hosted
-home on the new build. Preserve its new key separately. Use the **old key,
+receipt for `status:"library_retired"`. Enroll the designated new private v2
+file from a separate hosted home on the new build. Preserve its new key separately. Use the **old key,
 old file, original build and connection** to reopen historical receipts as
 described in [ordinary Oda shopping with a private Library file](#ordinary-oda-shopping-with-a-private-library-file).
 
