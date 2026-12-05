@@ -542,6 +542,13 @@ def select_menu(record, choices, locks):
     record["status"] = "menu_review"
 
 
+def selected_package_descriptions(quote, candidates):
+    selected = {row["requirement_id"]: row["product_id"] for row in quote["items"]}
+    return {str(product["product_id"]): hosted_oda.arguments_digest(product["display"]["package"])
+            for row in candidates for product in row["products"]
+            if product["product_id"] == selected[row["requirement_id"]]}
+
+
 def verify_menu_prices(record, value, address_time, cart_time, locks):
     observed = hosted_oda.response_time(value["products_observed_at"])
     if not address_time <= observed <= cart_time:
@@ -551,6 +558,10 @@ def verify_menu_prices(record, value, address_time, cart_time, locks):
     views = menu_search_views(menu, value, address_time, observed)
     if menu_review(context, menu, views, menu["choices"]) != menu["quote"]:
         raise ValueError("Oda package or merchandise price changed; prepare and approve a new plan")
+    if "package_descriptions" in menu:
+        fresh = selected_package_descriptions(menu["quote"], hosted_oda_menu.candidates(context, views))
+        if fresh != menu["package_descriptions"]:
+            raise ValueError("Oda selected package description changed; prepare and approve a new plan")
 
 
 def observed_menu_prices(menu, cart):
@@ -975,10 +986,7 @@ def approve_menu(record, value, locks):
         raise ValueError("approve the exact Oda menu package and merchandise price review")
     approved_menu_source(record, locks)
     menu = record["menu"]
-    selected = {row["product_id"] for row in menu["quote"]["items"]}
-    menu["package_descriptions"] = {str(product["product_id"]): hosted_oda.arguments_digest(product["display"]["package"])
-                                    for view in menu["observations"].values() for product in view["products"]
-                                    if product["product_id"] in selected}
+    menu["package_descriptions"] = selected_package_descriptions(menu["quote"], menu["candidates"])
     menu.pop("observations")
     menu.pop("candidates")
     record["status"] = "reading_baseline"

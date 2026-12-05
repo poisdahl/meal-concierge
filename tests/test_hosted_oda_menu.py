@@ -163,6 +163,10 @@ class HostedOdaMenuTests(unittest.TestCase):
             product = candidates[0]
             choices[row["requirement_id"]] = product["id"]
             items.append({"product": product, "quantity": 2, "totalGrossAmount": "20.00"})
+        first_query, last_query = next(iter(catalog)), next(reversed(catalog))
+        # A later search batch can also list the selected SKU under a different
+        # requirement. Only the chosen candidate's own package label binds it.
+        catalog[last_query][-2] = {**catalog[first_query][0], "description": "Other label, 500 g"}
         filled.update(groups=[{"items": items}], productQuantityCount=count * 2,
                       totalGrossAmount=amount(count * 2000))
         filled["totalBreakdown"].update(total=filled["totalGrossAmount"], subtotal=filled["totalGrossAmount"])
@@ -185,8 +189,12 @@ class HostedOdaMenuTests(unittest.TestCase):
         self.step("observe", **self.reads(fresh))
         preflight = self.step("add")
         changed = deepcopy(catalog)
-        changed[next(reversed(changed))][0]["price"] = "10.01"
+        changed[last_query][0]["price"] = "10.01"
         with self.assertRaisesRegex(ValueError, "price changed"):
+            self.step("observe", **self.reads(preflight, catalog=changed))
+        changed = deepcopy(catalog)
+        changed[first_query][0]["description"] = "Changed selection, 500 g"
+        with self.assertRaisesRegex(ValueError, "selected package description changed"):
             self.step("observe", **self.reads(preflight, catalog=changed))
         write = self.step("observe", **self.reads(preflight, catalog=catalog))
         self.assertEqual({op["productId"]: op["quantity"] for op in write["hosted_request"]["arguments"]["operations"]},
