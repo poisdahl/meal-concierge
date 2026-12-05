@@ -519,7 +519,7 @@ class RecipeOperations:
                          "recipes": None if counts is None else counts.get(group, 0),
                          "installed": None if counts is None else group in counts})
         linked = getattr(self, "planning_recipe_source", None)
-        store = "oda" if linked and linked.eligible else self.provider
+        store = "oda" if linked and state["setup"].get("store_choice") in (None, "oda") else self.provider
         if store in {"oda", "meny", "mathem"}:
             rows.append({"id": "store", "label": f"{store.upper()} recipes", "kind": "store",
                          "enabled": sources[store], "switch": store})

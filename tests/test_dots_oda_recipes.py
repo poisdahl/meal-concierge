@@ -179,7 +179,8 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.bind(cart, True)
         receipt, page = self.search()
         self.assertTrue(self.call("recipes", "oda_candidates", receipt=receipt, catalog=page)["ok"])
-        self.call("setup", "apply", keep_current=False, changes={"store_choice": "none"})
+        choice = self.call("setup", "apply", keep_current=False, changes={"store_choice": "none"})["result"]
+        self.assertNotIn("store", [s["id"] for s in choice["current"]["recipe_source_overview"]])
         self.call("setup", "apply", keep_current=True)
         self.assertFalse(self.call("recipes", "oda_candidates", receipt=receipt, catalog=page)["ok"])
         stopped = self.call("recipes", "discover", source="oda", query="middag", projection="summary")["result"]

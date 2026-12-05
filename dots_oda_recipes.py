@@ -143,8 +143,7 @@ class RecipeSource:
         self.record = _json(_read_file(home / PAIR, 16384))
         self.identity = hosted_oda.arguments_digest(self.record["hosted"])
         saved = store.read()
-        self.eligible = saved["setup"].get("store_choice") in (None, "oda")
-        self.enabled = self.eligible and saved["profile"]["recipes"]["sources"]["oda"]
+        self.enabled = saved["setup"].get("store_choice") in (None, "oda") and saved["profile"]["recipes"]["sources"]["oda"]
 
     def pages(self):
         cache = self.store.read().get(PAGES, {})
