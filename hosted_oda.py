@@ -9,8 +9,8 @@ import re
 import uuid
 
 from agent_views import project_agent_result
-from core import cart_contents, contains_line_controls, money_cents
-from product_observations import normalize_retail_product_search_batch
+from core import HouseholdError, cart_contents, contains_line_controls, money_cents
+from product_observations import IncompleteProductBatch, MAX_PRODUCTS, normalize_retail_product_search_batch
 from service_common import require_provider_identity, safe_order_id
 
 
@@ -217,15 +217,37 @@ def recipes(data, arguments):
 def product_search_views(data, arguments, observed_at):
     if not isinstance(data, dict) or data.get("isError", False) is not False or "error" in data:
         raise ValueError("expected a successful structured Oda product search")
-    views = normalize_retail_product_search_batch(data, arguments["queries"], size=arguments["size"],
-                                                   observed_at=observed_at)
-    for view in views.values():
-        view["scope"]["evidence"] = EVIDENCE
+    if (not isinstance(arguments, dict) or arguments.keys() != {"queries", "page", "size"}
+            or type(arguments["page"]) is not int or arguments["page"] != 1):
+        raise ValueError("use the original first-page hosted Oda product search")
+    size = arguments["size"]
+    if type(size) is not int or not 1 <= size <= MAX_PRODUCTS:
+        raise ValueError("hosted Oda product search size is outside the supported range")
+    # The official app sometimes returns extra rows. Validate the whole bounded reply,
+    # including conflicting duplicate IDs beyond the requested window, before offering choices.
+    try:
+        views = normalize_retail_product_search_batch(data, arguments["queries"], size=MAX_PRODUCTS, observed_at=observed_at)
+    except IncompleteProductBatch as exc:
+        # A hosted observation is atomic; partial native results have not been windowed.
+        raise HouseholdError(str(exc)) from None
+    for batch in data["result"]:
+        raw = batch["products"]
+        if (batch.get("isError", False) is not False or "error" in batch
+                or any(row.get("isError", False) is not False or "error" in row for row in raw)):
+            raise ValueError("expected a successful structured Oda product search")
+        view = views[batch["query"]]
+        products = view["products"]
         # The hosted product search schema supplies no ingredient or allergen labels.
-        for product in view["products"]:
+        for product in products:
             product.pop("dietary_evidence", None)
             if any(contains_line_controls(text) for text in product["display"].values()):
                 raise ValueError("hosted Oda product display contains control text")
+        window = {row["id"] for row in raw[:size]}
+        view["products"] = [product for product in products if product["product_id"] in window]
+        scope = view["scope"]
+        scope.update(requested_size=size, returned=len(view["products"]), provider_returned=len(raw),
+                     provider_has_more=batch["hasMore"], truncated=len(raw) > size,
+                     has_more=batch["hasMore"] or len(raw) > size, semantics="bounded_provider_order", evidence=EVIDENCE)
     return views
 
 

@@ -1028,6 +1028,9 @@ stage below runs on the selected Oda program with private JSON on stdin:
    `cart_observed_at`, projected `addresses`, the exact search arguments as
    `catalog_arguments`, the complete structured search result as `catalog`,
    and the complete current `cart`.
+   Pass the complete search reply even when the Oda app returns more rows
+   than requested. The runner validates up to 20 raw rows per query and offers
+   distinct products from the requested first positions in Oda's listed order.
    For multiple emitted product searches, supply `catalog_arguments` as the
    ordered list of emitted arguments and `catalog` as a matching list of
    `{"observed_at":"…","response":{…}}` entries. Use the last search time as

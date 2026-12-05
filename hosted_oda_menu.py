@@ -330,7 +330,7 @@ def candidates(context, views):
     for row in context["requirements"]:
         view = views[ingredient_search(row["item"], "oda")]
         rows.append({"requirement_id": row["requirement_id"], "ingredient": row["item"],
-                     "required": row["quantity"], "unit": row["unit"],
+                     "required": row["quantity"], "unit": row["unit"], "has_more": view["scope"]["has_more"],
                      "products": [{key: product[key] for key in ("product_id", "name", "availability", "display")}
                                   for product in view["products"]]})
     return rows

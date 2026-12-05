@@ -193,6 +193,94 @@ class HostedOdaMenuTests(unittest.TestCase):
         covered = self.step("select_menu", choices=choices)
         self.assertEqual(covered["quote"]["additional_package_count"], 0)
 
+    def test_hosted_tomato_and_rice_search_overflow_keeps_original_window_through_reprice(self):
+        rows = self.planning["menu"]["dishes"][0]["shopping_requirements"]
+        rows[0]["item"], rows[1]["item"] = "Hermetiske tomater", "Jasminris"
+        install.write_json(self.planning_file, self.planning)
+        context = menu.menu_source(self.planning, str(self.home))
+        self.source = context["binding"]
+        queries = ["hermetiske tomater", "jasminris"]
+        catalog = {query: [{"id": start + i, "name": f"Synthetic {query} {i}", "description": size,
+                            "price": price, "availability": {"isAvailable": True}}
+                           for i in range(n)]
+                   for query, start, n, size, price in ((queries[0], 2000, 6, "400 g", "12.90"),
+                                                        (queries[1], 4000, 12, "1 kg", "21.50"))}
+        selected = [row["requirement_id"] for row in context["requirements"]]
+        choices = {row["requirement_id"]: 2000 if row["item"] == "Hermetiske tomater" else 4004
+                   for row in context["requirements"]}
+        baseline = cart_data({OATS: 2})
+
+        def search(frame, products):
+            facts = self.reads(frame, catalog=products, data=baseline)
+            self.assertEqual(facts["catalog_arguments"], {"queries": queries, "size": 5, "page": 1})
+            for group in facts["catalog"]["result"]:
+                group["hasMore"] = True
+            return facts
+
+        first = self.begin("keep", preserve_existing=True, selected_requirement_ids=selected)
+        initial = search(first, catalog)
+        raw = deepcopy(initial["catalog"])
+        found = self.step("observe_menu_search", **initial)
+        self.assertEqual(initial["catalog"], raw)
+        for row in found["candidates"]:
+            ids = [product["product_id"] for product in row["products"]]
+            self.assertEqual(ids, [product["id"] for product in catalog[row["ingredient"].lower()][:5]])
+            self.assertTrue(row["has_more"])
+        rice_id = next(ref for ref, sku in choices.items() if sku == 4004)
+        with self.assertRaisesRegex(ValueError, "approved_candidate_scope_changed"):
+            self.step("select_menu", choices={**choices, rice_id: 4005})
+        review = self.step("select_menu", choices=choices)
+        self.assertEqual({row["product_id"] for row in review["quote"]["items"]}, {2000, 4004})
+        verify = self.step("approve_menu", review_digest=review["review_digest"])
+        self.step("observe", **self.reads(verify, data=baseline))
+        fresh = self.step("add")
+        moved = deepcopy(catalog)
+        moved[queries[1]][4], moved[queries[1]][5] = moved[queries[1]][5], moved[queries[1]][4]
+        with self.assertRaisesRegex(ValueError, "approved_candidate_scope_changed"):
+            self.step("observe", **search(fresh, moved))
+        changed_price = deepcopy(catalog)
+        changed_price[queries[1]][4]["price"] = "21.51"
+        with self.assertRaisesRegex(ValueError, "price changed"):
+            self.step("observe", **search(fresh, changed_price))
+        invalid_choice = deepcopy(catalog)
+        invalid_choice[queries[1]][4]["name"] = ""
+        with self.assertRaises(HouseholdError) as failure:
+            self.step("observe", **search(fresh, invalid_choice))
+        self.assertFalse(hasattr(failure.exception, "observations"))
+        self.assertFalse(self.step("status")["dispatch"])
+        confirmed = self.step("observe", **search(fresh, catalog))
+        self.assertCountEqual(confirmed["hosted_request"]["arguments"]["operations"],
+                              [{"productId": 2000, "quantity": 2}, {"productId": 4004, "quantity": 1}])
+
+    def test_hosted_product_overflow_validates_entire_reply_and_preserves_duplicate_positions(self):
+        arguments = {"queries": ["jasminris"], "page": 1, "size": 5}
+        seen = cart.now().isoformat()
+        example = {"id": 1, "name": "Synthetic rice", "description": "1 kg", "price": "21.50"}
+
+        def product_rows(ids):
+            return [{**example, "id": identity} for identity in ids]
+
+        def view(rows, **fields):
+            batch = {"query": "jasminris", "hasMore": False, "products": rows, **fields}
+            return hosted_oda.product_search_views({"result": [batch]}, arguments, seen)["jasminris"]
+
+        rows = product_rows([1, 1, 2, 3, 4, 5])
+        projected = view(rows)
+        self.assertEqual([product["product_id"] for product in projected["products"]], [1, 2, 3, 4])
+        scope = projected["scope"]
+        self.assertEqual((scope["requested_size"], scope["provider_returned"], scope["returned"]), (5, 6, 4))
+        self.assertEqual((scope["provider_has_more"], scope["truncated"], scope["has_more"]), (False, True, True))
+        self.assertTrue(view(product_rows([1] * 6))["scope"]["has_more"])
+        self.assertFalse(view(rows[:5])["scope"]["has_more"])
+        self.assertEqual(view(product_rows(range(1, 21)))["scope"]["provider_returned"], 20)
+        for bad in (product_rows(range(1, 22)), [*rows, {**example, "price": "21.51"}], [*rows, {**example, "error": {}}],
+                    [*rows, {**example, "id": 8, "name": ""}], [*rows, {**example, "id": 8, "brand": "a\x00b"}]):
+            with self.subTest(count=len(bad)), self.assertRaises((HouseholdError, ValueError)):
+                view(bad)
+        for fields in ({"query": "wrong"}, {"hasMore": None}, {"error": {}}, {"isError": True}):
+            with self.subTest(fields=fields), self.assertRaises((HouseholdError, ValueError)):
+                view(rows, **fields)
+
     def test_drained_weight_requires_an_explicit_pack_estimate_in_the_review(self):
         self.planning["menu"]["dishes"][0]["shopping_requirements"][0]["item"] = "Tomater, avrent"
         install.write_json(self.planning_file, self.planning)

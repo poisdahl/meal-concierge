@@ -586,7 +586,7 @@ class HostedOdaForegroundTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "arguments do not match"):
             self.finish({**binding, "arguments": {**frame["arguments"], "size": 2},
                          "catalog": {"result": [batch]}})
-        for other in ({**batch, "query": "potet"}, {**batch, "products": [item, {**item, "id": 43}]}):
+        for other in ({**batch, "query": "potet"}, {**batch, "products": [item, {**item, "price": "99.99"}]}):
             with self.subTest(batch=other), self.assertRaises(HouseholdError):
                 self.finish({**binding, "catalog": {"result": [other]}})
         with self.assertRaisesRegex(ValueError, "successful structured"):
@@ -595,10 +595,12 @@ class HostedOdaForegroundTests(unittest.TestCase):
             changed = {**batch, "products": [{**item, field: value}]}
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "display contains control text"):
                 self.finish({**binding, "catalog": {"result": [changed]}})
-        ending, code = self.finish({**binding, "catalog": {"result": [batch]}})
+        extra = {**batch, "hasMore": False, "products": [item, {**item, "id": 43}]}
+        ending, code = self.finish({**binding, "catalog": {"result": [extra]}})
         self.assertEqual(code, 0, ending)
         self.assertEqual(ending["status"], "catalog_read")
         self.assertTrue(ending["result"]["scope"]["has_more"])
+        self.assertEqual([row["product_id"] for row in ending["result"]["products"]], [42])
         self.assertEqual(ending["result"]["products"][0]["observed_at"], binding["observed_at"])
         self.assertEqual(ending["result"]["products"][0]["purchase_options"][0]["merchandise_ore"], 1990)
         self.assertNotIn("dietary_evidence", ending["result"]["products"][0])
