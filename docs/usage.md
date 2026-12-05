@@ -273,8 +273,9 @@ the original attempt before making another one.
 > Give me the recipes for the saved menu as a PDF.
 
 Chat text is the default for new installations; PDF and available images depend
-on your agent's actual attachment support. Email is optional and contains the
-complete recipes without a duplicate PDF by default. Choose delivery after
+on your agent's actual attachment support. On a managed installation with a
+configured sender, recipe email contains the complete recipes by default.
+Choose delivery after
 confirmed purchase to receive that order's saved recipes promptly. Grocery-only
 orders produce no recipe message. A PDF remains useful through a supported
 message destination when email is unavailable or when explicitly requested. See

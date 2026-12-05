@@ -106,17 +106,21 @@ Oda or MENY require the authorized provider setup.
 
 `install --provider none` needs neither `agent-browser` nor Chromium. The service
 owns its local state and socket with the same process/alias checks as connected
-installations. No retailer or checkout browser is constructed. Omitting a
-provider retains the legacy Oda default; `none` is explicit.
+installations. No retailer or checkout browser is constructed. When creating a
+new configuration, omitting `--provider` prompts for Oda, MENY, Mathem or no
+store in an interactive terminal. For a non-interactive install, ask the owner
+and pass the choice with `--provider oda|meny|mathem|none`. When the installer
+reads an existing configuration that lacks a provider, it interprets it as Oda.
 
 Only a store-free installation can use `connect-store --provider oda|mathem|meny`.
 Stop it first. Browser validation runs before private documents change. The
-installer backs up the complete private installation and old `runtime.json`,
+installer backs up the state tree, configuration and original `runtime.json`,
 stages the exact connected state/config/runtime documents, and records their
 before/after digests in `pending-store.json` and `maintenance.json`. It publishes
 those documents and the stopped supervisor unit, then clears the journals.
-Recipes and shopping-list state remain in place. This is not a provider switch
-for an existing shopping account, and direct config editing remains rejected.
+Recipes, menus, household preferences and shopping-list entries stay in the
+same home. The household reopens its setup review. An installation already
+bound to a retailer needs a separate home to use another store.
 
 If interrupted, rerun `connect-store` with the same provider and original browser
 settings/paths. It resumes only if each document matches its exact original or

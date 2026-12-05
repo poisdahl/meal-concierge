@@ -206,10 +206,11 @@ recovery tests. The native fixture does not simulate a retailer catalog or payme
 
 ### Interpreting agent measurements
 
-MCP discovery advertises the server's available tools. A host can defer tool
-schemas until search or selection; the protocol alone does not tell us which
-schemas enter each model request. Catalog characters are not context tokens,
-latency, or evidence that all 31 tools are loaded at once.
+MCP discovery advertises the tools available in the installed build. A host
+can load individual tool schemas when the agent searches for or selects them.
+The catalog measurement reports the advertised tool count and serialized size.
+Measuring the context or latency of a particular request requires client-side
+observations.
 
 Run `python -I -B tests/measure_agent_catalog.py` with the pinned runtime to
 measure the advertised catalog offline, without a client, account or service.

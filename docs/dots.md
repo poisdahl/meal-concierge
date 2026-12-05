@@ -11,13 +11,13 @@ computer. Verify that the Dot can reopen the same household in a later task.
 
 Paste this into your Dot:
 
-> Set up Meal Concierge on your own cloud computer from
-> https://github.com/poisdahl/meal-concierge. Follow docs/dots.md at the latest
-> published stable program release with the installed foreground runner. Reuse
-> my household if present. Load the shared skill, verify the commands, show me
-> the setup question and report the release and exact commit. Start with meal
-> planning and shopping lists in chat. Ask whether I want to connect Oda, MENY
-> or Mathem, or continue without a store. Guide me through the store I choose.
+> Set up Meal Concierge on your cloud computer from https://github.com/poisdahl/meal-concierge.
+> Reuse my household if one is already installed. For a new installation, follow docs/dots.md from
+> the latest stable program release. Load the installed skill and verify the
+> foreground runner. For a new household, ask whether I want Oda, MENY, Mathem
+> or no store. Show my household settings and ask whether to keep or change them.
+> Guide me through the store I choose and verify the connection before shopping.
+> Show menus and shopping lists in chat when I plan. Tell me the installed tag and commit.
 
 For a new installation, select a published stable program tag and resolve its
 full commit. Use its `docs/dots.md` and installed `foreground.py`. Run `tools`
@@ -197,7 +197,10 @@ portions and significant substitutions.
 
 On hosted Oda, the one-package cart test adds and removes its unit. For a request
 to keep groceries in the cart, use the saved-menu workflow with the owner's
-measured ingredients. [Shop a saved Oda menu](#oda-saved-menu-shopping).
+measured ingredients. A comparison can include an existing delivery reservation
+or grouped items. Adding groceries requires an unreserved cart with unique,
+ungrouped product lines. Keep an existing reservation unless the owner asks
+to change it. [Shop a saved Oda menu](#oda-saved-menu-shopping).
 
 The planning installation uses `provider=none`. A separate hosted Oda
 installation can search products and recipes and read the cart, delivery
@@ -1616,6 +1619,12 @@ planning-only. Verify a later result in the intended destination and manage it
 through the Dot’s Scheduled view. Shell background execution is not a schedule.
 
 ### Updates and troubleshooting
+
+> Update Meal Concierge on this Dot to the latest compatible stable program release.
+> Check the original household and any active shopping before switching builds.
+> Preserve my menus, keys and receipts. If a private shopping register needs to
+> change, explain the effect and ask before retiring it. Verify the updated
+> household and reopen a previous receipt.
 
 Before updating a hosted Oda home whose `tools.cart_write_command` is
 `library-shopping`, retain its original release and home. The private v2

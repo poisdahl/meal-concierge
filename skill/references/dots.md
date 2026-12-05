@@ -11,7 +11,10 @@ provider is ambiguous, find the intended binding before invoking a tool.
 ```
 
 Discover the household, build and installed skill with `tools`. Use the
-operations it lists. Read `guides.reference` and `guides.dots` from that
+operations it lists. The planning home supports menus, recipes, lists and recipe
+delivery. Use the selected store’s own command for its cart, delivery and orders.
+The planning runner has no managed email or recurring-grocery operation.
+Read `guides.reference` and `guides.dots` from that
 result for the installed request contracts. If an older build omits `guides`,
 use its original retained checkout at the reported commit. For example,
 `meal_concierge_status` becomes
@@ -252,7 +255,9 @@ shopping. Protect the private recovery-key file separately. Use
 original UUIDs. Check every live permit or private handoff after the
 conditional write and independent read of the winning version.
 
-For flexible dates, start with the read-only `delivery.options` workflow.
+For flexible dates in hosted Oda, use `delivery.options` with `response_view:"agent"`
+and no date arguments. For a specific day, `delivery.list` accepts one ISO `date`.
+Use the separate list calls for any additional dates.
 Give the current cart reservation, earliest observed option and tomorrow's
 first option when available. Carry an already chosen window into the review.
 For delivery selection, follow the Oda reservation workflow in the installed

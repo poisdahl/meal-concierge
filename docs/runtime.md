@@ -191,18 +191,18 @@ an order or send email.
 
 ## Provider OAuth
 
-Oda and Mathem use the same connection procedure with separate store accounts.
-First authorize the connection using the installed helper. Substitute the
-program and token paths recorded in the installation's `runtime.json`:
+For an installer-managed Oda or Mathem household, run this on its host in
+the runtime owner's private terminal. Use the household’s actual home.
 
 ```sh
-/absolute/program/current/venv/bin/python -I /absolute/program/current/provider_oauth.py \
-  --provider oda --tokens /absolute/data-home/tokens
+./install.sh store-login --home /absolute/data-home
 ```
 
-For Mathem, use `--provider mathem`. Complete the authorization in the browser.
-Adding `--status` inspects saved authorization only; ask the service to check
-that it can actually reach the store after login.
+Complete authorization in the browser. The installer uses the household's
+configured store, program and token directory. Ask the agent to check the
+store connection and read the cart. For a deployment managed by another host
+or container, follow its private sign-in procedure. For a Dot, follow the
+[ChatGPT store connection guide](dots.md#connect-a-store-app-in-chatgpt).
 
 For checkout, also log into the **same account** in the installation's dedicated
 browser and check its delivery address and saved payment method. Authorization
@@ -361,10 +361,9 @@ reconcile the original operation first.
 ### Add or update the recipe collection
 
 > Synchronize the latest Optional Recipe Collection into my existing Meal
-> Concierge installation. Permanently remove collection recipes that are no
-> longer included. Preserve every other local recipe and favorite. Tell me which
-> version was imported and whether any conflicts need my attention. Follow
-> docs/maintenance.md and use the installer’s pack operation, not individual recipe tools.
+> Concierge installation using the installer’s pack operation in docs/maintenance.md.
+> Show the withdrawal preview if any entries, edits or favorites would be removed.
+> Apply the withdrawals I approve, then tell me the imported version and any conflicts.
 
 The same request **adds the collection for the first time or updates it later**.
 If you have an older program version, update the program first. This also applies

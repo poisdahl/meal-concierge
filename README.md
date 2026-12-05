@@ -21,11 +21,10 @@
 **Plan meals, save recipes and shop for groceries through your AI agent.**
 
 Use food you already have and shop through **Oda, Mathem or MENY**.
-Meal Concierge keeps your recipes and household preferences between conversations.
+Meal Concierge saves your recipes, menus and preferences in your household.
 On a ChatGPT Dot, your weekly menu and shopping list appear in the conversation.
 You can plan without a store or connect Oda, MENY or Mathem to shop. The Dot
 guides you through the account connection and any private payment approval.
-[Set up a Dot](#set-up-with-a-chatgpt-dot) · [What each store supports](docs/dots.md#store-availability)
 
 [Install](#installation) · [Set up a Dot](#set-up-with-a-chatgpt-dot) · [First use](#first-use) ·
 [Update](#update-meal-concierge) · [Recipe collection](#add-or-update-the-recipe-collection) ·
@@ -92,15 +91,13 @@ or payment interface, never in chat.
 
 Send this in your private Dot conversation:
 
-> Set up Meal Concierge on your own cloud computer from https://github.com/poisdahl/meal-concierge.
-> Reuse my household if present. For a new installation, follow docs/dots.md
-> at the latest stable program release. Load the installed Meal Concierge skill
-> and verify that its foreground runner can open my household.
-> Show my weekly menu and shopping list in chat. For a new household, ask whether I want
-> to connect Oda, MENY, Mathem or continue without a store. Show my household
-> settings and ask if I want to keep or change them. If I choose a store, guide
-> me through its connection and verify it before shopping. Tell me the exact
-> commit you installed.
+> Set up Meal Concierge on your cloud computer from https://github.com/poisdahl/meal-concierge.
+> Reuse my household if one is already installed. For a new installation, follow docs/dots.md from
+> the latest stable program release. Load the installed skill and verify the
+> foreground runner. For a new household, ask whether I want Oda, MENY, Mathem
+> or no store. Show my household settings and ask whether to keep or change them.
+> Guide me through the store I choose and verify the connection before shopping.
+> Show menus and shopping lists in chat when I plan. Tell me the installed tag and commit.
 
 **Choosing a store on a Dot.** Oda and Mathem use their respective official ChatGPT
 apps for products, cart and delivery. The Dot reuses an existing connection
@@ -132,7 +129,7 @@ Send this to an agent with access to the intended host, or
 to **Grok Bot** for its cloud installation. Replace the bracketed name:
 
 > Set up Meal Concierge from https://github.com/poisdahl/meal-concierge
-> for my existing [Hermes / OpenClaw / NanoClaw / Codex / ChatGPT Work Local / Claude Code / Grok Bot].
+> for my existing [Hermes / OpenClaw / NanoClaw / Codex / ChatGPT Work Local / Claude Code / Grok Bot / Muse (managed service)].
 > Follow the matching installation guide. Connect to my existing household if
 > present; otherwise install the latest published stable program release using
 > docs/runtime.md#choose-a-program-release. Pin its tag to a full commit; do not
@@ -178,7 +175,9 @@ On a managed store installation you can also shop without a menu. Try “Add mil
 apples and crispbread to my cart.” On an Oda Dot, use a saved menu for ordinary
 shopping. Ask “Show the packages and prices for my whole menu” or “Price just
 the rice and carrots on my saved list.” Review any unresolved items, then ask
-the Dot to add the agreed groceries while keeping what is already in your cart.
+the Dot to add the agreed groceries. It can compare a cart with a reserved
+delivery window. Adding items requires a cart with no reservation and ordinary,
+ungrouped product lines. Existing goods stay in the cart.
 [Shop a saved menu with Oda](docs/dots.md#oda-saved-menu-shopping)
 
 **Planning and preparing checkout do not place an order.** By default, you
@@ -204,9 +203,10 @@ Broader web search is optional. You can also add
 links, text or supported attachments. See [recipe search](docs/recipe-search.md)
 and [adding recipes](docs/recipe-import.md).
 
-Ask for a saved menu's recipes whenever you need them; no purchase is required.
-Chat text is the default; PDF and images depend on your agent's support. Optional
-email can also deliver recipes after a confirmed menu purchase. See
+Ask for the recipes from a saved menu whenever you need them. Chat text is
+the default. PDF and images depend on your agent’s support. On a managed
+installation with a configured sender, you can also request recipe email
+after a confirmed menu purchase. See
 [recipe delivery](docs/recipe-delivery.md).
 
 ## Update Meal Concierge
@@ -234,10 +234,9 @@ update procedures. [Update a Dot household](docs/dots.md#updates-and-troubleshoo
 
 To update **both program and collection**, replace the last sentence with:
 
-> Then synchronize the latest Optional Recipe Collection. Permanently remove
-> withdrawn collection entries, including their local revisions and attached
-> favorites. Preserve all other recipes and favorites. Report the collection
-> version, result counts and any conflicts or incomplete results.
+> Then synchronize the latest Optional Recipe Collection. Show the withdrawal
+> preview if any entries, local edits or favorites would be removed. Apply the
+> withdrawals I approve. Report the collection version, counts and any conflicts.
 
 ### Program releases and exact versions
 
@@ -265,11 +264,10 @@ The **Optional Recipe Collection** is installed and updated separately.
 To add it or synchronize the latest published version, ask:
 
 > Synchronize the latest Optional Recipe Collection into my existing Meal
-> Concierge installation. Permanently remove withdrawn collection entries,
-> including their local revisions and attached favorites. Preserve all other
-> recipes and favorites. Follow docs/maintenance.md; use the installer's pack
-> operation, not individual recipe tools. Report the version, result counts and
-> any conflicts or incomplete results.
+> Concierge installation using the pack operation in docs/maintenance.md.
+> Show the withdrawal preview if any entries, local edits or favorites would be
+> removed. Apply the withdrawals I approve. Report the version, result counts
+> and any conflicts or incomplete results.
 
 Your agent prepares the collection and checks the preview of any withdrawals
 against your approval before importing. A managed service stops briefly when

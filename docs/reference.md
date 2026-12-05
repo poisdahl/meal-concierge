@@ -372,14 +372,20 @@ recover that same lost response; use a new key for a later user intent.
 
 ## First-run configuration
 
-The first interactive menu or recipe-discovery request returns one setup
-question with the current household, provider, people, portions, diet,
-confirmation policy, meal-plan fields and four recipe-source switches. Keep
-all values once, or send only the values to change. The operation is
-idempotent, and `setup rerun` makes the same review available later. It never
-asks for or returns provider credentials, API keys, Vipps details or recipient
-addresses. A non-interactive weekly run proceeds with the saved/default values
-and leaves an explicit `needs_review` status instead of blocking automation.
+On first interactive use, read `setup show`. A planning household without a
+saved store choice asks whether to connect Oda, MENY or Mathem, or continue
+without a store. Reuse a choice the owner already made during installation.
+Recording a choice in setup directs the agent to the host’s connection steps.
+Verify a fresh store read after completing those steps.
+
+Review the household, people, portions, diet, meal-plan settings and recipe
+sources. A connected household also shows its confirmation policy and payment
+choices. With `setup apply`, use `keep_current=true` to keep the settings, or
+`keep_current=false` with the requested changes. The operation is idempotent,
+and `setup rerun` makes the review available later. Provider credentials, API
+keys, Vipps details and recipient addresses stay out of the setup exchange.
+A non-interactive weekly run proceeds with the saved or default values and
+leaves a pending `needs_review` status.
 
 Setup returns brief guidance for each stage and a phrase for requesting a full
 overview. `profile overview` returns effective household preferences, pantry
@@ -394,8 +400,10 @@ Mathem households start with the local bank and Mathem enabled. Discovery uses
 only the selected store. A household without a store can use its local bank,
 installed collections and configured recipe websites. Disable a source with the setup
 tool, the profile tool, or a private `profile_overrides.recipes.sources` value.
-Provider selection and confirmation policy remain config-bound and require a
-separate state/service change rather than an in-place setup edit.
+To connect a managed household’s first store, stop its service and use the
+installer’s [first-store procedure](runtime-reference.md#first-store-connection).
+For a ChatGPT Dot, use the selected store's [foreground connection steps](dots.md#store-availability).
+Change a managed service's confirmation policy in its private config and restart the service.
 
 ## General and retailer-tailored shopping lists
 
@@ -798,10 +806,12 @@ order details. Config, OAuth tokens, state and browser profiles stay outside
 Git. For a manual layout with separate service and agent users, see
 `service.py --help`.
 
-State is bound to the provider selected at first initialization. Do not switch
-an existing private state directory in place: pending checkout, cancellation,
-order-change, schedule, product-favorite and recurring records are provider-specific.
-Use a separate private installation and MCP registration for another provider.
+Once a managed installation is connected to a retailer, its checkout,
+cancellation, order-change, schedule, product-favorite and recurring records
+belong to that provider. To use a different retailer, create a separate private
+installation and MCP registration. A household that started store-free can add
+its **first** retailer with `connect-store` in its existing home.
+See [first store connection](runtime-reference.md#first-store-connection).
 
 ## Recipe import sources and retained legacy connections
 
