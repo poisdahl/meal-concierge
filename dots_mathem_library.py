@@ -47,15 +47,15 @@ RESTORE_REGISTRATION = {
 def workspace_registration(home):
     root = home / "native-mathem"
     anchor = home / "native-mathem-enrollment.json"
-    if not os.path.lexists(root):
-        if dots_mathem.has_retained_library_key(home):
-            return RESTORE_REGISTRATION
-        if os.path.lexists(home / ".native-mathem-prepared"):
-            return {"workspace_status": "finish_enrollment", "call_command": "init"}
-        if os.path.lexists(anchor):
-            return {"workspace_status": "unavailable", "call_command": None}
-        return {"workspace_status": "not_enrolled", "call_command": "init"}
     try:
+        if os.path.lexists(home) and dots_mathem.has_retained_library_key(dots.existing_root(home)):
+            return RESTORE_REGISTRATION
+        if not os.path.lexists(root):
+            if os.path.lexists(home / ".native-mathem-prepared"):
+                return {"workspace_status": "finish_enrollment", "call_command": "init"}
+            if os.path.lexists(anchor):
+                return {"workspace_status": "unavailable", "call_command": None}
+            return {"workspace_status": "not_enrolled", "call_command": "init"}
         dots.existing_root(root)
         config = dots_mathem.configuration(dots_mathem.read_record(root / "config.json", 16384))
         if dots_mathem.read_record(anchor, 16384) != dots_session.target_owner(root, config):
@@ -349,6 +349,8 @@ def bind(home, value, build, stdin, stdout, *, upgrade=False, recover=False):
     if prior and (prior["file"] != file_id or not (upgrade or recover) and prior["program"] != program):
         raise ValueError("restore this household's original Mathem file and build")
     registration = value.get("registration_file")
+    if prior is None and registration is None and dots_mathem.has_retained_library_key(home):
+        raise ValueError(dots_mathem.RESTORE_LIBRARY_REGISTRATION)
     if registration is not None:
         key = read_key(registration)
     elif prior:

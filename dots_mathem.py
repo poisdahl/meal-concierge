@@ -96,6 +96,13 @@ def has_retained_library_key(home):
         return any(re.fullmatch(r"mathem-shopping-[0-9a-f]{64}\.key", entry.name) for entry in entries)
 
 
+def require_direct_workspace(home):
+    if os.path.lexists(home / "native-mathem-library.json"):
+        raise HouseholdError("open tools.native_mathem to continue with the enrolled private Library journal")
+    if has_retained_library_key(home):
+        raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
+
+
 def configuration(value, *, accept_plugin_link=False):
     required = {"household", "plugin_id", "selected_address_id", "browser_binding"}
     dots.object_fields(value, required | {"target_registry"}, required)
@@ -486,8 +493,7 @@ def reopen_enrollment(home, root, prepared, requested, reader, emit, locks):
     # A replacement tab requires the original owned tab and account claims.
     finishing_claims = not existing and requested == original and not saved.get(dots_mathem_rebind.HISTORY)
     registry = dots_session.native_ownership(locks, root, original, new=finishing_claims)
-    if os.path.lexists(home / "native-mathem-library.json"):
-        raise HouseholdError("reopen the enrolled private Library journal for Mathem")
+    require_direct_workspace(home)
     if os.path.lexists(library_marker(registry, original)):
         raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
     active = dots_mathem_rebind.lock_active(locks, original, saved, registry, owner)
@@ -513,14 +519,11 @@ def initialize(home, root, value, reader, emit):
     owner = dots_session.target_owner(root, config)
     with ExitStack() as locks:
         locks.enter_context(file_lock(home / "native-mathem-init.lock"))
-        if os.path.lexists(home / "native-mathem-library.json"):
-            raise HouseholdError("reopen the original private Mathem Library journal using tools.native_mathem")
+        require_direct_workspace(home)
         if os.path.lexists(anchor):
             return reopen_enrollment(home, root, prepared, config, reader, emit, locks)
         if os.path.lexists(root):
             raise HouseholdError("restore the original Mathem household, app and account")
-        if has_retained_library_key(home):
-            raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
         registry = Path(config.get("target_registry", Path.home() / ".meal-concierge-dots-targets"))
         if os.path.lexists(registry) and os.path.lexists(library_marker(dots.existing_root(registry), config)):
             raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
@@ -674,9 +677,10 @@ def command(home, root, action, value, reader, emit):
         on_demand._read_file(root / "command.lock", 0)
         locks.enter_context(file_lock(root / "command.lock"))
         registry = dots_session.native_ownership(locks, root, config, new=False)
-        if action == "call" and (os.path.lexists(home / "native-mathem-library.json")
-                                or os.path.lexists(library_marker(registry, config))):
-            raise HouseholdError("use the enrolled private Library journal for Mathem commands")
+        if action == "call":
+            require_direct_workspace(home)
+            if os.path.lexists(library_marker(registry, config)):
+                raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
         return command_body(root, config, action, value, reader, emit, registry, dots_session.target_owner(root, config))
 
 

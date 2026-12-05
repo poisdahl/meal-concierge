@@ -75,6 +75,9 @@ class LibraryTests(unittest.TestCase):
         return self.run_at(self.home, "library-bind", {"library_file_id": self.file})
 
     def test_discovery_distinguishes_first_use_pending_cold_and_corrupt_registration(self):
+        missing = self.temp / "never-created"
+        self.assertEqual(portable.discovery(missing)["workspace_status"], "not_enrolled")
+        self.assertFalse(missing.exists())
         fresh = self.fresh("empty")
         self.assertEqual(portable.discovery(fresh)["call_command"], "init")
         self.assertEqual(portable.discovery(self.home)["call_command"], "call")
@@ -160,6 +163,54 @@ class LibraryTests(unittest.TestCase):
         (self.home / ".native-mathem-prepared").rename(self.home / "original")
         self.assertIsNone(portable.discovery(self.home)["call_command"])
         self.assertFalse(root.exists())
+
+    def test_anchored_workspace_with_only_its_retained_key_cannot_bypass_the_original_library(self):
+        bound = self.enroll()
+        identifier = str(uuid.uuid4())
+        old = self.call(self.home, {"operation": "cart", "action": "get"}, identifier)
+        (self.home / portable.POINTER).unlink()
+        portable.marker(Path(self.config["target_registry"]), self.config).unlink()
+        for filename in ("native-meny-program.json", "dots-oda-recipe-source.json"):
+            (self.home / filename).write_bytes(b'{"fixture": true}')
+
+        def retained_files():
+            return {p.relative_to(self.home): hashlib.sha256(p.read_bytes()).digest()
+                    for p in self.home.rglob("*") if p.is_file()}
+
+        before = retained_files()
+        journal = self.version, self.data
+        host = Host()
+        status = portable.discovery(self.home, self.build)
+        self.assertEqual(status["library_status"], "restore_original_registration")
+        self.assertIsNone(status["call_command"])
+        with patch.object(portable.library, "exchange", side_effect=AssertionError):
+            for action, value in (("init", self.config), ("call", {"request_id": str(uuid.uuid4()),
+                                     "request": {"operation": "cart", "action": "get"}})):
+                host.first = value
+                with self.assertRaisesRegex(HouseholdError, "clean planning home"):
+                    native.run(self.home, action, host, emit=host.emit)
+            with self.assertRaisesRegex(ValueError, "clean planning home"):
+                self.run_at(self.home, "library-bind", {"library_file_id": "libfile_unrelated"}, host=host)
+        self.assertEqual(host.frames, [])
+        self.assertEqual(retained_files(), before)
+        self.assertEqual((self.version, self.data), journal)
+        fresh = self.fresh("recovered-original")
+        self.reopen(fresh, bound)
+        receipt = self.run_at(fresh, "library-receipt", {"request_id": identifier}, host=host)
+        self.assertTrue(receipt["historical"])
+        self.assertEqual(receipt["result"], old["result"])
+        self.assertEqual(host.frames, [])
+
+    def test_direct_receipt_read_remains_available_with_a_retained_library_key(self):
+        identifier = str(uuid.uuid4())
+        self.host.first = {"request_id": identifier, "request": {"operation": "cart", "action": "get"}}
+        recorded = native.run(self.home, "call", self.host, emit=self.host.emit)
+        portable.retain_key(self.home, b"k"*32)
+        host = Host()
+        host.first = {"request_id": identifier}
+        receipt = native.run(self.home, "receipt", host, emit=host.emit)
+        self.assertEqual(receipt, {**recorded, "historical": True})
+        self.assertEqual(host.frames, [])
 
     def reopen(self, home, bound):
         value = {"library_file_id": self.file, "registration_file": bound["registration_file"],
