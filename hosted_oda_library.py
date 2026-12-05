@@ -34,6 +34,15 @@ LIMIT = 512 * 1024
 PORTABLE_BUILD = ("source_commit", "source_sha256", "dependencies_sha256", "python", "interface_version")
 
 
+def valid_program(program):
+    return (isinstance(program, dict) and set(program) == set(PORTABLE_BUILD)
+            and isinstance(program["source_commit"], str) and re.fullmatch(r"[0-9a-f]{40}", program["source_commit"])
+            and all(isinstance(program[k], str) and HEX.fullmatch(program[k])
+                    for k in ("source_sha256", "dependencies_sha256"))
+            and isinstance(program["python"], str) and bool(program["python"])
+            and type(program["interface_version"]) is int)
+
+
 def build_identity(build):
     if (build.get("source_modified") is not False
             or not re.fullmatch(r"[0-9a-f]{40}", str(build.get("source_commit")))

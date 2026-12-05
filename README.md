@@ -118,8 +118,11 @@ Send this in your private Dot conversation:
 apps for products, cart and delivery. The Dot reuses an existing connection
 or guides you through adding the selected store's MCP server and private sign-in.
 Start in your usual ChatGPT window. After installation the Dot checks that
-it can read the store. Mathem also needs a private sign-in on the Dot's
-cloud browser during enrollment. The Oda app can read your cart first. Before
+it can read the store. During enrollment Mathem checks its tab in the Dot's
+cloud browser. If you are already signed in there, the Dot uses that session.
+If either store asks you to sign in on its website, the Dot hands you that tab.
+Sign in privately, check that your delivery addresses page opens there and
+choose **Return control** in your Dot's browser. The Oda app can read your cart first. Before
 changing the cart or checking out, the Dot verifies the same Oda account and
 cart in its cloud browser.
 [Connect Oda or Mathem in ChatGPT](docs/dots.md#connect-a-store-app-in-chatgpt).

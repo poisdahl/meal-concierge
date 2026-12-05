@@ -76,19 +76,10 @@ def workspace_registration(home):
     return {"workspace_status": "registered", "enrolled": True, "call_command": "call"}
 
 
-def valid_program(program):
-    return (isinstance(program, dict) and set(program) == set(library.PORTABLE_BUILD)
-            and isinstance(program["source_commit"], str) and re.fullmatch(r"[0-9a-f]{40}", program["source_commit"])
-            and all(isinstance(program[k], str) and library.HEX.fullmatch(program[k])
-                    for k in ("source_sha256", "dependencies_sha256"))
-            and isinstance(program["python"], str) and bool(program["python"])
-            and type(program["interface_version"]) is int)
-
-
 def read_binding(pointer):
     try:
         binding = dots_mathem.read_record(pointer, 16384)
-        if (not valid_program(binding["program"]) or not library.FILE_ID.fullmatch(binding["file"])
+        if (not library.valid_program(binding["program"]) or not library.FILE_ID.fullmatch(binding["file"])
                 or not library.HEX.fullmatch(binding["key_sha256"])):
             raise ValueError
         if "checkpoint" in binding:

@@ -164,10 +164,17 @@ class ForegroundTests(unittest.TestCase):
         guides = original["result"]["guide"]["store_connections_on_this_dot"]
         self.assertIn("native_meny", guides["meny"])
         self.assertIn("https://www.mathem.se/mcp", guides["mathem"])
+        self.assertIn("reuse its signed-in session", guides["mathem"])
+        self.assertIn("only if Mathem requires it", guides["mathem"])
         for store in ("oda", "mathem"):
             for step in ("short description", "OAuth", "review the discovered tools", "finish installing",
-                         "for this Dot", "/plugins/plugin_"):
+                         "for this Dot", "/plugins/plugin_", "hand the owner that exact cloud tab",
+                         "delivery addresses page", "ask only for Return control", "read the same tab",
+                         "compare the signed-in account with the attached", "during setup or checkout",
+                         "Ask again only if that tab still shows sign-in"):
                 self.assertIn(step, guides[store])
+        self.assertNotIn("Return control", guides["none"])
+        self.assertIn("open https://www.mathem.se/ there if no Mathem tab is selected", guides["mathem"])
         self.assertIn("https://oda.com/mcp", original["result"]["guide"]["oda_on_this_dot"])
         historical, code = self.call(request, identifier=original["request_id"])
         self.assertEqual(code, 0)
