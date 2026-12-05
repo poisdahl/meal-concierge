@@ -564,14 +564,14 @@ def observe(record, value, key, locks):
         raise ValueError("the Oda cart has unexpected products, grouped lines or a selected slot")
     menu = record.get("menu")
     baseline = menu.get("baseline_cart") if menu else None
-    if baseline and status in {"reading_baseline", "checking_add"} and hosted_oda_menu.cart_snapshot(cart) != baseline:
+    if baseline and status in {"reading_baseline", "checking_add"} and hosted_oda_menu.cart_snapshot(cart, baseline=baseline) != baseline:
         raise ValueError("the existing Oda cart changed after review; prepare a new plan")
     if reprice:
         verify_menu_prices(record, value, address_time, cart_time, locks)
         if hosted_oda_menu.cart_amounts(cart) != menu["baseline_amounts_ore"]:
             raise ValueError("the Oda cart amounts changed before application; review a new plan")
     if status == "checking_remove" and "restores_operation_id" in record:
-        if hosted_oda.arguments_digest(hosted_oda_menu.cart_snapshot(cart)) != menu["applied_cart_sha256"]:
+        if hosted_oda.arguments_digest(hosted_oda_menu.cart_snapshot(cart, baseline=baseline)) != menu["applied_cart_sha256"]:
             raise ValueError("the Oda cart changed since the applied menu receipt; no restoration was issued")
     nothing_to_add = reprice and not added_quantities(record)
     if menu and (status == "verify_add" or nothing_to_add):
@@ -595,7 +595,7 @@ def observe(record, value, key, locks):
                 and menu["add_reply_prices"]["matches_review"])
         record["status"] = "applied" if keep else "added"
         if keep:
-            menu["applied_cart_sha256"] = hosted_oda.arguments_digest(hosted_oda_menu.cart_snapshot(cart))
+            menu["applied_cart_sha256"] = hosted_oda.arguments_digest(hosted_oda_menu.cart_snapshot(cart, baseline=baseline))
     else:
         record_restoration(record, cart)
         record["status"] = "restored"
@@ -607,7 +607,8 @@ def record_restoration(record, cart):
     menu = record["menu"]
     menu["restored_amounts_ore"] = hosted_oda_menu.cart_amounts(cart)
     if "baseline_cart" in menu:
-        menu["restored_lines_match"] = (hosted_oda_menu.cart_snapshot(cart)["lines"] == menu["baseline_cart"]["lines"]
+        baseline = menu["baseline_cart"]
+        menu["restored_lines_match"] = (hosted_oda_menu.cart_snapshot(cart, baseline=baseline)["lines"] == baseline["lines"]
                                         and menu.get("remove_reply_lines_match", True))
 
 
@@ -689,7 +690,8 @@ def acknowledge(record, value):
             elif matches:
                 menu["remove_reply_amounts_ore"] = hosted_oda_menu.cart_amounts(result)
                 if "baseline_cart" in menu:
-                    menu["remove_reply_lines_match"] = hosted_oda_menu.cart_snapshot(result)["lines"] == menu["baseline_cart"]["lines"]
+                    baseline = menu["baseline_cart"]
+                    menu["remove_reply_lines_match"] = hosted_oda_menu.cart_snapshot(result, baseline=baseline)["lines"] == baseline["lines"]
     step = "add" if added else "remove"
     record[step + "_response"] = {
         "frame_id": pending["frame_id"], "dispatched_at": dispatched.isoformat(), "observed_at": observed.isoformat(),

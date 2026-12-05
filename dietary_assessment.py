@@ -196,7 +196,8 @@ def assess(profile, item, *, recipe=False):
         terms = list(dict.fromkeys([*aliases.get(text(term), [term]), *LITERAL_EQUIVALENTS.get(text(term), ())]))
         # This packaging category appears in retail names without the rule's
         # optional category noun. Keep matching and negation checks literal.
-        if re.fullmatch(r'boil[- ]in[- ]bag(?: produkter| products)?', text(term)):
+        packaging_rule = re.fullmatch(r'boil[- ]in[- ]bag(?: produkter| products)?', text(term))
+        if packaging_rule:
             terms = [term, 'boil-in-bag', 'boil in bag', 'boil in-bag', 'boil-in bag']
         # Culinary form exclusions can be stated in the retail name even when
         # the ingredient label just says 'lentils'. Names are not allergen proof.
@@ -209,6 +210,12 @@ def assess(profile, item, *, recipe=False):
                         free_prefix=_FREE_PREFIXES.get(text(term)) if field in {'ingredients', 'product_name'} else None)
             for field in ('ingredients', 'allergens', 'may_contain', 'product_name') for t in terms
         )
+        if (packaging_rule and kind == 'never_buy' and not recipe
+                and item.get('provider') == 'oda' and isinstance(item.get('display'), dict)):
+            subtitle = item['display'].get('package', '')
+            if any(matches(t, subtitle) for t in terms):
+                rule_evidence['package_description'] = subtitle
+                present = True
         if not present and kind in {'allergy', 'allergy_or_sensitivity', 'sensitivity', 'never_buy'}:
             present = title_positive_match(term, rule_evidence.get('product_name', ''))
         # An unlisted term is not an allergen-free claim (synonyms/compound ingredients).
