@@ -26,6 +26,13 @@ from runtime_ownership import file_lock
 TOOLS = frozenset({"health", "status", "setup", "profile", "recipes", "menu", "shopping_list",
                    "feedback", "recipe_delivery", "recipe_pack", "schedule", "products", "catalog"})
 RECEIPT_LIMIT = 8 * 1024 * 1024
+ODA_SETUP_NOTE = ("Weekly menus and lists need no store connection. If you choose Oda, your Dot uses the official Oda "
+                  "app in ChatGPT for shopping and its signed-in cloud browser for checkout. "
+                  "I can guide you through the private sign-in when you choose the store.")
+ODA_CONNECTION_GUIDE = ("When the owner chooses Oda, reuse the connected official app or guide them through "
+                        "Plugins → + → Add custom MCP server, Oda, https://oda.com/mcp, OAuth and private sign-in. "
+                        "Enable the app in this Dot. Follow 'Oda cart reads' in guides.dots to bind a separate "
+                        "hosted Oda household, complete its fresh cart read and keep the original planning home.")
 
 
 def request_id(value):
@@ -331,6 +338,11 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
             if delivery_accepted:
                 arguments = delivery_acknowledgement(directory, app, arguments, received_file)
             result = app.handle({"operation": operation, **arguments})
+            if ((operation == "setup" or result.get("configuration_required"))
+                    and app.provider == "none" and isinstance(result.get("guide"), dict)):
+                result["guide"]["oda_on_this_dot"] = ODA_CONNECTION_GUIDE
+                if result.get("question"):
+                    result["question"] += " " + ODA_SETUP_NOTE
             if (operation == "recipe_delivery" and arguments.get("action") == "read"
                     and "data_base64" in result and outputs.get("delivery_output") is None):
                 raise ValueError("use --delivery-output to transfer a frozen attachment")
@@ -519,6 +531,7 @@ def execute(options):
 
                 return {"ok": True, "provider": "none", "household": settings["household"], "build": build,
                         "operations": sorted(TOOLS), "products_actions": ["record_ingredients"],
+                        "oda_setup": ODA_CONNECTION_GUIDE,
                         "catalog": {"provider": "meny", "scope": "public_catalog", "actions": MENY_CATALOG_ACTIONS},
                         "native_meny": installed_dots.discovery(home, meta, SOURCE, build),
                         "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}, 0

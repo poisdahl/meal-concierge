@@ -15,6 +15,7 @@ import hosted_oda
 import hosted_oda_cart as cart
 import hosted_oda_menu as menu
 import install
+from core import HouseholdError
 
 
 TOMATO = 291
@@ -97,15 +98,19 @@ class HostedOdaMenuTests(unittest.TestCase):
             **{key: self.source[key] for key in ("menu_ref", "list_ref", "stock_ref")}, **overrides,
         })
 
-    def reads(self, response, *, data=None, price=TOMATO_PRICE):
+    def reads(self, response, *, data=None, price=TOMATO_PRICE, catalog=None):
         frame = response["hosted_request"]
         observed = cart.now().isoformat()
         fields = {"frame_id": frame["frame_id"], "plugin_id": frame["plugin_id"],
                   "addresses": self.addresses, "address_observed_at": observed}
+        searches = []
         for tool in frame["tools"]:
             if tool["tool"] == "product_search":
                 products = []
                 for query in tool["arguments"]["queries"]:
+                    if catalog is not None:
+                        products.append({"query": query, "hasMore": False, "products": catalog[query]})
+                        continue
                     is_tomato = "tomat" in query.lower()
                     products.append({"query": query, "hasMore": False, "products": [{
                         "id": TOMATO if is_tomato else PASTA,
@@ -113,11 +118,135 @@ class HostedOdaMenuTests(unittest.TestCase):
                         "availability": {"isAvailable": True}, "description": "400 g" if is_tomato else "500 g",
                         "price": amount(price if is_tomato else PASTA_PRICE),
                     }]})
-                fields.update(catalog={"result": products[::-1]}, products_observed_at=observed,
-                              catalog_arguments=tool["arguments"])
+                searches.append((tool["arguments"], {"result": products[::-1]}))
             if tool["tool"] == "get_cart":
                 fields.update(cart=cart_data() if data is None else data, cart_observed_at=observed)
+        if searches:
+            fields["products_observed_at"] = observed
+            fields["catalog_arguments"], fields["catalog"] = searches[0]
+            if len(searches) > 1:
+                fields["catalog_arguments"] = [args for args, _ in searches]
+                fields["catalog"] = [{"observed_at": observed, "response": reply} for _, reply in searches]
         return fields
+
+    def test_weekly_menu_one_review_and_write_across_search_batches(self):
+        count = 64
+        rows = [{"item": f"Fixture grain {i}", "quantity": 600, "unit": "g", "scalable": True}
+                for i in range(count)]
+        self.planning["menu"]["dishes"][0]["shopping_requirements"] = rows
+        self.planning.pop("menu_ingredient_decisions")
+        install.write_json(self.planning_file, self.planning)
+        context = menu.menu_source(self.planning, str(self.home))
+        self.source = context["binding"]
+        choices, catalog = {}, {}
+        filled = cart_data()
+        items = []
+        for i, row in enumerate(context["requirements"]):
+            query = menu.ingredient_search(row["item"], "oda")
+            candidates = [{"id": 1000 + i * 5 + j, "name": f"{query} {j}", "description": "500 g",
+                           "availability": {"isAvailable": True}, "price": "10.00"} for j in range(5)]
+            candidates[-1]["description"] = "150 g"
+            catalog[query] = candidates
+            product = candidates[0]
+            choices[row["requirement_id"]] = product["id"]
+            items.append({"product": product, "quantity": 2, "totalGrossAmount": "20.00"})
+        filled.update(groups=[{"items": items}], productQuantityCount=count * 2,
+                      totalGrossAmount=amount(count * 2000))
+        filled["totalBreakdown"].update(total=filled["totalGrossAmount"], subtotal=filled["totalGrossAmount"])
+        first = self.begin("keep", preserve_existing=True)
+        reading = self.reads(first, catalog=catalog)
+        self.assertEqual([len(args["queries"]) for args in reading["catalog_arguments"]], [8] * 8)
+        for bad in (reading["catalog"][:-1], reading["catalog"][::-1],
+                    [{**reading["catalog"][0], "observed_at": "2000-01-01T00:00:00+00:00"}, *reading["catalog"][1:]]):
+            with self.assertRaises((ValueError, HouseholdError)):
+                self.step("observe_menu_search", **{**reading, "catalog": bad})
+            self.assertEqual(self.step("status")["status"], "menu_search")
+        found = self.step("observe_menu_search", **reading)
+        self.assertEqual(len(found["candidates"]), count)
+        excess = {ref: pid + 4 for ref, pid in choices.items()}
+        with self.assertRaisesRegex(ValueError, "weekly shopping limit"):
+            self.step("select_menu", choices=excess)
+        review = self.step("select_menu", choices=choices)
+        self.assertEqual(review["quote"]["package_count"], count * 2)
+        fresh = self.step("approve_menu", review_digest=review["review_digest"])
+        self.step("observe", **self.reads(fresh))
+        preflight = self.step("add")
+        changed = deepcopy(catalog)
+        changed[next(reversed(changed))][0]["price"] = "10.01"
+        with self.assertRaisesRegex(ValueError, "price changed"):
+            self.step("observe", **self.reads(preflight, catalog=changed))
+        write = self.step("observe", **self.reads(preflight, catalog=catalog))
+        self.assertEqual({op["productId"]: op["quantity"] for op in write["hosted_request"]["arguments"]["operations"]},
+                         dict.fromkeys(choices.values(), 2))
+        applied = self.step("observe", **self.reads(self.ack(write, filled), data=filled))
+        self.assertEqual(applied["status"], "applied")
+        checkout = cart.hosted_oda_delivery.checkout
+        expected = checkout.products(filled)
+        actual = [{"product_id": row["product_id"], "title": row["name"], "subtitle": row["description"],
+                   "quantity": row["quantity"]} for row in expected]
+        self.assertTrue(checkout.checkout_rows_match(expected, actual[::-1]))
+        self.assertFalse(checkout.checkout_rows_match(expected, actual[:-1]))
+        self.identifier = str(uuid.uuid4())
+        existing = self.begin("keep", preserve_existing=True)
+        self.step("observe_menu_search", **self.reads(existing, catalog=catalog, data=filled))
+        covered = self.step("select_menu", choices=choices)
+        self.assertEqual(covered["quote"]["additional_package_count"], 0)
+
+    def test_drained_weight_requires_an_explicit_pack_estimate_in_the_review(self):
+        self.planning["menu"]["dishes"][0]["shopping_requirements"][0]["item"] = "Tomater, avrent"
+        install.write_json(self.planning_file, self.planning)
+        context = menu.menu_source(self.planning, str(self.home))
+        self.source = context["binding"]
+        found = self.step("observe_menu_search", **self.reads(self.begin("keep")))
+        choices = {row["requirement_id"]: row["products"][0]["product_id"] for row in found["candidates"]}
+        ref = next(key for key, value in choices.items() if value == TOMATO)
+        with self.assertRaisesRegex(ValueError, "packages"):
+            self.step("select_menu", choices=choices)
+        estimate = {"product_id": TOMATO, "package_count": 3, "quantity_basis": "Allow for liquid discarded from each tin"}
+        pasta_ref = next(key for key, value in choices.items() if value == PASTA)
+        with self.assertRaisesRegex(ValueError, "exact count"):
+            self.step("select_menu", choices={ref: estimate, pasta_ref: {**estimate, "product_id": PASTA}})
+        quote = self.step("select_menu", choices={**choices, ref: estimate})
+        row = next(row for row in quote["quote"]["items"] if row["requirement_id"] == ref)
+        self.assertEqual((row["package_count"], row["coverage_status"], row["coverage"]), (3, "practical_estimate", None))
+        self.assertEqual(row["quantity_basis"], estimate["quantity_basis"])
+        with self.assertRaisesRegex(ValueError, "packages"):
+            self.step("select_menu", choices={**choices, ref: {**estimate, "package_count": 1}})
+        baseline = self.step("approve_menu", review_digest=quote["review_digest"])
+        self.step("observe", **self.reads(baseline))
+        write = self.step("observe", **self.reads(self.step("add")))
+        self.assertIn({"productId": TOMATO, "quantity": 3}, write["hosted_request"]["arguments"]["operations"])
+        filled = cart_data({TOMATO: 3, PASTA: 1})
+        readback = self.ack(write, filled)
+        self.step("defer")
+        legacy = self.root / "old"
+        legacy.mkdir()
+        (legacy / "hosted_oda_menu.py").touch()
+        with self.assertRaisesRegex(ValueError, "weekly Oda review"):
+            cart.require_idle(self.state, target_program=legacy)
+        cart.require_idle(self.state, target_program=Path(cart.__file__).parent)
+        self.assertEqual(self.step("observe", **self.reads(readback, data=filled))["status"], "applied")
+        original, self.identifier = self.identifier, str(uuid.uuid4())
+        check = self.step("restore_menu", applied_operation_id=original)
+        inverse = self.step("observe", **self.reads(check, data=filled))
+        self.assertIn({"productId": TOMATO, "quantity": -3}, inverse["hosted_request"]["arguments"]["operations"])
+        restored = self.step("observe", **self.reads(self.ack(inverse, cart_data())))
+        self.assertTrue(restored["restoration_amounts_match"])
+
+    def test_uneven_last_batch_without_existing_cart_and_weekly_bounds(self):
+        rows = self.planning["menu"]["dishes"][0]["shopping_requirements"]
+        rows.extend({"item": f"Fixture grain {i}", "quantity": 50, "unit": "g", "scalable": True} for i in range(7))
+        install.write_json(self.planning_file, self.planning)
+        self.source = menu.menu_source(self.planning, str(self.home))["binding"]
+        frame = self.begin()
+        self.assertEqual([tool["tool"] for tool in frame["hosted_request"]["tools"]],
+                         ["get_delivery_addresses", "product_search", "product_search"])
+        reading = self.reads(frame)
+        self.assertEqual([len(args["queries"]) for args in reading["catalog_arguments"]], [8, 1])
+        self.assertEqual(len(self.step("observe_menu_search", **reading)["candidates"]), 9)
+        rows.extend({"item": f"Other grain {i}", "quantity": 50, "unit": "g", "scalable": True} for i in range(56))
+        with self.assertRaisesRegex(ValueError, "too large"):
+            menu.menu_source(self.planning, str(self.home))
 
     def ack(self, write, data):
         frame = write["hosted_request"]

@@ -15,7 +15,8 @@ Paste this into your Dot:
 > published stable release that includes the Dots commands. Reuse my existing
 > household if present. Load the shared skill, verify the commands, show me
 > the setup question and report the release and exact commit. Start with meal
-> planning and shopping lists. Ask which store to connect when I want to shop.
+> planning and shopping lists in chat. When I choose Oda, guide me through its
+> ChatGPT connection and set up shopping from this saved household.
 
 If you are testing a pull request, give your Dot the **full reviewed commit**
 and ask for a separate test installation at that commit. Use that commit’s
@@ -50,9 +51,11 @@ before retrying it.
 Check which workspace is actually mounted on the attached computer.
 The registered computer can lack `/workspace/shared` even when a delegated
 task has that directory in its initial shell. Store-free planning can use
-private writable scratch on the attached computer. Save and deliver a verified
-private planning backup before ending a scratch-only task if the household
-should be used again.
+private writable scratch on the attached computer. Before ending a scratch-only
+task, verify a private planning backup. Keep it in an authorized owner-only
+destination that a later task can access. If only scratch is available,
+explain that recovery across tasks is unverified and offer a private destination.
+Only post a recovery archive in the conversation when asked to deliver it there.
 
 Use a private owned directory in a cloud workspace that the Dot can reopen,
 such as `/workspace/shared/meal-concierge`, with separate directories for the
@@ -124,6 +127,27 @@ whether an exported file still matches its original bytes.
 In a later Dot task, reopen the same planning home and the original `setup.show`
 receipt before relying on the workspace across tasks. Check the actual household
 and receipt. The shared directory can be mounted while an earlier home is absent.
+
+**When the owner first selects or switches to Oda**, explain that the hosted
+shopping connection is the official Oda app enabled for this Dot in ChatGPT.
+Check existing connections first. If missing, guide the owner through **Plugins
+→ + → Add custom MCP server**, name **Oda**, URL `https://oda.com/mcp`, and
+OAuth. Use the private sign-in for authorization. Enable the connected app in
+this conversation. If it is already connected, reuse it. Follow
+[Oda cart reads](#oda-cart-reads) to open or create the separate hosted Oda home
+and complete a fresh read through the installed runner. Keep the planning
+home, recipes and menu. Enroll it in the ordinary shopping register on
+scratch-only computers. Before shopping, verify the same intended account
+and cart in the Dot's cloud browser. If setup stops, identify the missing
+connection, sign-in or private storage step. Resume the saved plan after it
+succeeds. [Oda connection guide](https://oda.com/mcp)
+
+Use the planning home's saved source preferences. A store-free plan can use
+its bank and enabled websites. The hosted home's `catalog.recipes` searches
+Oda when requested. Its results are suggestions with IDs and links. The
+store-free planner requires store-neutral recipes, including for the menu
+transferred to the hosted shopping home. Keep Oda attribution on Oda recipes.
+Choosing Oda for shopping preserves the dishes already saved.
 
 ### Store availability
 
@@ -284,8 +308,15 @@ when connecting or reauthorizing it. Report backend freshness as unverified.
 `receipt REQUEST_UUID` recovers the historical outcome without saving cart
 contents. `hosted_read_expired` means a new read can start with a new request
 ID. Large carts show `lines.truncated` and their full count.
-Open the returned cart link for the complete contents and to finish checkout
-in Oda. Update the same program and home with the foreground update procedure.
+Open the returned cart link for complete contents. For a purchase request,
+continue through [checkout](#oda-checkout-and-order-handoff) and
+[Dot-initiated Vipps](#dot-initiated-vipps) on the signed-in cloud browser
+with the approved goods, window, payment method and total or spending limit.
+Use the approval required for the actual purchase. Choosing the official
+app as the transport needs no separate question. An unattended-order setting
+is unnecessary for an explicitly approved purchase. If the host requires
+takeover, identify the exact private step, then reconcile the original attempt.
+Update the same program and home with the foreground update procedure.
 
 #### Oda product and recipe searches
 
@@ -700,12 +731,13 @@ original click, closure and prior read remain recorded.
 
 Keep your original store-free planning home and separate hosted Oda home.
 Use your original official Oda connection and a new-order cart that you
-control for the whole operation. The cart can contain up to 32 unique,
+control for the whole operation. The cart can contain up to 64 unique,
 ungrouped product lines and must have no delivery slot selected. Existing
 packages of the chosen products count toward the menu's needs. Existing
-unrelated items stay in the cart. This workflow covers up to eight measured
-menu ingredients, one distinct fixed-size product per ingredient, and up to
-24 required packages. The saved shopping list and its recorded pantry
+unrelated items stay in the cart. The runner reviews up to 64 measured menu
+requirements together, with one distinct fixed-size product per requirement.
+The full quote can cover up to 192 packages. The runner splits the product
+searches internally. The saved shopping list and its recorded pantry
 decisions determine the quantities.
 
 The private journal and archived receipts retain the bounded baseline's product
@@ -740,10 +772,22 @@ stage below runs on the selected Oda program with private JSON on stdin:
    `cart_observed_at`, projected `addresses`, the exact search arguments as
    `catalog_arguments`, the complete structured search result as `catalog`,
    and the complete current `cart`.
+   For multiple emitted product searches, supply `catalog_arguments` as the
+   ordered list of emitted arguments and `catalog` as a matching list of
+   `{"observed_at":"…","response":{…}}` entries. Use the last search time as
+   `products_observed_at`. Use the same format for the fresh pre-write check.
+   A missing or failed batch leaves the review incomplete. Keep batching
+   internal and use the complete reviewed quote for the cart.
 3. Review the culinary match and choose one exact observed `product_id`
    for each `requirement_id`. Send `action:"select_menu"` with a `choices`
-   object mapping those requirement IDs to numeric Oda product IDs. The
-   returned `quote` lists coverage, package counts already present and still
+   object mapping those requirement IDs to numeric Oda product IDs. When the
+   recipe needs drained weight or a count such as garlic cloves and the fixed
+   retail pack measures something else, a choice may instead be
+   `{"product_id":123,"package_count":2,"quantity_basis":"…"}`. Give the
+   reason for the count. Show the estimated coverage alongside the actual
+   package description, exact price and count in the same cart review.
+   An unknown price or variable-weight pack still needs another match.
+   The returned `quote` lists coverage, package counts already present and still
    needed, merchandise prices in øre, unanswered stock rows and any dietary
    evidence gaps. Show the owner the exact additions and resulting merchandise
    subtotal. `package_count` and `merchandise_ore` describe the full menu
@@ -1229,6 +1273,11 @@ needs a fresh approval. The archive grants no merchant action.
 
 ### Attachments and scheduled planning
 
+Show the saved weekly menu inline, with dates, servings, links and relevant
+adaptations. Group the measured shopping list by aisle in the same conversation.
+Use a PDF for a requested printable recipe collection. Keep installation files,
+receipts, databases and recovery ZIPs in their private recovery destination.
+
 Use the shared [recipe delivery workflow](../skill/references/recipe-delivery.md)
 to prepare the saved menu and export the frozen PDF to a private directory.
 Use a fresh `recipe_delivery.begin` result with `dispatch:true` for the exact
@@ -1363,6 +1412,10 @@ the backup.
 If you transfer the backup as an archive between tasks, use an owner-only
 destination. Include hidden files and preserve owner-only permissions when
 extracting under the Dot’s user. Keep the original household and backup.
+Record the destination, byte length, SHA-256, issuing build, menu reference
+and save/read request IDs in separately retained owner-only storage. Verify
+recovery using bytes retrieved from that destination. Earlier backups in an
+owner's private Dot conversation remain usable from the original attachment.
 
 If you want a private backup in the Dot chat, ask the Dot to attach it in that
 same conversation. Keep the archive name, byte length and
@@ -1372,8 +1425,8 @@ build. When continuing from an earlier archive, record its SHA-256 as well.
 In the next task, look up the expected receipts in the original home. Confirm
 `ok:true`, `replayed:true`, the exact request IDs and the expected menu in the
 saved read result. Then read the current menu separately. If the original home
-or receipts are unavailable, use the attachment you last confirmed in the
-private conversation. Verify its byte length and SHA-256 against that record
+or receipts are unavailable, retrieve the most recently verified backup from
+its recorded private destination. Verify its byte length and SHA-256 against that record
 before extraction. If two copies have independent changes, preserve both and
 confirm which one to continue before writing.
 
