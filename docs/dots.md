@@ -283,6 +283,11 @@ Keep each store in its original private household.
    plugin and tool. Use the exact command ID for its `receipt`. If the original
    purchase outcome is uncertain, reconcile that checkout before another write.
 
+If first enrollment stopped before reporting a connection, repeat `init` in
+the same planning home with the saved settings. If the original tab closed,
+use a new tab on the same signed-in browser and change only the tab ID.
+The Dot checks the original account and cart before completing setup.
+
 If the original tab has been closed and the household is idle, open Mathem in
 a replacement tab on the same signed-in cloud browser. Read
 `{"operation":"mathem_browser","action":"status"}` for the previous tab ID

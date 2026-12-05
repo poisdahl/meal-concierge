@@ -2,6 +2,8 @@
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from pathlib import Path
+from unittest.mock import patch
 import unittest
 
 from clients import dots_session
@@ -22,6 +24,87 @@ class MathemRebindTests(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         return fixture
+
+    def interrupt_publication(self, house):
+        rename = Path.rename
+        def stop_prepared(path, destination):
+            if path.name == ".native-mathem-prepared":
+                raise OSError("stopped after target claims and before household publication")
+            return rename(path, destination)
+        with patch.object(Path, "rename", stop_prepared), self.assertRaises(OSError):
+            house.connect()
+        self.assertFalse((house.home / "native-mathem").exists())
+        return house.home / ".native-mathem-prepared", stop_prepared
+
+    def test_closed_first_tab_recovers_claimed_draft_without_reseeding_or_replaying(self):
+        house = self.household(retained.MathemTransportTests)
+        prepared, stop = self.interrupt_publication(house)
+        config = deepcopy(house.config)
+        config["browser_binding"]["tab_id"] = "new-tab"
+        anchor = house.home / "native-mathem-enrollment.json"
+        original_anchor = anchor.read_bytes()
+        state = retained.native.read_record(prepared / "state/state.json")
+        registry = house.home / ".meal-concierge-dots-targets"
+        original_tab = dots_session.tab_target(house.config["browser_binding"], house.config["browser_binding"]["tab_id"])
+        original_tab_claim = (registry / (original_tab + ".json")).read_bytes()
+        house.host.frames.clear()
+        def closed_original(frame, reply):
+            if frame.get("operation") == "mathem_connect":
+                self.assertEqual(frame["browser_binding"]["tab_id"], "new-tab")
+        house.host.reply_filter = closed_original
+        with patch("dots_mathem_planning.seed_planning_state", side_effect=AssertionError("must keep original state")):
+            house.host.address_id = 8
+            with self.assertRaisesRegex(retained.HouseholdError, "enrolled address"):
+                house.run_action("init", config)
+            self.assertEqual(retained.native.read_record(prepared / "state/state.json"), state)
+            self.assertFalse((registry / (dots_session.tab_target(house.config["browser_binding"], "new-tab") + ".json")).exists())
+            house.host.address_id = 7
+            # If publication fails *again* after recording B, resuming with the
+            # original enrollment input verifies B and does not claim it twice.
+            with patch.object(Path, "rename", stop), self.assertRaises(OSError):
+                house.run_action("init", config)
+            self.assertTrue(house.connect()["ok"])
+            self.assertTrue(house.run_action("init", config)["ok"])
+        root = house.home / "native-mathem"
+        saved = retained.native.read_record(root / "state/state.json")
+        self.assertEqual(saved.pop(retained.native.dots_mathem_rebind.HISTORY), ["new-tab"])
+        self.assertEqual(saved, state)
+        self.assertEqual(retained.native.read_record(root / "config.json"), house.config)
+        self.assertEqual(anchor.read_bytes(), original_anchor)
+        self.assertEqual((registry / (original_tab + ".json")).read_bytes(), original_tab_claim)
+        self.assertEqual(house.call(STATUS)["result"]["tab_id"], "new-tab")
+        self.assertTrue(all(f["effect"] == "read" for f in house.host.frames))
+
+    def test_claimed_prepared_rebind_requires_original_identity_claims_and_idle_state(self):
+        house = self.household(retained.MathemTransportTests)
+        prepared, _ = self.interrupt_publication(house)
+        requested = deepcopy(house.config)
+        requested["browser_binding"]["tab_id"] = "replacement"
+        house.host.frames.clear()
+        for key in ("browser_id", "account_sha256", "cart_context_sha256"):
+            other = deepcopy(requested)
+            other["browser_binding"][key] = "d"*64
+            with self.subTest(key=key), self.assertRaisesRegex(retained.HouseholdError, "original Mathem"):
+                house.run_action("init", other)
+        state_path = prepared / "state/state.json"
+        state = retained.native.read_record(state_path)
+        from core import _atomic_json
+        _atomic_json(state_path, {**state, "pending_checkout": {"status": "clicking"}})
+        with self.assertRaisesRegex(retained.HouseholdError, "shopping records"):
+            house.run_action("init", requested)
+        _atomic_json(state_path, state)
+        registry = house.home / ".meal-concierge-dots-targets"
+        original_claim = registry / (retained.native.cart_target(house.config) + ".json")
+        original_claim.unlink()
+        with self.assertRaises(FileNotFoundError):
+            house.run_action("init", requested)
+        self.assertFalse(original_claim.exists())
+        dots_session.publish_native_record(original_claim, {"root": "/other", "config_sha256": "f"*64})
+        with self.assertRaisesRegex(retained.HouseholdError, "another original"):
+            house.run_action("init", requested)
+        self.assertEqual(house.host.frames, [])
+        self.assertTrue(prepared.is_dir())
+        self.assertFalse((house.home / "native-mathem").exists())
 
     def test_retained_rechecks_active_tab_and_keeps_previous_receipts(self):
         house = self.household(retained.MathemTransportTests)

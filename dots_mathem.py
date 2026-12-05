@@ -405,18 +405,24 @@ def prepare_household(home, prepared, config, provider):
         on_demand._sync_directory(home)
 
 
+def unused_prepared_state(prepared, config):
+    state = checked_state(prepared, config)
+    saved = read_record(state / "state.json", MAX_STATE)
+    if (any(dots.existing_root(prepared / "calls").iterdir())
+            or any(saved.get(k) for k in ("dots_mathem_live_write", "dots_mathem_delivery", "pending_checkout",
+                        "pending_cancellation", "cart_plan", "pending_cart_change", "order_change", "cart_change_receipts",
+                        "delivery_selection", "managed_product_apply_fence", "protected_results", "protected_requests",
+                        "order_snapshots", "order_snapshot_times", "order_snapshot_providers", "occurrences"))):
+        raise HouseholdError("restore the original Mathem enrollment with its shopping records")
+    return state
+
+
 def discard_unused_draft(home, prepared):
     # Only the init launcher can address this complete, still unpublished copy.
     # Calls run exclusively in the published root and require its independent anchor.
     config = configuration(read_record(prepared / "config.json"))
-    state = read_record(checked_state(prepared, config) / "state.json", MAX_STATE)
-    if (os.path.lexists(home / "native-mathem-enrollment.json") or os.path.lexists(home / "native-mathem")
-            or any(dots.existing_root(prepared / "calls").iterdir())
-            or any(state.get(k) for k in ("dots_mathem_live_write", "dots_mathem_delivery", "pending_checkout",
-                                          "pending_cancellation", "cart_plan", "pending_cart_change", "order_change",
-                                          "cart_change_receipts", "delivery_selection", "managed_product_apply_fence",
-                                          "protected_results", "protected_requests", "order_snapshots", "order_snapshot_times",
-                                          "order_snapshot_providers", "occurrences"))):
+    unused_prepared_state(prepared, config)
+    if os.path.lexists(home / "native-mathem-enrollment.json") or os.path.lexists(home / "native-mathem"):
         raise HouseholdError("restore the original Mathem enrollment with its shopping records")
     registry = Path(config.get("target_registry", Path.home() / ".meal-concierge-dots-targets"))
     binding = config["browser_binding"]
@@ -435,6 +441,50 @@ def discard_unused_draft(home, prepared):
             on_demand._sync_directory(home)
 
 
+def publish_prepared(home, root, prepared, state, provider):
+    app = application(state, provider.config, provider)
+    setup = app.handle({"operation": "setup", "action": "show"})
+    prepared.rename(root)
+    on_demand._sync_directory(home)
+    return {"ok": True, "status": "connected", "provider": "mathem", "currency": "SEK", "setup": setup}
+
+
+def reopen_enrollment(home, root, prepared, requested, reader, emit, locks):
+    existing = os.path.lexists(root)
+    directory = dots.existing_root(root if existing else prepared)
+    on_demand._read_file(directory / "command.lock", 0)
+    locks.enter_context(file_lock(directory / "command.lock"))
+    original = configuration(read_record(directory / "config.json"))
+    owner = dots_session.target_owner(root, original)
+    tab = requested["browser_binding"]["tab_id"]
+    if (read_record(home / "native-mathem-enrollment.json") != owner
+            or requested != dots_session.with_tab(original, tab)):
+        raise HouseholdError("reopen the original Mathem household, app and account")
+    state = checked_state(directory, original) if existing else unused_prepared_state(directory, original)
+    saved = read_record(state / "state.json", MAX_STATE)
+    # Only unchanged first enrollment may complete claims interrupted mid-publication.
+    # A replacement tab requires the original owned tab and account claims.
+    finishing_claims = not existing and requested == original and not saved.get(dots_mathem_rebind.HISTORY)
+    registry = dots_session.native_ownership(locks, root, original, new=finishing_claims)
+    if (os.path.lexists(home / "native-mathem-library.json")
+            or os.path.lexists(registry / (cart_target(original) + ".mathem-library.json"))):
+        raise HouseholdError("reopen the enrolled private Library journal for Mathem")
+    active = dots_mathem_rebind.lock_active(locks, original, saved, registry, owner)
+    provider = AttachedMathem(active, reader, "init", emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
+    if requested == original or requested == active:
+        verify_enrollment(provider)
+    elif existing:
+        raise HouseholdError("use the original Mathem household's replace_tab operation")
+    else:
+        store = StateStore(state, settings_for(original))
+        dots_mathem_rebind.handle({"operation": "mathem_browser", "action": "replace_tab",
+                                   "previous_tab_id": active["browser_binding"]["tab_id"], "tab_id": tab},
+                                  original, store, provider, registry, owner)
+    if existing:
+        return {"ok": True, "status": "connected", "provider": "mathem", "currency": "SEK"}
+    return publish_prepared(home, root, prepared, state, provider)
+
+
 def initialize(home, root, value, reader, emit):
     config = configuration(value)
     anchor = home / "native-mathem-enrollment.json"
@@ -442,36 +492,18 @@ def initialize(home, root, value, reader, emit):
     owner = dots_session.target_owner(root, config)
     with ExitStack() as locks:
         locks.enter_context(file_lock(home / "native-mathem-init.lock"))
-        existing = os.path.lexists(root)
-        enrolled = os.path.lexists(anchor)
+        if os.path.lexists(anchor):
+            return reopen_enrollment(home, root, prepared, config, reader, emit, locks)
+        if os.path.lexists(root):
+            raise HouseholdError("restore the original Mathem household, app and account")
         replace_draft = False
-        runtime_config = config
-        if enrolled and read_record(anchor) != owner:
-            raise HouseholdError("reopen the original Mathem household, app and account")
-        if existing:
-            dots.existing_root(root)
-            if not enrolled or read_record(root / "config.json") != config:
-                raise HouseholdError("restore the original Mathem household, app and account")
-            locks.enter_context(file_lock(root / "command.lock"))
-            registry = dots_session.native_ownership(locks, root, config, new=False)
-            if (os.path.lexists(home / "native-mathem-library.json")
-                    or os.path.lexists(registry / (cart_target(config) + ".mathem-library.json"))):
-                raise HouseholdError("reopen the enrolled private Library journal for Mathem")
-            saved = read_record(checked_state(root, config) / "state.json", MAX_STATE)
-            runtime_config = dots_mathem_rebind.lock_active(locks, config, saved, registry, owner)
-        elif enrolled or os.path.lexists(prepared):
-            # This directory survives a crash between first-time account claims
-            # and publication. It vanishes by rename before any command can run.
+        if os.path.lexists(prepared):
             dots.existing_root(prepared)
             original = configuration(read_record(prepared / "config.json"))
-            if any(dots.existing_root(prepared / "calls").iterdir()) or enrolled and original != config:
-                raise HouseholdError("recover the original prepared Mathem enrollment")
-            checked_state(prepared, original)
+            unused_prepared_state(prepared, original)
             replace_draft = original != config
-        provider = AttachedMathem(runtime_config, reader, "init", emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
+        provider = AttachedMathem(config, reader, "init", emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
         verify_enrollment(provider)
-        if existing:
-            return {"ok": True, "status": "connected", "provider": "mathem", "currency": "SEK"}
         if replace_draft:
             discard_unused_draft(home, prepared)
         if not os.path.lexists(prepared):
@@ -481,18 +513,14 @@ def initialize(home, root, value, reader, emit):
             registry = Path(config.get("target_registry", Path.home() / ".meal-concierge-dots-targets"))
             binding = config["browser_binding"]
             targets = (dots_session.tab_target(binding, binding["tab_id"]), cart_target(config))
-            if not enrolled and any(os.path.lexists(registry / (target + ".json")) for target in targets):
+            if any(os.path.lexists(registry / (target + ".json")) for target in targets):
                 raise HouseholdError("restore the Mathem journal already enrolled for this account and tab")
             dots_session.publish_native_record(anchor, owner)
 
         dots_session.native_ownership(locks, root, config, new=True, before_claim=claim_original)
         on_demand._read_file(prepared / "command.lock", 0)
         locks.enter_context(file_lock(prepared / "command.lock"))
-        app = application(checked_state(prepared, config), config, provider)
-        setup = app.handle({"operation": "setup", "action": "show"})
-        prepared.rename(root)
-        on_demand._sync_directory(home)
-    return {"ok": True, "status": "connected", "provider": "mathem", "currency": "SEK", "setup": setup}
+        return publish_prepared(home, root, prepared, checked_state(prepared, config), provider)
 
 
 def validate_request(request):
