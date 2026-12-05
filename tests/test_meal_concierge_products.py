@@ -428,6 +428,16 @@ class ProductObservationTests(unittest.TestCase):
                 self.assertEqual(finding["blocked"], excluded)
                 if excluded:
                     self.assertEqual(finding["evidence"]["package_description"], description)
+                term = "boil-in-bag produkter"
+                for diet in ({"avoid": [term]}, {"rules": [{"kind": "preference", "term": term}]}):
+                    with self.subTest(diet=diet):
+                        soft = build_product_plan(**args, dietary_profile={"diet": diet})
+                        self.assertEqual(soft["status"], "prepared")
+                        preference, = soft["requirements"][0]["selection"]["products"][0]["dietary_assessments"]
+                        self.assertEqual((preference["kind"], preference["blocked"]), ("preference", False))
+                        self.assertEqual(preference["condition"], "preference_deviation" if excluded else "unknown")
+                        if excluded:
+                            self.assertEqual(preference["evidence"]["package_description"], description)
 
     def test_fixture_backed_meny_forms_keep_money_and_offer_boundaries(self):
         fixture = json.loads((FIXTURES / "meny_product_observations.json").read_text(encoding="utf-8"))

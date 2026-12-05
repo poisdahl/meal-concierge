@@ -210,7 +210,7 @@ def assess(profile, item, *, recipe=False):
                         free_prefix=_FREE_PREFIXES.get(text(term)) if field in {'ingredients', 'product_name'} else None)
             for field in ('ingredients', 'allergens', 'may_contain', 'product_name') for t in terms
         )
-        if (packaging_rule and kind == 'never_buy' and not recipe
+        if (packaging_rule and kind in {'never_buy', 'preference'} and not recipe
                 and item.get('provider') == 'oda' and isinstance(item.get('display'), dict)):
             subtitle = item['display'].get('package', '')
             if any(matches(t, subtitle) for t in terms):
