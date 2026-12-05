@@ -86,6 +86,16 @@ def cart_target(config):
     return digest({key: binding[key] for key in ("origin", "account_sha256", "cart_context_sha256")})
 
 
+def library_marker(registry, config):
+    return registry / (cart_target(config) + ".mathem-library.json")
+
+
+def has_retained_library_key(home):
+    # Only inspect names in this installation. A cold bind retains this file even without a native root.
+    with os.scandir(home) as entries:
+        return any(re.fullmatch(r"mathem-shopping-[0-9a-f]{64}\.key", entry.name) for entry in entries)
+
+
 def configuration(value, *, accept_plugin_link=False):
     required = {"household", "plugin_id", "selected_address_id", "browser_binding"}
     dots.object_fields(value, required | {"target_registry"}, required)
@@ -443,7 +453,7 @@ def discard_unused_draft(home, prepared):
             for target in targets:
                 locks.enter_context(file_lock(registry / (target + ".lock")))
             if (any(os.path.lexists(registry / (target + ".json")) for target in targets)
-                    or os.path.lexists(registry / (cart_target(config) + ".mathem-library.json"))):
+                    or os.path.lexists(library_marker(registry, config))):
                 raise HouseholdError("restore the original Mathem claim before changing the enrollment")
         # Remove it from the usable staging name atomically, even if deletion is interrupted.
         with tempfile.TemporaryDirectory(dir=home, prefix=".discarded-mathem-draft-") as scratch:
@@ -478,7 +488,7 @@ def reopen_enrollment(home, root, prepared, requested, reader, emit, locks):
     registry = dots_session.native_ownership(locks, root, original, new=finishing_claims)
     if os.path.lexists(home / "native-mathem-library.json"):
         raise HouseholdError("reopen the enrolled private Library journal for Mathem")
-    if os.path.lexists(registry / (cart_target(original) + ".mathem-library.json")):
+    if os.path.lexists(library_marker(registry, original)):
         raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
     active = dots_mathem_rebind.lock_active(locks, original, saved, registry, owner)
     provider = AttachedMathem(active, reader, "init", emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
@@ -509,6 +519,11 @@ def initialize(home, root, value, reader, emit):
             return reopen_enrollment(home, root, prepared, config, reader, emit, locks)
         if os.path.lexists(root):
             raise HouseholdError("restore the original Mathem household, app and account")
+        if has_retained_library_key(home):
+            raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
+        registry = Path(config.get("target_registry", Path.home() / ".meal-concierge-dots-targets"))
+        if os.path.lexists(registry) and os.path.lexists(library_marker(dots.existing_root(registry), config)):
+            raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
         replace_draft = False
         if os.path.lexists(prepared):
             dots.existing_root(prepared)
@@ -523,7 +538,6 @@ def initialize(home, root, value, reader, emit):
             prepare_household(home, prepared, config, provider)
 
         def claim_original():
-            registry = Path(config.get("target_registry", Path.home() / ".meal-concierge-dots-targets"))
             binding = config["browser_binding"]
             targets = (dots_session.tab_target(binding, binding["tab_id"]), cart_target(config))
             if any(os.path.lexists(registry / (target + ".json")) for target in targets):
@@ -661,7 +675,7 @@ def command(home, root, action, value, reader, emit):
         locks.enter_context(file_lock(root / "command.lock"))
         registry = dots_session.native_ownership(locks, root, config, new=False)
         if action == "call" and (os.path.lexists(home / "native-mathem-library.json")
-                                or os.path.lexists(registry / (cart_target(config) + ".mathem-library.json"))):
+                                or os.path.lexists(library_marker(registry, config))):
             raise HouseholdError("use the enrolled private Library journal for Mathem commands")
         return command_body(root, config, action, value, reader, emit, registry, dots_session.target_owner(root, config))
 

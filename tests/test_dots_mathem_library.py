@@ -198,6 +198,47 @@ class LibraryTests(unittest.TestCase):
     def call(self, home, request, command_id=None, **kw):
         return self.run_at(home, "library-call", {"request_id": command_id or str(uuid.uuid4()), "request": request}, **kw)
 
+    def test_cold_restore_with_lost_pointer_detects_its_retained_registration_key(self):
+        bound = self.enroll()
+        home = self.fresh("restored")
+        recovered = self.reopen(home, bound)
+        pointer = home / portable.POINTER
+        pointer.unlink()
+        self.assertTrue(Path(recovered["registration_file"]).is_file())
+        self.assertFalse((home / "native-mathem").exists())
+        self.assertFalse((home / "native-mathem-enrollment.json").exists())
+        retry = Host()
+        retry.first = {**self.config, "plugin_id": "plugin_other", "target_registry": str(home / ".meal-concierge-dots-targets"),
+                       "browser_binding": {**self.config["browser_binding"], "account_sha256": "1"*64,
+                                           "cart_context_sha256": "2"*64, "tab_id": "different-account"}}
+        with patch.dict(os.environ, HOME=str(home)):
+            self.assertEqual(portable.discovery(home, self.build)["library_status"], "restore_original_registration")
+            with self.assertRaisesRegex(HouseholdError, "clean planning home"):
+                native.run(home, "init", retry, emit=retry.emit)
+            with self.assertRaisesRegex(ValueError, "clean planning home"):
+                self.call(home, {"operation": "status"}, host=retry)
+        self.assertEqual(retry.frames, [])
+        self.assertFalse(pointer.exists())
+        self.assertEqual(self.reopen(home, bound)["library_checkpoint"], bound["library_checkpoint"])
+
+    def test_fresh_home_checks_only_the_requested_cart_marker_before_provider_reads(self):
+        self.enroll()
+        home = self.fresh("new")
+        host = Host()
+        host.first = deepcopy(self.config)
+        self.assertEqual(portable.discovery(home, self.build)["workspace_status"], "not_enrolled")
+        with self.assertRaisesRegex(ValueError, "For first-time Library setup, use native-mathem library-bind"):
+            self.call(home, {"operation": "status"}, host=host)
+        with self.assertRaisesRegex(HouseholdError, "clean planning home"):
+            native.run(home, "init", host, emit=host.emit)
+        self.assertEqual(host.frames, [])
+        self.assertFalse((home / "native-mathem").exists())
+        host.first = {**self.config, "browser_binding": {**self.config["browser_binding"], "account_sha256": "1"*64,
+                                        "cart_context_sha256": "2"*64, "tab_id": "different-account"}}
+        self.assertTrue(native.run(home, "init", host, emit=host.emit)["ok"])
+        self.assertEqual([f.get("tool", f.get("operation")) for f in host.frames],
+                         ["get_delivery_addresses", "get_cart", "mathem_connect"])
+
     def test_entire_bank_asset_and_receipt_survive_new_scratch(self):
         photos = self.home / "native-mathem/state/recipe-assets"
         photos.mkdir(exist_ok=True, mode=0o700)
@@ -524,6 +565,20 @@ class LibraryTests(unittest.TestCase):
             self.call(self.home, {"operation": "cart", "action": "get"})
         with self.assertRaisesRegex(ValueError, "retired Mathem build"):
             self.run_at(self.home, "library-upgrade", args)
+
+    def test_first_mathem_library_program_shape_can_upgrade_in_its_original_home(self):
+        enrolled = self.enroll()
+        binding = native.read_record(self.home / portable.POINTER)
+        self.assertEqual(binding["program"], {"source_commit": "a"*40, "source_sha256": "b"*64,
+                                             "dependencies_sha256": "d"*64, "python": "3.12.12", "interface_version": 1})
+        checkpoint = self.temp / "checkpoint.json"
+        checkpoint.write_bytes(dots.encoded(enrolled["library_checkpoint"]))
+        with patch.dict(self.build, source_commit="8"*40):
+            self.assertEqual(portable.discovery(self.home, self.build)["library_status"], "original_build_required")
+            upgraded = self.run_at(self.home, "library-upgrade", {"library_file_id": self.file,
+                                   "registration_file": enrolled["registration_file"], "checkpoint_file": str(checkpoint)})
+            self.assertEqual(upgraded["previous_program_commit"], "a"*40)
+            self.assertEqual(portable.discovery(self.home, self.build)["call_command"], "library-call")
 
     def test_current_build_can_recover_original_paid_checkout_without_old_install(self):
         fixture, host, bound, confirm = self.prepare_checkout()

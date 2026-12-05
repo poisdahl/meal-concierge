@@ -40,8 +40,9 @@ def chatgpt_store_setup(name, url):
 
 ODA_CONNECTION_GUIDE = (chatgpt_store_setup("Oda", "https://oda.com/mcp") +
                         " Follow 'Oda cart reads' in guides.dots to verify the separate installed Oda home and "
-                        "link its cart receipt to the planning home. For checkout the owner signs in privately to "
-                        "Oda in the Dot's cloud browser when needed.")
+                        "link its cart receipt to the planning home. The app can read the cart first. Before "
+                        "changing the cart or checking out, verify the same Oda account and cart in the Dot's "
+                        "cloud browser. Ask the owner to sign in privately there if needed.")
 STORE_GUIDES = {
     "oda": ODA_CONNECTION_GUIDE,
     "meny": ("Open native_meny in tools. Use the public catalog for browsing or connect the owner's signed-in MENY "

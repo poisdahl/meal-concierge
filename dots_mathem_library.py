@@ -16,6 +16,7 @@ from time import time as wall_time
 
 from clients import dots, dots_session
 import dots_mathem
+from dots_mathem import library_marker as marker
 import dots_mathem_rebind
 import hosted_oda_library as library
 from hosted_oda_library_cart import program_identity
@@ -47,6 +48,8 @@ def workspace_registration(home):
     root = home / "native-mathem"
     anchor = home / "native-mathem-enrollment.json"
     if not os.path.lexists(root):
+        if dots_mathem.has_retained_library_key(home):
+            return RESTORE_REGISTRATION
         if os.path.lexists(home / ".native-mathem-prepared"):
             return {"workspace_status": "finish_enrollment", "call_command": "init"}
         if os.path.lexists(anchor):
@@ -457,10 +460,6 @@ def recovery_allowed(pending, request):
     return "reconcile" if (operation, action) in allowed else None
 
 
-def marker(registry, config):
-    return registry / (dots_mathem.cart_target(config) + ".mathem-library.json")
-
-
 def claim(binding):
     return {"format": FORMAT, "file": binding["file"], "key_sha256": binding["key_sha256"]}
 
@@ -529,7 +528,14 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
             value = {k: v for k, v in value.items() if k in {"request", "request_id"}}
         elif action not in {"library-call", "library-receipt"}:
             raise ValueError("unsupported Mathem Library action")
-        binding = read_binding(home / POINTER)
+        pointer = home / POINTER
+        if not os.path.lexists(pointer):
+            registration = workspace_registration(home)
+            raise ValueError(registration.get("next_action") or (
+                "No local Mathem Library registration was found. Follow tools.native_mathem for this household. "
+                "For first-time Library setup, use native-mathem library-bind after enrollment and before the "
+                "first Mathem command. For an existing private Library file, reopen its original registration."))
+        binding = read_binding(pointer)
         if not recovery and binding["program"] != program_identity(build):
             raise ValueError("use the original published Mathem build for this Library registration")
         register = Register(home, binding, read_key(key_path(home, binding)), stdin, stdout)

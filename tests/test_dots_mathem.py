@@ -133,8 +133,10 @@ class MathemTransportTests(unittest.TestCase):
         self.assertTrue(self.connect()["ok"])
         self.assertTrue(self.run_action("init", from_link)["ok"])
         self.assertEqual({frame["plugin_id"] for frame in self.host.frames if "tool" in frame}, {plugin})
+        frames = len(self.host.frames)
         with self.assertRaisesRegex(HouseholdError, "original Mathem household, app and account"):
             self.run_action("init", {**self.config, "plugin_id": link.replace(plugin, "plugin_other")})
+        self.assertEqual(len(self.host.frames), frames)
         with self.assertRaisesRegex(ValueError, "restore the installed official Mathem plugin entry ID"):
             native.configuration(from_link)
 

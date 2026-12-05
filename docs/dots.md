@@ -150,7 +150,7 @@ Follow
 [Oda cart reads](#oda-cart-reads) to open or create the separate hosted Oda home
 and complete a fresh read through the installed runner. Keep the planning
 home, recipes and menu. Enroll it in the ordinary shopping register on
-scratch-only computers. Before shopping, verify the same intended account
+scratch-only computers. Before changing the cart or checking out, verify the same account
 and cart in the Dot's cloud browser. If setup stops, identify the missing
 connection, sign-in or private storage step. Resume the saved plan after it
 succeeds. [Oda connection guide](https://oda.com/mcp)
@@ -283,8 +283,9 @@ Create a connection only when the store is missing.
    link** into the chat. The Dot can use the full link, including
    `?directoryTab=personal`. Mathem also needs a private sign-in to its website
    in the Dot's cloud browser during enrollment. For Oda, the attached app can
-   pass the cart read first. Shopping then needs the same account in the
-   signed-in Oda browser and the private shopping register.
+   pass the cart read first. Before changing the cart or checking out, the Dot
+   verifies the same account and cart in its signed-in Oda browser. On a
+   scratch-only computer it also needs the private shopping register.
 
 [Oda's ChatGPT instructions](https://oda.com/mcp?lang=en) · [Mathem's ChatGPT instructions](https://www.mathem.se/mcp)
 
