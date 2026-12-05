@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import uuid
 
@@ -42,6 +43,7 @@ JOURNAL_LIMIT = 2 * 1024 * 1024
 JOURNAL_ENDING_RESERVE = 64 * 1024
 LEGACY_JOURNAL_LIMIT = 512 * 1024
 WEEKLY_MENU_JOURNAL_VERSION = 1
+SELECTED_MENU_JOURNAL_VERSION = 1
 BASELINE_JOURNAL_VERSION = 1
 EMPTY_KEEP_JOURNAL_VERSION = 1
 REDUCTION_READBACK_JOURNAL_VERSION = 1
@@ -49,6 +51,8 @@ REDUCTION_READBACK_ACTIONS = {"recheck_order_reduction", "retry_read", "observe_
                               "review_order_reduction_archive", "archive_order_reduction_unknown"}
 MENU_MODES = {"keep": "keep", "restore": "restore", "keep_empty": "keep", "keep_existing": "keep",
               "restore_existing": "restore", "restore_from_receipt": "restore", "compare": "compare"}
+# Earlier readers whitelist journal modes, including when opening an archived receipt.
+MENU_MODES.update({f"selected_{mode}": public for mode, public in MENU_MODES.items()})
 
 
 def require_fields(value, fields):
@@ -58,6 +62,14 @@ def require_fields(value, fields):
 
 def provider_id(value):
     return type(value) is int and 0 < value <= 2**53 - 1
+
+
+def selected_row_ids(ids):
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= hosted_oda_menu.MAX_REQUIREMENTS
+            or any(not isinstance(ref, str) or not re.fullmatch(r"req:[0-9a-f]{24}", ref) for ref in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("selected_requirement_ids must be a nonempty list of distinct measured ingredient IDs")
+    return sorted(ids)
 
 
 def private_path(path, kind):
@@ -118,7 +130,12 @@ def verify_record(record):
         if (not isinstance(menu, dict) or not isinstance(menu.get("mode"), str)
                 or menu["mode"] not in MENU_MODES or not isinstance(menu.get("source"), dict)):
             raise ValueError("the original hosted Oda menu journal is invalid")
-        if menu["mode"] == "compare" and record["status"] not in {"menu_search", "menu_choices", "unchanged", "aborted"}:
+        scoped = menu["mode"].startswith("selected_")
+        ids = menu.get("selected_requirement_ids")
+        if (scoped != ("selected_requirement_ids" in menu)
+                or scoped and selected_row_ids(ids) != ids):
+            raise ValueError("the original hosted Oda menu ingredient selection is invalid")
+        if MENU_MODES[menu["mode"]] == "compare" and record["status"] not in {"menu_search", "menu_choices", "unchanged", "aborted"}:
             raise ValueError("a read-only menu comparison cannot authorize an Oda cart change")
 
 
@@ -265,7 +282,11 @@ def require_idle(state, *, target_program=None, check_target_later=False, activa
             if target_program is not None and "menu" in current:
                 if not (target_program / "hosted_oda_menu.py").is_file():
                     raise ValueError("the target program cannot read the deferred Oda menu operation; retain a menu-capable release")
-                mode = current["menu"]["mode"]
+                mode = current["menu"]["mode"].removeprefix("selected_")
+                if "selected_requirement_ids" in current["menu"]:
+                    marker = f"SELECTED_MENU_JOURNAL_VERSION = {SELECTED_MENU_JOURNAL_VERSION}".encode()
+                    if marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
+                        raise ValueError("retain a program that supports the selected Oda shopping-list ingredients")
                 if current["menu"].get("weekly_review"):
                     marker = f"WEEKLY_MENU_JOURNAL_VERSION = {WEEKLY_MENU_JOURNAL_VERSION}".encode()
                     if marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
@@ -414,11 +435,10 @@ def bound_observation(record, pending, value, key, *, catalog=False):
 
 
 def approved_menu_source(record, locks):
-    source = record["menu"]["source"]
-    context = locks.enter_context(hosted_oda_menu.source(source["home"], DOT_WORKSPACE))
-    if context["binding"] != source:
-        raise ValueError("the saved menu, shopping list, stock or household profile changed; review a new plan")
-    return context
+    menu = record["menu"]
+    source = menu["source"]
+    return locks.enter_context(hosted_oda_menu.source(source["home"], DOT_WORKSPACE,
+                                                      menu.get("selected_requirement_ids"), expected_binding=source))
 
 
 def menu_search_views(menu, value, address_time, observed):
@@ -447,9 +467,20 @@ def menu_search_views(menu, value, address_time, observed):
 
 def menu_review(context, menu, views, choices):
     review = hosted_oda_menu.quote(context, views, choices)
+    if "selected_requirement_ids" in menu:
+        review.update(shopping_scope="selected_ingredients", selected_requirement_ids=menu["selected_requirement_ids"],
+                      selection_summary=context["selection_summary"])
     if "baseline_cart" in menu:
-        review = hosted_oda_menu.quote_with_baseline(review, menu["baseline_cart"], comparison=menu["mode"] == "compare")
+        review = hosted_oda_menu.quote_with_baseline(review, menu["baseline_cart"], comparison=MENU_MODES[menu["mode"]] == "compare")
     return review
+
+
+def menu_review_digest(record, menu, review):
+    return hosted_oda.arguments_digest({
+        "source": menu["source"], "quote": review, "mode": menu["mode"], "plugin_id": record["plugin_id"],
+        "operation_id": record["operation_id"], "account": record["account"],
+        **({"baseline": menu["baseline_cart"]} if "baseline_cart" in menu else {}),
+    })
 
 
 def observe_menu_search(record, value, key, locks):
@@ -463,7 +494,7 @@ def observe_menu_search(record, value, key, locks):
         if not address_time <= observed <= cart_time:
             raise ValueError("the Oda product search must occur between the account and cart reads")
         cart = value["cart"]
-        comparing = menu["mode"] == "compare"
+        comparing = MENU_MODES[menu["mode"]] == "compare"
         if comparing:
             menu["delivery_slot_selected"] = cart["deliverySlot"] is not None
         elif cart_quantities(cart) is None:
@@ -495,7 +526,7 @@ def select_menu(record, choices, locks):
     context = approved_menu_source(record, locks)
     menu = record["menu"]
     review = menu_review(context, menu, menu["observations"], choices)
-    if menu["mode"] == "compare":
+    if MENU_MODES[menu["mode"]] == "compare":
         matched = {row["product_id"] for row in review["items"]}
         review["other_cart_items"] = [row for row in review["existing_items"] if row["product_id"] not in matched]
         review["cart_line_sum_ore"] = sum(row["merchandise_ore"] for row in review["existing_items"])
@@ -507,11 +538,7 @@ def select_menu(record, choices, locks):
         return
     if review["package_count"] > 24 or any(isinstance(choice, dict) for choice in choices.values()):
         menu["weekly_review"] = True
-    menu.update(choices=choices, quote=review, review_digest=hosted_oda.arguments_digest({
-        "source": menu["source"], "quote": review, "mode": menu["mode"], "plugin_id": record["plugin_id"],
-        "operation_id": record["operation_id"], "account": record["account"],
-        **({"baseline": menu["baseline_cart"]} if "baseline_cart" in menu else {}),
-    }))
+    menu.update(choices=choices, quote=review, review_digest=menu_review_digest(record, menu, review))
     record["status"] = "menu_review"
 
 
@@ -735,6 +762,8 @@ def status_view(record):
         menu = record["menu"]
         result["menu_ref"] = menu["source"]["menu_ref"]
         result["mode"] = MENU_MODES[menu["mode"]]
+        if "selected_requirement_ids" in menu:
+            result.update(shopping_scope="selected_ingredients", selected_requirement_ids=menu["selected_requirement_ids"])
         fields = ("delivery_slot_selected", "baseline_amounts_ore", "remove_reply_amounts_ore", "restored_amounts_ore",
                   "remove_reply_lines_match", "restored_lines_match")
         if not linked_undo:
@@ -751,7 +780,10 @@ def status_view(record):
         elif record["status"] == "applied":
             result["cart_evidence_scope"] = "historical_application"
         elif record["status"] == "unchanged":
-            result["cart_evidence_scope"] = ("menu_cart_comparison" if menu["mode"] == "compare" else "historical_cart_read")
+            result["cart_evidence_scope"] = "historical_cart_read"
+            if result["mode"] == "compare":
+                result["cart_evidence_scope"] = ("selected_ingredients_cart_comparison" if "selected_requirement_ids" in menu
+                                                 else "menu_cart_comparison")
     else:
         result["product_id"] = record["product_id"]
     if record["status"] in WRITE_PHASES:
@@ -827,7 +859,8 @@ def menu_request_matches(value, source):
 def initial_record(action, value, account, locks):
     if action == "begin":
         return {"product_id": value["product_id"], "account": account, "status": "reading_baseline"}
-    context = locks.enter_context(hosted_oda_menu.source(value["planning_home"], DOT_WORKSPACE))
+    selection = value.get("selected_requirement_ids")
+    context = locks.enter_context(hosted_oda_menu.source(value["planning_home"], DOT_WORKSPACE, selection))
     if not menu_request_matches(value, context["binding"]):
         raise ValueError("use current menu, shopping list and stock references from the original planning home")
     mode = value["mode"]
@@ -838,6 +871,9 @@ def initial_record(action, value, account, locks):
         mode = "keep_empty"
     menu = {"source": context["binding"], "mode": mode, "preserve_existing": preserve,
             "search_arguments": hosted_oda_menu.search_arguments(context)}
+    if selection is not None:
+        menu["mode"] = "selected_" + mode
+        menu["selected_requirement_ids"] = selection
     if len(context["requirements"]) > hosted_oda_menu.SEARCH_BATCH_SIZE:
         menu["weekly_review"] = True
     return {"account": account, "status": "menu_search", "menu": menu}
@@ -866,7 +902,7 @@ def validate_undo_baseline(menu):
     require_fields(amounts, hosted_oda.BREAKDOWN_FIELDS)
     if any(type(amount) is not int for amount in amounts.values()):
         raise ValueError("invalid Oda baseline amounts")
-    if "baseline_cart" not in menu and menu["mode"] != "keep_existing":
+    if "baseline_cart" not in menu and menu["mode"] not in {"keep_existing", "selected_keep_existing"}:
         return
     baseline = menu["baseline_cart"]
     require_fields(baseline, ("lines", "amounts_ore"))
@@ -898,13 +934,20 @@ def initial_restoration(original, original_id, owner, plugin, generation):
     try:
         require_fields(menu["source"]["menu_ref"], ("menu_id", "revision", "digest"))
         validate_undo_baseline(menu)
+        quote = menu["quote"]
+        if "selected_requirement_ids" in menu or "selected_requirement_ids" in quote:
+            ids = menu["selected_requirement_ids"]
+            if (ids != quote["selected_requirement_ids"] or ids != sorted(row["requirement_id"] for row in quote["items"])
+                    or menu["review_digest"] != menu_review_digest(original, menu, quote)):
+                raise ValueError("the selected ingredients differ from the approved review")
         approved_add = mutation_arguments(original, 1)
     except (AttributeError, KeyError, TypeError, ValueError):
         raise ValueError("the original hosted Oda menu receipt is invalid") from None
     if not approved_add["operations"] or add_response.get("arguments_sha256") != hosted_oda.arguments_digest(approved_add):
         raise ValueError("the original hosted Oda menu receipt is invalid")
+    mode = "selected_restore_from_receipt" if "selected_requirement_ids" in menu else "restore_from_receipt"
     return {"account": original["account"], "status": "checking_remove", "restores_operation_id": original_id,
-            "add_response": add_response, "menu": {**menu, "mode": "restore_from_receipt"}}
+            "add_response": add_response, "menu": {**menu, "mode": mode}}
 
 
 def ledger_value(authority, record, recovery_version=hosted_oda_delivery.checkout.CHECKOUT_RECOVERY_JOURNAL_VERSION):
@@ -992,6 +1035,9 @@ def run(state, directory, operation_id, value, plugin, build, *, library_transac
             raise ValueError("the owner must designate an isolated new cart and one exact Oda product")
     elif action == "begin_menu":
         fields = ("action", "planning_home", "menu_ref", "list_ref", "stock_ref", "mode", "authorized_addresses")
+        if "selected_requirement_ids" in value:
+            value = {**value, "selected_requirement_ids": selected_row_ids(value["selected_requirement_ids"])}
+            fields += ("selected_requirement_ids",)
         if value.get("mode") == "compare":
             require_fields(value, fields)
         else:
@@ -1078,6 +1124,7 @@ def run(state, directory, operation_id, value, plugin, build, *, library_transac
             if action == "begin_menu" and ("menu" not in record or "restores_operation_id" in record
                                           or value["mode"] != MENU_MODES[record["menu"]["mode"]]
                                           or value.get("preserve_existing", value["mode"] == "compare") != record["menu"].get("preserve_existing", False)
+                                          or value.get("selected_requirement_ids") != record["menu"].get("selected_requirement_ids")
                                           or not menu_request_matches(value, record["menu"]["source"])
                                           or not hmac.compare_digest(record["account"], account)):
                 raise ValueError("the operation ID belongs to a different saved menu or account")

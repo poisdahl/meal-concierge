@@ -103,6 +103,7 @@ def shopping_commands(command, *, menu):
     }
     if menu:
         commands.update(menu_shopping_command=command, menu_shopping_start="begin_menu",
+                        menu_shopping_selection="selected_requirement_ids",
                         menu_shopping_restore="restore_menu", menu_comparison_mode="compare")
     return commands
 
