@@ -267,6 +267,11 @@ def guarded(state):
         "dots_mathem_delivery", "order_change", "pending_cancellation"))
 
 
+def require_write_capacity(snapshot):
+    if len(dots.encoded(snapshot)) > MAX_BUNDLE - WRITE_HEADROOM:
+        raise ValueError("too little private Library capacity to finish a Mathem shopping command")
+
+
 def bind(home, value, build, stdin, stdout, *, upgrade=False, recover=False):
     required = {"library_file_id", "registration_file", "checkpoint_file"} if upgrade or recover else {"library_file_id"}
     dots.object_fields(value, {"library_file_id", "registration_file", "checkpoint_file", "target_registry"},
@@ -307,6 +312,7 @@ def bind(home, value, build, stdin, stdout, *, upgrade=False, recover=False):
             snap = capture(root, config)
             if snap["calls"] or guarded(snap["state"]):
                 raise ValueError("enroll before any Mathem command, cart change or checkout")
+            require_write_capacity(snap)
             register.journal = {"snapshot": snap, "pending": None}
         else:
             if not prior and registration is None:
@@ -509,8 +515,7 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
                         raise RetailPreDispatchError("Mathem reconciliation cannot issue another merchant write")
                     try:
                         snapshot = capture(root, config)
-                        if len(dots.encoded(snapshot)) > MAX_BUNDLE - WRITE_HEADROOM:
-                            raise ValueError("too little private Library capacity to finish a Mathem shopping command")
+                        require_write_capacity(snapshot)
                     except (ValueError, OSError, sqlite3.Error) as exc:
                         raise RetailPreDispatchError("Mathem could not save the original operation before dispatch") from exc
                     operation = frame.get("operation", frame.get("tool"))

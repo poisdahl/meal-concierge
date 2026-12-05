@@ -151,7 +151,9 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.host.quantity, 0)
 
     def test_initial_seal_and_capacity_failure_preserve_normal_enrollment(self):
-        for failure in (patch.object(portable, "MAX_WIRE", 100), patch.object(portable, "seal", side_effect=ImportError)):
+        for failure in (patch.object(portable, "MAX_WIRE", 100),
+                        patch.object(portable, "WRITE_HEADROOM", portable.MAX_BUNDLE),
+                        patch.object(portable, "seal", side_effect=ImportError)):
             with failure, self.assertRaises((ValueError, ImportError)):
                 self.enroll()
             self.assertFalse((self.home / portable.POINTER).exists())
