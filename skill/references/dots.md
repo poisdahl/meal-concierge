@@ -23,6 +23,38 @@ arguments as instructed by the shared skill. Generate a canonical UUID and
 retain it before calling. A new UUID is for a new command, not for repeating
 an uncertain one. Treat errors and incomplete receipts as recovery steps.
 
+Show the saved menu and grouped shopping list inline. Use the saved servings,
+amounts, source links and adaptation notes. A printable recipe collection can
+use the existing PDF delivery flow. Store a verified planning backup privately
+when scratch is temporary. Post a backup file only on an explicit request to
+deliver it in chat. Report if a durable private destination is still needed.
+
+For a weekly menu drawn from websites, start with each publisher's actual
+recipe and follow [recipe discovery and adaptation](recipe-sources.md).
+Never present your own rewritten recipe as a user-supplied transcript.
+Preserve the original title and link. Record added sides, substitutions and
+new quantities through adaptation. Check that the saved servings, cooking
+steps, time estimates and measured shopping requirements describe the same
+version. Keep dry lentils distinct from cooked drained lentils when matching
+packages.
+
+When the owner selects Oda, continue from the planning household. Explain
+that this Dot shops through Oda’s official ChatGPT app. Reuse the connected
+entry or guide the owner through Plugins → + → Add custom MCP server, name
+Oda, URL `https://oda.com/mcp`, OAuth, private sign-in and enabling it for
+this Dot. Follow **Oda cart reads** in the installed guide. Open the separate
+hosted Oda home and complete its fresh cart read. Verify the signed-in browser
+and app agree on the designated account and cart. On scratch, bind the saved
+plan to the ordinary shopping register. Use the installed shopping workflow
+for the whole menu. Keep tool routing and search batches internal. If an item
+cannot be matched, identify the ingredient and the decision that resolves it.
+
+For a purchase, continue past the cart link to the installed native checkout
+for the requested method. Use the required purchase review and approvals.
+For Vipps, initiate the matching merchant and phone steps when permitted.
+Name the precise action if private takeover is required, then read back the
+same attempt and verify its order. Unattended ordering is a separate choice.
+
 When continuing a previously saved menu in a later task, open the last confirmed
 menu save and read receipts in the original home, then read the current menu
 before making changes. If the home or receipts are missing, follow **Recover a
@@ -212,7 +244,10 @@ and the saved-menu workflow in the installed guide.
 Use `shopping_list.get` in the original planning home. Resolve or review
 its stock rows, select exact Oda matches for measured requirements, and
 show the packages already in the cart, the proposed additions, merchandise
-prices and named unanswered stock rows. Use only the owner's explicit reply to
+prices and named unanswered stock rows. For a fixed pack with uncertain yield
+(such as drained beans), give the proposed whole-pack count, its basis and
+the remaining uncertainty in this same review. Check the owner's limits,
+including delivery and fees at checkout. Use only the owner's explicit reply to
 that quote to approve a cart write. Continue in the separate Oda home with
 `preserve_existing:true` on the same authorized unreserved cart. Revalidate
 the baseline and prices with the emitted reads before applying the shortfall.

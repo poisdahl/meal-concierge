@@ -158,7 +158,9 @@ def reviewed_payment(payment, control, method, total):
 
 
 def checkout_rows_match(expected, rows):
-    return (1 <= len(expected) <= 32 and isinstance(rows, list)
+    from hosted_oda_menu import MAX_BASELINE_LINES, MAX_REQUIREMENTS
+
+    return (1 <= len(expected) <= MAX_BASELINE_LINES + MAX_REQUIREMENTS and isinstance(rows, list)
             and all(isinstance(row, dict) and row.keys() == {"product_id", "title", "subtitle", "quantity"} for row in rows)
             and checkout_lines_match(expected, rows))
 

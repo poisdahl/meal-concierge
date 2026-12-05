@@ -25,7 +25,8 @@ Meal Concierge keeps your recipes and household preferences between conversation
 It runs on the computer hosting your agent. ChatGPT Dots can run meal planning
 and shopping lists on their own cloud computer through the foreground runner.
 For a new Dot, verify the saved menu and its receipt in a later task. If the
-Dot has only task-local storage, keep a private planning backup in its chat.
+Dot has only task-local storage, keep a verified planning backup in owner-only
+storage that a later task can reopen. The menu and shopping list appear in chat.
 [Continue a saved menu](docs/dots.md#recover-a-store-free-planning-household).
 A Dot with writable temporary storage can keep its Oda shopping records in
 a private Library file. The ordinary workflow covers saved menus, delivery
@@ -108,7 +109,17 @@ Send this in your private Dot conversation:
 > Set up Meal Concierge on your own cloud computer from https://github.com/poisdahl/meal-concierge.
 > Follow docs/dots.md at the latest published stable release that supports Dots.
 > Reuse my household if present, load the installed skill and show me the setup question.
-> Start with a weekly menu and shopping list. Tell me the exact commit you installed.
+> Show my weekly menu and shopping list in chat. If I choose Oda, guide me
+> through the connection and verify it before shopping. Tell me the exact commit you installed.
+
+**Choosing Oda on a Dot.** The Dot uses Oda’s official ChatGPT app for product
+and recipe searches, the cart and delivery. It uses its signed-in cloud browser
+for checkout. When you first choose Oda, the Dot checks for an existing
+connection. If needed, open **Plugins → + → Add custom MCP server**, name it
+**Oda**, enter `https://oda.com/mcp`, and sign in with OAuth. Enable the
+connection for your Dot. The Dot then binds it to Meal Concierge, checks the
+cart and guides you through any private login or payment approval.
+[Oda’s setup instructions](https://oda.com/mcp) · [First use on a Dot](docs/dots.md#first-use)
 
 On a new Dot, ask it to reopen the saved menu and its receipt in a later task.
 The [Dots installation guide](docs/dots.md#install-with-your-dot) covers connecting

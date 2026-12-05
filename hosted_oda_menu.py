@@ -12,14 +12,14 @@ import menu_planning as mp
 from on_demand import MAX_MENU, _private_directory, _read_file, _json
 from planner import saved_menu_minimum_evaluation
 from product_observations import _oda_ore, parse_package
-from product_planner import build_product_plan, ingredient_search, menu_requirements
+from product_planner import MAX_REQUIREMENTS, build_product_plan, ingredient_search, menu_requirements
 from runtime_ownership import file_lock
 from shopping_lists import build_list, effective_ingredient_decisions
 
 
-MAX_REQUIREMENTS = 8
-MAX_PACKAGES = 24
-MAX_BASELINE_LINES = 32
+SEARCH_BATCH_SIZE = 8
+MAX_BASELINE_LINES = 64
+MAX_PACKAGES = 192
 REVIEW_ACTIONS = {"menu": "get", "shopping_list": "get", "profile": "show"}
 _registered_reader = ContextVar("registered_oda_planning_reader", default=None)
 
@@ -277,8 +277,12 @@ def menu_source(state, home):
     decisions, _ = effective_ingredient_decisions(state, menu)
     shopping = mp.shopping_menu(menu)
     requirements, unresolved = menu_requirements(shopping, ingredient_decisions=decisions)
-    if unresolved or not 1 <= len(requirements) <= MAX_REQUIREMENTS:
-        raise ValueError("Oda saved-menu shopping requires one to eight measured requirements and no unresolved rows")
+    if unresolved:
+        raise ValueError("Resolve the saved list's missing amounts or units before preparing Oda shopping")
+    if not requirements:
+        raise ValueError("The saved menu has no remaining shopping requirements")
+    if len(requirements) > MAX_REQUIREMENTS:
+        raise ValueError("The saved list is too large for one verified Oda cart review")
     binding = {"home": home, "menu_ref": current["menu_ref"], "list_ref": current["list_ref"],
                "stock_ref": stock["stock_ref"], "context_sha256": mp.digest({"shopping": shopping, "profile": profile})}
     unanswered = [{key: row[key] for key in ("requirement_id", "item", "unit", "status", "pantry",
@@ -292,6 +296,12 @@ def menu_source(state, home):
 def search_arguments(context):
     queries = dict.fromkeys(ingredient_search(row["item"], "oda") for row in context["requirements"])
     return {"queries": list(queries), "page": 1, "size": 5}
+
+
+def search_batches(arguments):
+    queries = arguments["queries"]
+    return [{**arguments, "queries": queries[start:start + SEARCH_BATCH_SIZE]}
+            for start in range(0, len(queries), SEARCH_BATCH_SIZE)]
 
 
 def candidates(context, views):
@@ -309,45 +319,64 @@ def quote(context, views, choices):
     binding = context["binding"]
     observed = {row["requirement_id"]: views[ingredient_search(row["item"], "oda")]
                 for row in context["requirements"]}
-    if (not isinstance(choices, dict) or choices.keys() != observed.keys()
-            or any(type(value) is not int or not 0 < value <= 2**53 - 1 for value in choices.values())
-            or len(set(choices.values())) != len(choices)):
+    if not isinstance(choices, dict) or choices.keys() != observed.keys():
         raise ValueError("select one distinct observed Oda product for each measured requirement")
+    approvals, selected = [], {}
+    for ref, choice in choices.items():
+        extra = {}
+        if isinstance(choice, dict):
+            if choice.keys() != {"product_id", "package_count", "quantity_basis"}:
+                raise ValueError("a package estimate needs its product, count and quantity basis")
+            product_id = choice["product_id"]
+            extra = {key: choice[key] for key in ("package_count", "quantity_basis")}
+            if not isinstance(extra["quantity_basis"], str) or not extra["quantity_basis"].isprintable():
+                raise ValueError("use a plain-text quantity basis for the package estimate")
+        else:
+            product_id = choice
+        if type(product_id) is not int or not 0 < product_id <= 2**53 - 1 or product_id in selected.values():
+            raise ValueError("select one distinct observed Oda product for each measured requirement")
+        selected[ref] = product_id
+        approvals.append({"requirement_id": ref, "candidate_refs": [product_id], **extra})
     plan = build_product_plan(
         provider="oda", binding={key: value for key, value in binding.items() if key != "home"},
         menu=context["menu"], observations=observed,
-        candidate_approvals=[{"requirement_id": ref, "candidate_refs": [product_id]}
-                             for ref, product_id in choices.items()],
+        candidate_approvals=approvals,
         dietary_profile=context["profile"], ingredient_decisions=context["decisions"], price_mode="estimate",
     )
     if plan["status"] != "prepared":
-        reasons = sorted({issue["reason"] for issue in plan["unresolved_requirements"]})
-        raise ValueError("Oda could not prepare exactly covering packages: " + ", ".join(reasons))
+        issues = [f"{issue.get('item', 'ingredient')} ({issue['reason']})" for issue in plan["unresolved_requirements"]]
+        raise ValueError("Oda could not prepare the reviewed packages: " + ", ".join(issues))
     rows = []
     for requirement in plan["requirements"]:
         selection = requirement["selection"]
         product, = selection["products"]
         identifier = requirement["requirement_id"]
-        chosen = next(row for row in observed[identifier]["products"] if row["product_id"] == choices[identifier])
+        chosen = next(row for row in observed[identifier]["products"] if row["product_id"] == selected[identifier])
         option, = chosen["purchase_options"]
         quantity = product["quantity"]
         merchandise = product["merchandise_ore"]
         unit_price = option.get("merchandise_ore")
-        if (selection.get("coverage_status", "exact") != "exact" or not selection.get("coverage")
-                or chosen.get("package", {}).get("quantity_kind") in {"minimum", "expected"}
+        practical = isinstance(choices[identifier], dict) and selection.get("coverage_status") == "practical_estimate"
+        if (not practical and (selection.get("coverage_status", "exact") != "exact" or not selection.get("coverage"))
+                or not chosen.get("package") or chosen["package"].get("quantity_kind") in {"minimum", "expected"}
                 or option["price_kind"] != "exact" or type(unit_price) is not int
                 or type(merchandise) is not int or merchandise != quantity * unit_price):
-            raise ValueError("Oda requires fixed package coverage and an observed regular merchandise price")
+            raise ValueError(f"{requirement['item']} requires a fixed-size Oda package and an observed regular price")
         rows.append({"requirement_id": identifier, "ingredient": requirement["item"],
                      "required": requirement["quantity"], "unit": requirement["unit"],
                      "coverage": selection["coverage"], "product_id": product["product_ref"],
+                     **({"coverage_status": "practical_estimate", "quantity_basis": selection["quantity_basis"],
+                         "package_description": chosen["display"]["package"],
+                         "details_sha256": hosted_oda.arguments_digest({"description": chosen["display"]["package"],
+                                                                      "price": chosen["display"]["price"]})}
+                        if practical else {}),
                      "name": product["name"], "package": chosen["package"],
                      "package_count": quantity, "package_price_ore": unit_price, "merchandise_ore": merchandise,
                      "dietary_conditions": dict(Counter(item["condition"]
                                                         for item in product.get("dietary_assessments", [])))})
     package_count = sum(row["package_count"] for row in rows)
     if not 1 <= package_count <= MAX_PACKAGES:
-        raise ValueError("Oda saved-menu shopping can apply up to 24 packages in one cart operation")
+        raise ValueError("The reviewed Oda package count exceeds the weekly shopping limit")
     return {"currency": "NOK", "items": rows, "package_count": package_count,
             "merchandise_ore": sum(row["merchandise_ore"] for row in rows),
             "unanswered_stock_rows": len(context["unanswered_stock"]), "unanswered_stock": context["unanswered_stock"]}
@@ -386,6 +415,8 @@ def quoted_cart_lines(quote, baseline):
         price = row["package_price_ore"]
         lines[identity] = {**original, "name": row["name"], "quantity": quantity, "package": row["package"],
                            "package_price_ore": price, "amount_ore": quantity * price}
+        if "details_sha256" in row:
+            lines[identity]["details_sha256"] = row["details_sha256"]
     return lines
 
 

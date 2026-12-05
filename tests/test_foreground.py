@@ -48,6 +48,14 @@ class ForegroundTests(unittest.TestCase):
         return response["result"]
 
     def test_no_store_recipe_menu_and_shopping_list_reopen(self):
+        request = {"operation": "setup", "action": "show"}
+        original, code = self.call(request)
+        self.assertEqual(code, 0)
+        self.assertIn("official Oda app in ChatGPT", original["result"]["question"])
+        self.assertIn("https://oda.com/mcp", original["result"]["guide"]["oda_on_this_dot"])
+        historical, code = self.call(request, identifier=original["request_id"])
+        self.assertEqual(code, 0)
+        self.assertEqual(historical["result"], original["result"])
         setup = self.result({"operation": "setup", "action": "apply", "keep_current": True})
         self.assertFalse(setup.get("configuration_required"))
         recipe = {"name": "Fixture oats", "portions": 2,

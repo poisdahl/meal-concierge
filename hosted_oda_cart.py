@@ -37,8 +37,11 @@ NEEDS_RECOVERY = UNVERIFIED | WRITE_PHASES.keys()
 READ_TOOLS = ("get_delivery_addresses", "get_cart")
 STATUSES = (BEFORE_WRITE | READBACK | NEEDS_RECOVERY | FINISHED | {"added", "checking_remove"}
             | hosted_oda_delivery.PENDING | hosted_oda_reduction.PENDING | hosted_oda_move.PENDING)
-JOURNAL_LIMIT = 512 * 1024
+# A weekly shortlist can contain five observations for every measured item.
+JOURNAL_LIMIT = 2 * 1024 * 1024
 JOURNAL_ENDING_RESERVE = 64 * 1024
+LEGACY_JOURNAL_LIMIT = 512 * 1024
+WEEKLY_MENU_JOURNAL_VERSION = 1
 BASELINE_JOURNAL_VERSION = 1
 EMPTY_KEEP_JOURNAL_VERSION = 1
 REDUCTION_READBACK_JOURNAL_VERSION = 1
@@ -261,6 +264,10 @@ def require_idle(state, *, target_program=None, check_target_later=False, activa
                 if not (target_program / "hosted_oda_menu.py").is_file():
                     raise ValueError("the target program cannot read the deferred Oda menu operation; retain a menu-capable release")
                 mode = current["menu"]["mode"]
+                if current["menu"].get("weekly_review"):
+                    marker = f"WEEKLY_MENU_JOURNAL_VERSION = {WEEKLY_MENU_JOURNAL_VERSION}".encode()
+                    if marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
+                        raise ValueError("retain a program that can recover this weekly Oda review")
                 if mode not in {"keep", "restore"} and not supports_menu_journal(target_program, mode):
                     raise ValueError("the target program cannot preserve the original Oda cart baseline or undo receipt")
         elif "menu" in current or "delivery" in current or order_change(current):
@@ -321,7 +328,8 @@ def frame(record, *, observed=None):
         return {**value, "tool": "manipulate_cart", "arguments": mutation_arguments(record, sign)}
     tools = [{"tool": name, "arguments": {}} for name in READ_TOOLS]
     if "menu" in record and record["status"] in {"menu_search", "checking_add"}:
-        tools.insert(1, {"tool": "product_search", "arguments": record["menu"]["search_arguments"]})
+        batches = hosted_oda_menu.search_batches(record["menu"]["search_arguments"])
+        tools[1:1] = [{"tool": "product_search", "arguments": arguments} for arguments in batches]
         if record["status"] == "menu_search" and record["menu"].get("preserve_existing") is not True:
             tools.pop()
     return {**value, "tools": tools}
@@ -411,11 +419,28 @@ def approved_menu_source(record, locks):
     return context
 
 
-def menu_search_views(menu, value, observed):
-    arguments = menu["search_arguments"]
-    if hosted_oda.arguments_digest(arguments) != hosted_oda.arguments_digest(value["catalog_arguments"]):
+def menu_search_views(menu, value, address_time, observed):
+    batches = hosted_oda_menu.search_batches(menu["search_arguments"])
+    expected = batches[0] if len(batches) == 1 else batches
+    if hosted_oda.arguments_digest(expected) != hosted_oda.arguments_digest(value["catalog_arguments"]):
         raise ValueError("arguments do not match the original hosted Oda product search")
-    return hosted_oda.product_search_views(value["catalog"], arguments, observed.isoformat())
+    if len(batches) == 1:
+        return hosted_oda.product_search_views(value["catalog"], expected, observed.isoformat())
+    replies = value["catalog"]
+    if not isinstance(replies, list) or len(replies) != len(batches):
+        raise ValueError("supply every emitted Oda search reply in order")
+    views = {}
+    previous = address_time
+    for arguments, reply in zip(batches, replies):
+        require_fields(reply, ("observed_at", "response"))
+        timestamp = hosted_oda.response_time(reply["observed_at"])
+        if not previous <= timestamp <= observed:
+            raise ValueError("an Oda product search is outside the current read frame")
+        views.update(hosted_oda.product_search_views(reply["response"], arguments, timestamp.isoformat()))
+        previous = timestamp
+    if previous != observed:
+        raise ValueError("use the final Oda search reply's observation time")
+    return views
 
 
 def menu_review(context, menu, views, choices):
@@ -437,18 +462,20 @@ def observe_menu_search(record, value, key, locks):
             raise ValueError("the Oda product search must occur between the account and cart reads")
         quantities = cart_quantities(value["cart"])
         if quantities is None or len(quantities) > hosted_oda_menu.MAX_BASELINE_LINES:
-            raise ValueError("use an unreserved Oda cart with unique ungrouped items and up to 32 existing lines")
+            raise ValueError("use an unreserved Oda cart within the supported size with unique ungrouped items")
         baseline = hosted_oda_menu.cart_snapshot(value["cart"])
         if baseline["amounts_ore"]["subtotal"] != sum(line["amount_ore"] for line in baseline["lines"].values()):
             raise ValueError("the existing Oda cart line amounts do not match its merchandise subtotal")
         menu["baseline_cart"] = baseline
+        if len(quantities) > 32:  # Earlier builds cannot restore this baseline.
+            menu["weekly_review"] = True
         menu["baseline_amounts_ore"] = baseline["amounts_ore"]
     else:
         require_fields(value, ("action", "frame_id", "plugin_id", "address_observed_at",
                                "products_observed_at", "addresses", "catalog_arguments", "catalog"))
-        _, observed = bound_times(record, pending, value, key, "products_observed_at")
+        address_time, observed = bound_times(record, pending, value, key, "products_observed_at")
     context = approved_menu_source(record, locks)
-    menu["observations"] = menu_search_views(menu, value, observed)
+    menu["observations"] = menu_search_views(menu, value, address_time, observed)
     menu["candidates"] = hosted_oda_menu.candidates(context, menu["observations"])
     menu["observed_at"] = observed.isoformat()
     record["status"] = "menu_choices"
@@ -461,6 +488,8 @@ def select_menu(record, choices, locks):
     context = approved_menu_source(record, locks)
     menu = record["menu"]
     review = menu_review(context, menu, menu["observations"], choices)
+    if review["package_count"] > 24 or any(isinstance(choice, dict) for choice in choices.values()):
+        menu["weekly_review"] = True
     menu.update(choices=choices, quote=review, review_digest=hosted_oda.arguments_digest({
         "source": menu["source"], "quote": review, "mode": menu["mode"], "plugin_id": record["plugin_id"],
         "operation_id": record["operation_id"], "account": record["account"],
@@ -475,7 +504,7 @@ def verify_menu_prices(record, value, address_time, cart_time, locks):
         raise ValueError("the fresh Oda product search must occur between the account and cart reads")
     menu = record["menu"]
     context = approved_menu_source(record, locks)
-    views = menu_search_views(menu, value, observed)
+    views = menu_search_views(menu, value, address_time, observed)
     if menu_review(context, menu, views, menu["choices"]) != menu["quote"]:
         raise ValueError("Oda package or merchandise price changed; prepare and approve a new plan")
 
@@ -732,6 +761,9 @@ def advance(record, action):
                                ("restores_operation_id" in record and status in {"checking_remove", "added"})):
         record["status"] = "aborted"
         record.pop("frame", None)
+        if "menu" in record:
+            record["menu"].pop("observations", None)
+            record["menu"].pop("candidates", None)
         return
     else:
         raise ValueError("the hosted Oda cart stage does not allow this action; inspect the original operation")
@@ -787,9 +819,11 @@ def initial_record(action, value, account, locks):
         mode += "_existing"
     elif mode == "keep":
         mode = "keep_empty"
-    return {"account": account, "status": "menu_search",
-            "menu": {"source": context["binding"], "mode": mode, "preserve_existing": preserve,
-                     "search_arguments": hosted_oda_menu.search_arguments(context)}}
+    menu = {"source": context["binding"], "mode": mode, "preserve_existing": preserve,
+            "search_arguments": hosted_oda_menu.search_arguments(context)}
+    if len(context["requirements"]) > hosted_oda_menu.SEARCH_BATCH_SIZE:
+        menu["weekly_review"] = True
+    return {"account": account, "status": "menu_search", "menu": menu}
 
 
 def approve_menu(record, value, locks):
@@ -860,7 +894,10 @@ def ledger_value(authority, record, recovery_version=hosted_oda_delivery.checkou
     value = {**authority, "current": record}
     if recovery_version is not None and record["status"] in hosted_oda_delivery.checkout.PENDING:
         value["checkout_recovery_version"] = recovery_version
-    limit = JOURNAL_LIMIT - JOURNAL_ENDING_RESERVE if record["status"] in BEFORE_WRITE else JOURNAL_LIMIT
+    weekly = record.get("menu", {}).get("weekly_review")
+    limit = JOURNAL_LIMIT if weekly else LEGACY_JOURNAL_LIMIT
+    if record["status"] in BEFORE_WRITE:
+        limit -= 512 * 1024 if weekly else JOURNAL_ENDING_RESERVE
     size = len((json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode())
     if size > limit:
         raise ValueError("the Oda shopping review exceeds its journal limit; the original operation is unchanged")
