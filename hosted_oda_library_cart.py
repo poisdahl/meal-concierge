@@ -426,8 +426,8 @@ def order_eligibility(state, binding, version, data, journal, operation, request
         stamp = cart.now()
         frame = {"frame_id": uuid.uuid4().hex, "plugin_id": plugin, "issued_at": stamp.isoformat(),
                  "expires_at": (stamp + timedelta(minutes=5)).isoformat(), "tools": [
-                     {"tool": tool, "arguments": arguments}, {"tool": "get_order", "arguments": arguments},
-                     {"tool": "get_delivery_addresses", "arguments": {}}],
+                     {"tool": "get_delivery_addresses", "arguments": {}}, {"tool": tool, "arguments": arguments},
+                     {"tool": "get_order", "arguments": arguments}],
                  "native_browser": {"action": "read_order_eligibility", "order_id": request["order_id"]}}
         reports[operation] = {"order_id": request["order_id"], "frame": frame, "revision": version + 1}
         journal["account"] = cart.account_fingerprint(request["authorized_addresses"], journal["ledger"]["key"])

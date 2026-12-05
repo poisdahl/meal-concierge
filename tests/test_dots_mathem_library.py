@@ -99,6 +99,7 @@ class LibraryTests(unittest.TestCase):
         header = native.read_record(pointer)
         invalid_programs = (None, {}, "broken", {**header["program"], "source_commit": "broken"})
         damaged_pointers = [b"invalid JSON", b"null", b"{}", dots.encoded({**header, "checkpoint": None})]
+        damaged_pointers.append(dots.encoded({key: value for key, value in header.items() if key != "program"}))
         damaged_pointers.extend(dots.encoded({**header, "program": program}) for program in invalid_programs)
         for damaged in damaged_pointers:
             with self.subTest(damaged=damaged):
@@ -125,13 +126,24 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(recovered["library_checkpoint"], bound["library_checkpoint"])
         self.assertEqual(portable.discovery(fresh, self.build)["call_command"], "library-call")
 
-    def test_discovery_respects_the_library_marker_after_loss_of_local_pointer(self):
+    def test_discovery_and_native_init_respect_the_library_marker_after_loss_of_local_pointer(self):
         self.enroll()
-        (self.home / portable.POINTER).unlink()
+        marker = portable.marker(Path(self.config["target_registry"]), self.config)
+        claim = marker.read_bytes()
+        pointer = self.home / portable.POINTER
+        pointer.unlink()
         status = portable.discovery(self.home, self.build)
         self.assertEqual(status["library_status"], "restore_original_registration")
         self.assertIsNone(status["call_command"])
         self.assertFalse(status["enrolled"])
+        retry = Host()
+        retry.first = deepcopy(self.config)
+        with self.assertRaisesRegex(HouseholdError, "clean planning home") as stopped:
+            native.run(self.home, "init", retry, emit=retry.emit)
+        self.assertEqual(str(stopped.exception), status["next_action"])
+        self.assertEqual(retry.frames, [])
+        self.assertFalse(pointer.exists())
+        self.assertEqual(marker.read_bytes(), claim)
 
     def test_workspace_discovery_checks_ownership_and_preserves_unpublished_or_missing_roots(self):
         root = self.home / "native-mathem"

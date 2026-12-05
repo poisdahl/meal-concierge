@@ -50,7 +50,7 @@ STORE_GUIDES = {
                " To finish Mathem setup, the owner also signs in privately to Mathem in the Dot's cloud browser. "
                "Follow tools.native_mathem to verify the Swedish account, cart and signed-in browser. "
                "Continue Mathem planning and shopping in its initialized household. On scratch use the private "
-               "Library register before the first shopping command. Mathem checkout uses SEK and a saved card."),
+               "Library register before the first native call, including status. Mathem checkout uses SEK and a saved card."),
     "none": "Continue planning and showing shopping lists without a retailer account. A store can be connected later.",
 }
 

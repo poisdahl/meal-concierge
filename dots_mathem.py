@@ -31,6 +31,12 @@ ORIGIN = "https://www.mathem.se"
 MAX_STATE = 64 * 1024 * 1024
 CART_URLS = {ORIGIN + "/se/cart/", ORIGIN + "/se/cart"}
 APP_WRITES = {"manipulate_cart", "select_delivery_slot"}
+RESTORE_LIBRARY_REGISTRATION = (
+    "Restore this home's original Mathem registration from its private backup, or use a clean "
+    "planning home on the original build. In the clean home, reopen the existing "
+    "private Library file with native-mathem library-bind using its original library_file_id, "
+    "registration_file and checkpoint_file."
+)
 CONNECT_GUIDE = (
     "In the original signed-in Mathem tab open /se/account/delivery/. Read the actual absolute address edit "
     "links. Open the ordinary full cart at /se/cart/; follow Fortsätt till varukorgen if needed. Read all "
@@ -470,9 +476,10 @@ def reopen_enrollment(home, root, prepared, requested, reader, emit, locks):
     # A replacement tab requires the original owned tab and account claims.
     finishing_claims = not existing and requested == original and not saved.get(dots_mathem_rebind.HISTORY)
     registry = dots_session.native_ownership(locks, root, original, new=finishing_claims)
-    if (os.path.lexists(home / "native-mathem-library.json")
-            or os.path.lexists(registry / (cart_target(original) + ".mathem-library.json"))):
+    if os.path.lexists(home / "native-mathem-library.json"):
         raise HouseholdError("reopen the enrolled private Library journal for Mathem")
+    if os.path.lexists(registry / (cart_target(original) + ".mathem-library.json")):
+        raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
     active = dots_mathem_rebind.lock_active(locks, original, saved, registry, owner)
     provider = AttachedMathem(active, reader, "init", emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
     if requested == original or requested == active:

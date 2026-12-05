@@ -39,10 +39,7 @@ ASSET = re.compile(r"([a-f0-9]{64})\.jpg")
 CHECK = {"library_file_id", "version", "sha256"}
 RESTORE_REGISTRATION = {
     "library_status": "restore_original_registration", "call_command": None,
-    "next_action": ("Restore this home's original Mathem registration from its private backup, or use a clean "
-                    "planning home on the original build. In the clean home, reopen the existing "
-                    "private Library file with native-mathem library-bind using its original library_file_id, "
-                    "registration_file and checkpoint_file."),
+    "next_action": dots_mathem.RESTORE_LIBRARY_REGISTRATION,
 }
 
 

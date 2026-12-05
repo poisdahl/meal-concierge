@@ -336,19 +336,25 @@ class OrdinaryLibraryTests(unittest.TestCase):
     def test_cancelled_tracking_reopens_without_change_controls_or_a_new_observation(self):
         order = "SYNTHETIC"
         start = self.step("begin_order_eligibility", order_id=order, authorized_addresses=delivery.ADDRESS)
-        stamp = self.shop.clock.return_value.isoformat()
-        report = self.step("observe_order_eligibility", frame_id=start["hosted_request"]["frame_id"],
-                           plugin_id=self.plugin, addresses=delivery.ADDRESS, address_observed_at=stamp,
+        frame = start["hosted_request"]
+        self.assertEqual([read["tool"] for read in frame["tools"]], ["get_delivery_addresses", "order_tracking", "get_order"])
+        issued = self.shop.clock.return_value
+        address_observed_at = (issued + timedelta(seconds=1)).isoformat()
+        order_observed_at = (issued + timedelta(seconds=2)).isoformat()
+        self.shop.clock.return_value = issued + timedelta(seconds=3)
+        report = self.step("observe_order_eligibility", frame_id=frame["frame_id"],
+                           plugin_id=self.plugin, addresses=delivery.ADDRESS, address_observed_at=address_observed_at,
                            tracking={"orderNumber": order, "status": "cancelled"}, order=None, browser=None,
-                           order_observed_at=stamp)
+                           order_observed_at=order_observed_at)
+        self.assertEqual(report["observed_at"], order_observed_at)
+        self.shop.clock.return_value += timedelta(days=1)
         cold = self.home("reopened-cancellation")
         self.bind(state=cold, registration=self.secret)
-        self.shop.clock.return_value += timedelta(days=1)
         receipt = self.step("status", state=cold)
         self.assertEqual(receipt, {
             "ok": True, "status": "historical_order_eligibility", "operation_id": self.operation,
             "dispatch": False, "library_version": report["library_version"], "library_checkpoint": report["library_checkpoint"],
-            "order_id": order, "tracking": "cancelled", "observed_at": stamp,
+            "order_id": order, "tracking": "cancelled", "observed_at": order_observed_at,
         })
 
     def test_historical_terminal_tracking_uses_only_evidence_stored_for_that_order(self):
@@ -357,6 +363,7 @@ class OrdinaryLibraryTests(unittest.TestCase):
         journal = shopping.decrypt(binding, binding["version"], self.current["text"].encode())
         # Reopen records in the existing format, including ones without full observation details.
         reports = [
+            ({"order_id": order, "tracking": "cancelled"}, {"order_id": order, "tracking": "cancelled"}),
             ({"order_id": order, "tracking": "delivered"}, {"order_id": order, "tracking": "delivered"}),
             ({"order_id": order, "tracking": "failed"}, {"order_id": order, "tracking": "failed"}),
             ({"order_id": order, "eligible_changes": ["cancel"]}, {}),
