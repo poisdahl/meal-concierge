@@ -981,10 +981,12 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
             elif choice is None:
                 question = ("Would you like to connect a grocery store? Choose Oda (Norway), MENY (Norway), "
                             "Mathem (Sweden), or continue without a store. You may also change any other household settings.")
-            next_step = ("Use the owner's saved choice when present. Record a new answer with action=apply, "
-                         "keep_current=false and changes.store_choice (oda, meny, mathem or none). "
-                         "For a chosen store, follow the host's connection guide and verify the connection. "
-                         "For no store, continue with menus and shopping lists.")
+            if choice is None:
+                next_step = ("Record the owner's answer with action=apply, keep_current=false and "
+                             "changes.store_choice (oda, meny, mathem or none). For a chosen store, follow "
+                             "the host's connection guide and verify a fresh store read.")
+            elif choice in names:
+                next_step += f" Follow the host's {names[choice]} connection guide and verify a fresh store read."
         return {
             "configuration_required": required,
             "configuration_status": (state.get("setup") or {}).get("status"),

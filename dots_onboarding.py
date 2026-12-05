@@ -12,7 +12,48 @@ def preference_question(current, schedule):
     return f"You chose {names[choice]}. {household}{weekly} Keep these settings or change them?"
 
 
-def store_readiness(setup, oda_status):
+def mathem_readiness(registration):
+    library = registration.get("library_status")
+    workspace = registration.get("workspace_status")
+    command = registration.get("call_command")
+    if registration.get("enrolled") and command in {"call", "library-call"}:
+        route = f"native-mathem {command}"
+        next_action = ("For task-local storage, use native-mathem library-bind before the first Mathem command. "
+                       "On retained storage, use " if command == "call" else "Use ")
+        next_action += f'{route} with a new request ID and {{"operation":"status"}} to check the attached Mathem app.'
+        return {
+            "connection_check": {
+                "status": "historical_enrollment",
+                "scope": "Local registration records a previous Mathem app and signed-in browser enrollment.",
+                "next_action": next_action,
+            },
+            "shopping_storage": {"status": "private_library_bound" if library else "workspace_registered",
+                                 "command": route,
+                                 "scope": "Use the enrolled Mathem household for its current preferences, saved menus and shopping."},
+        }
+    if library == "original_build_required":
+        storage, next_action = "original_build_required", "Open the original build for this Mathem Library registration."
+    elif library == "restore_original_registration":
+        storage, next_action = "requires_recovery", registration["next_action"]
+    elif library:
+        storage = "requires_recovery"
+        next_action = ("Finish the interrupted native-mathem library-bind in this planning home on its original "
+                       "build with the same private Library file ID. Include the saved checkpoint if available.")
+    elif workspace == "finish_enrollment":
+        storage = "enrollment_incomplete"
+        next_action = "Finish native-mathem init in the original planning home using its saved settings."
+    elif workspace == "unavailable":
+        storage = "unavailable"
+        next_action = "Check the original Mathem workspace and registration after any active command finishes."
+    else:
+        storage = "no_local_registration"
+        next_action = ("Reopen any existing Mathem workspace or private Library registration. "
+                       "For first enrollment, follow tools.native_mathem in this planning home.")
+    return {"connection_check": {"status": "unverified", "next_action": next_action},
+            "shopping_storage": {"status": storage}}
+
+
+def store_readiness(setup, oda_status, mathem_status=None):
     choice = setup.get("store_choice")
     result = {
         "provider": "none",
@@ -27,6 +68,9 @@ def store_readiness(setup, oda_status):
     }
     if choice is None or choice == "none":
         result["connection_check"]["status"] = "no_store_selected" if choice is None else "skipped"
+        return result
+    if choice == "mathem" and mathem_status:
+        result.update(mathem_readiness(mathem_status()))
         return result
     if choice != "oda":
         result["connection_check"]["next_action"] = f"Verify the selected {choice} household with tools.native_{choice}."

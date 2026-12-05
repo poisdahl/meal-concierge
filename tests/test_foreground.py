@@ -57,6 +57,8 @@ class ForegroundTests(unittest.TestCase):
             self.assertIn("3 people, with 5 portions per dish", pending["question"])
             self.assertIn("saved weekly planning schedule is off", pending["question"])
             self.assertTrue(pending["configuration_required"])
+            self.assertIn("keep_current=true", pending["next"])
+            self.assertNotIn("changes.store_choice", pending["next"])
         self.result({"operation": "schedule", "action": "update", "changes": {"enabled": True}})
         response, code = self.call(request)
         self.assertEqual(code, 0, response)
@@ -111,6 +113,46 @@ class ForegroundTests(unittest.TestCase):
             self.assertEqual(registered["checkout_check"], {"status": "not_checked", "command": command,
                                                            "vipps_start": "begin_vipps_checkout"})
 
+    def test_planning_status_routes_mathem_reads_to_the_enrolled_household(self):
+        self.result({"operation": "setup", "action": "apply", "keep_current": False,
+                     "changes": {"store_choice": "mathem", "portions": 3}})
+
+        def status(registration):
+            original = str(uuid.uuid4())
+            read = Mock(return_value=registration)
+            response, code = foreground.call(self.calls, original, {"operation": "status"}, {}, self.application,
+                                             self.build, mathem_status=read)
+            self.assertEqual(code, 0, response)
+            replay, code = foreground.call(self.calls, original, {"operation": "status"}, {}, self.application,
+                                           self.build, mathem_status=read)
+            self.assertEqual(code, 0, replay)
+            read.assert_called_once_with()
+            self.assertEqual(replay["result"], response["result"])
+            return response["result"]["store_readiness"]
+
+        for command, registration, storage in (
+                ("call", {"workspace_status": "registered"}, "workspace_registered"),
+                ("library-call", {"library_status": "registered"}, "private_library_bound")):
+            ready = status({"enrolled": True, "call_command": command, **registration})
+            self.assertEqual(ready["selected_store"], "mathem")
+            self.assertEqual(ready["connection_check"]["status"], "historical_enrollment")
+            self.assertIn('{"operation":"status"}', ready["connection_check"]["next_action"])
+            if command == "call":
+                self.assertIn("library-bind before the first Mathem command", ready["connection_check"]["next_action"])
+            self.assertEqual(ready["shopping_storage"]["status"], storage)
+            self.assertEqual(ready["shopping_storage"]["command"], "native-mathem " + command)
+            self.assertEqual(ready["checkout_check"]["status"], "not_checked")
+            self.assertEqual(ready["cross_task_reopen"], "not_checked")
+        for registration, storage in (
+                ({"workspace_status": "not_enrolled"}, "no_local_registration"),
+                ({"workspace_status": "finish_enrollment"}, "enrollment_incomplete"),
+                ({"workspace_status": "unavailable"}, "unavailable"),
+                ({"library_status": "finish_or_recover_enrollment"}, "requires_recovery"),
+                ({"library_status": "original_build_required"}, "original_build_required")):
+            ready = status(registration)
+            self.assertEqual(ready["connection_check"]["status"], "unverified")
+            self.assertEqual(ready["shopping_storage"], {"status": storage})
+
     def test_no_store_recipe_menu_and_shopping_list_reopen(self):
         request = {"operation": "setup", "action": "show"}
         original, code = self.call(request)
@@ -122,6 +164,10 @@ class ForegroundTests(unittest.TestCase):
         guides = original["result"]["guide"]["store_connections_on_this_dot"]
         self.assertIn("native_meny", guides["meny"])
         self.assertIn("https://www.mathem.se/mcp", guides["mathem"])
+        for store in ("oda", "mathem"):
+            for step in ("short description", "OAuth", "review the discovered tools", "finish installing",
+                         "for this Dot", "/plugins/plugin_"):
+                self.assertIn(step, guides[store])
         self.assertIn("https://oda.com/mcp", original["result"]["guide"]["oda_on_this_dot"])
         historical, code = self.call(request, identifier=original["request_id"])
         self.assertEqual(code, 0)

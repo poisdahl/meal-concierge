@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -16,11 +17,12 @@ from time import time as wall_time
 
 from clients import dots, dots_session
 import dots_mathem
+from dots_mathem import library_marker as marker
 import dots_mathem_rebind
 import hosted_oda_library as library
 from hosted_oda_library_cart import program_identity
 from install import write_json
-from on_demand import _json, _read_file
+from on_demand import _json, _read_file, _sync_directory
 from retail_mcp import RetailPreDispatchError
 from runtime_ownership import file_lock
 
@@ -29,6 +31,8 @@ ACTIONS = ("library-bind", "library-call", "library-receipt", "library-upgrade",
 SEED = "Meal Concierge private Mathem shopping register v1"
 FORMAT = "meal-concierge-mathem-shopping-v1"
 POINTER = "native-mathem-library.json"
+STAGED_KEY = ".mathem-library-enrollment.key"
+KEY_TEMP = ".mathem-library-key.tmp"
 MAX_BUNDLE = 32 * 1024 * 1024
 MAX_WIRE = 2 * MAX_BUNDLE
 WRITE_HEADROOM = dots_mathem.MAX_LINE
@@ -37,28 +41,90 @@ UUID = r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}"
 CALL = re.compile(UUID + r"(?:\.receipt)?\.json")
 ASSET = re.compile(r"([a-f0-9]{64})\.jpg")
 CHECK = {"library_file_id", "version", "sha256"}
+RESTORE_REGISTRATION = {
+    "library_status": "restore_original_registration", "call_command": None,
+    "next_action": dots_mathem.RESTORE_LIBRARY_REGISTRATION,
+}
 
 
-def discovery(home):
+def workspace_registration(home):
+    root = home / "native-mathem"
+    anchor = home / "native-mathem-enrollment.json"
+    try:
+        if os.path.lexists(home) and dots_mathem.has_retained_library_key(dots.existing_root(home)):
+            return RESTORE_REGISTRATION
+        if not os.path.lexists(root):
+            if os.path.lexists(home / ".native-mathem-prepared"):
+                return {"workspace_status": "finish_enrollment", "call_command": "init"}
+            if os.path.lexists(anchor):
+                return {"workspace_status": "unavailable", "call_command": None}
+            return {"workspace_status": "not_enrolled", "call_command": "init"}
+        dots.existing_root(root)
+        config = dots_mathem.configuration(dots_mathem.read_record(root / "config.json", 16384))
+        if dots_mathem.read_record(anchor, 16384) != dots_session.target_owner(root, config):
+            raise ValueError("Mathem enrollment changed")
+        with ExitStack() as locks:
+            registry = dots_session.native_ownership(locks, root, config, new=False, read_only=True)
+            if os.path.lexists(marker(registry, config)):
+                return RESTORE_REGISTRATION
+        dots.existing_root(root / "calls")
+        state = dots.existing_root(root / "state")
+        for path in (root / "command.lock", state / "state.json", state / "recipes.sqlite3"):
+            dots_session.regular(path)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return {"workspace_status": "unavailable", "call_command": None}
+    return {"workspace_status": "registered", "enrolled": True, "call_command": "call"}
+
+
+def valid_program(program):
+    return (isinstance(program, dict) and set(program) == set(library.PORTABLE_BUILD)
+            and isinstance(program["source_commit"], str) and re.fullmatch(r"[0-9a-f]{40}", program["source_commit"])
+            and all(isinstance(program[k], str) and library.HEX.fullmatch(program[k])
+                    for k in ("source_sha256", "dependencies_sha256"))
+            and isinstance(program["python"], str) and bool(program["python"])
+            and type(program["interface_version"]) is int)
+
+
+def read_binding(pointer):
+    try:
+        binding = dots_mathem.read_record(pointer, 16384)
+        if (not valid_program(binding["program"]) or not library.FILE_ID.fullmatch(binding["file"])
+                or not library.HEX.fullmatch(binding["key_sha256"])):
+            raise ValueError
+        if "checkpoint" in binding:
+            floor = binding["checkpoint"]
+            verify_floor(floor, floor)
+            if floor["library_file_id"] != binding["file"]:
+                raise ValueError
+        return binding
+    except (OSError, ValueError, TypeError, KeyError):
+        raise ValueError(RESTORE_REGISTRATION["next_action"]) from None
+
+
+def discovery(home, build=None):
     result = dots_mathem.discovery(home)
     result["actions"].extend(ACTIONS)
     result["library_seed"] = SEED
+    result["enrolled"] = False
     pointer = home / POINTER
     if not os.path.lexists(pointer):
-        result["call_command"] = "call" if result["enrolled"] else "init"
+        result.update(workspace_registration(home))
         return result
-    registered = False
     try:
-        binding = dots_mathem.read_record(pointer, 16384)
-        floor = binding["checkpoint"]
-        verify_floor(floor, floor)
-        registered = (floor["library_file_id"] == binding["file"] and library.FILE_ID.fullmatch(binding["file"])
-                      and library.digest(read_key(key_path(home, binding))) == binding["key_sha256"])
-    except (OSError, ValueError, TypeError, KeyError):
-        pass
-    result.update(library_status="registered" if registered else "finish_or_recover_enrollment",
-                  enrolled=bool(registered), call_command="library-call" if registered else "library-bind")
-    return result
+        binding = read_binding(pointer)
+        bound_key(home, binding)
+    except (OSError, ValueError):
+        return {**result, **RESTORE_REGISTRATION}
+    if build is not None:
+        try:
+            matches = binding["program"] == program_identity(build)
+        except ValueError:
+            matches = False
+        if not matches:
+            return {**result, "library_status": "original_build_required", "call_command": None}
+    if "checkpoint" not in binding:
+        return {**result, "library_status": "finish_or_recover_enrollment", "call_command": "library-bind"}
+    return {**result, "library_status": "registered", "enrolled": True, "call_command": "library-call"}
 
 
 def b64(data):
@@ -197,21 +263,38 @@ def read_key(path):
     return bytes.fromhex(raw.decode("ascii"))
 
 
-def retain_key(home, key):
-    target = home / ("mathem-shopping-" + library.digest(key) + ".key")
+def clear_key_temp(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("the Mathem key temporary file must be a private owned regular file")
+    path.unlink()
+    _sync_directory(path.parent)
+
+
+def publish_key(target, key):
+    # The Library lock serializes this reserved name. Never truncate it: a lost
+    # process may have already linked the same inode to the durable key name.
+    temp = target.parent / KEY_TEMP
     if not os.path.lexists(target):
-        with tempfile.NamedTemporaryFile(dir=home) as temp:
-            temp.write(key.hex().encode("ascii") + b"\n")
-            temp.flush()
-            os.fsync(temp.fileno())
-            try:
-                os.link(temp.name, target)
-            except FileExistsError:
-                pass
-        dots_session.sync_native_record(target)
+        clear_key_temp(temp)
+        descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(key.hex().encode("ascii") + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temp, target, follow_symlinks=False)
     if not hmac.compare_digest(key, read_key(target)):
         raise ValueError("the existing Mathem recovery key differs")
+    dots_session.sync_native_record(target)
+    clear_key_temp(temp)
     return target
+
+
+def retain_key(home, key):
+    return publish_key(home / ("mathem-shopping-" + library.digest(key) + ".key"), key)
 
 
 def key_path(home, binding):
@@ -219,6 +302,16 @@ def key_path(home, binding):
     if not library.HEX.fullmatch(fingerprint):
         raise ValueError("invalid Mathem registration fingerprint")
     return home / ("mathem-shopping-" + fingerprint + ".key")
+
+
+def bound_key(home, binding):
+    path = key_path(home, binding)
+    if "checkpoint" not in binding and not os.path.lexists(path):
+        path = home / STAGED_KEY
+    key = read_key(path)
+    if library.digest(key) != binding["key_sha256"]:
+        raise ValueError(dots_mathem.RESTORE_LIBRARY_REGISTRATION)
+    return key
 
 
 class Register:
@@ -280,15 +373,20 @@ def bind(home, value, build, stdin, stdout, *, upgrade=False, recover=False):
     if not isinstance(file_id, str) or not library.FILE_ID.fullmatch(file_id):
         raise ValueError("use the designated private Mathem Library file")
     path = home / POINTER
-    prior = dots_mathem.read_record(path) if os.path.lexists(path) else None
+    prior = read_binding(path) if os.path.lexists(path) else None
     program = program_identity(build)
     if prior and (prior["file"] != file_id or not (upgrade or recover) and prior["program"] != program):
         raise ValueError("restore this household's original Mathem file and build")
     registration = value.get("registration_file")
+    staged = home / STAGED_KEY
+    if prior is None and registration is None and dots_mathem.has_retained_library_key(home):
+        raise ValueError(dots_mathem.RESTORE_LIBRARY_REGISTRATION)
     if registration is not None:
         key = read_key(registration)
     elif prior:
-        key = read_key(key_path(home, prior))
+        key = bound_key(home, prior)
+    elif os.path.lexists(staged):
+        key = read_key(staged)
     else:
         key = secrets.token_bytes(32)
     if prior and prior["key_sha256"] != library.digest(key):
@@ -367,11 +465,16 @@ def bind(home, value, build, stdin, stdout, *, upgrade=False, recover=False):
         if os.path.lexists(witness) and dots_mathem.read_record(witness) != claim(binding):
             raise ValueError("restore the original Mathem Library registration for this account")
         candidate = register.candidate() if not register.version or register.program != binding["program"] else None
-        destination = retain_key(home, key)
-        # Keep the key and pointer even if the server accepts the initial candidate
-        # but its response is lost. The corresponding direct workspace is now fenced.
         if not register.version:
+            # A staged key alone has issued no permit. The durable pointer identifies
+            # the exact file, build and key before the final retained-key name fences this home.
+            if not os.path.lexists(key_path(home, binding)):
+                publish_key(staged, key)
             write_json(path, binding)
+        destination = retain_key(home, key)
+        if not register.version and os.path.lexists(staged):
+            staged.unlink()
+            _sync_directory(home)
         dots_session.publish_native_record(witness, claim(binding))
         if candidate is not None:
             register.publish(candidate)
@@ -394,10 +497,6 @@ def recovery_allowed(pending, request):
                "select_delivery_slot": {("delivery", "reconcile"), ("delivery", "accept_current")}}
     allowed = actions.get(pending.get("operation"), {("checkout", "reconcile")})
     return "reconcile" if (operation, action) in allowed else None
-
-
-def marker(registry, config):
-    return registry / (dots_mathem.cart_target(config) + ".mathem-library.json")
 
 
 def claim(binding):
@@ -468,10 +567,20 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
             value = {k: v for k, v in value.items() if k in {"request", "request_id"}}
         elif action not in {"library-call", "library-receipt"}:
             raise ValueError("unsupported Mathem Library action")
-        binding = dots_mathem.read_record(home / POINTER)
+        pointer = home / POINTER
+        if not os.path.lexists(pointer):
+            registration = workspace_registration(home)
+            raise ValueError(registration.get("next_action") or (
+                "No local Mathem Library registration was found. Follow tools.native_mathem for this household. "
+                "For first-time Library setup, use native-mathem library-bind after enrollment and before the "
+                "first Mathem command. For an existing private Library file, reopen its original registration."))
+        binding = read_binding(pointer)
         if not recovery and binding["program"] != program_identity(build):
             raise ValueError("use the original published Mathem build for this Library registration")
-        register = Register(home, binding, read_key(key_path(home, binding)), stdin, stdout)
+        retained = key_path(home, binding)
+        if "checkpoint" not in binding and not os.path.lexists(retained):
+            raise ValueError("finish native-mathem library-bind in this home with the original private Library file")
+        register = Register(home, binding, read_key(retained), stdin, stdout)
         journal = register.journal
         if journal is None:
             raise ValueError("Mathem enrollment was not completed")

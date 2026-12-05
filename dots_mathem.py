@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from clients import dots, dots_session
 from core import HouseholdError, StateStore, cart_contents
 import dots_mathem_rebind
+from install import chatgpt_plugin_id
 import on_demand
 from retail_mcp import MATHEM_ENDPOINT, REQUIRED_TOOLS, RetailMcpClient, RetailPreDispatchError
 from runtime_ownership import file_lock
@@ -30,6 +31,12 @@ ORIGIN = "https://www.mathem.se"
 MAX_STATE = 64 * 1024 * 1024
 CART_URLS = {ORIGIN + "/se/cart/", ORIGIN + "/se/cart"}
 APP_WRITES = {"manipulate_cart", "select_delivery_slot"}
+RESTORE_LIBRARY_REGISTRATION = (
+    "Restore this home's original Mathem registration from its private backup, or use a clean "
+    "planning home on the original build. In the clean home, reopen the existing "
+    "private Library file with native-mathem library-bind using its original library_file_id, "
+    "registration_file and checkpoint_file."
+)
 CONNECT_GUIDE = (
     "In the original signed-in Mathem tab open /se/account/delivery/. Read the actual absolute address edit "
     "links. Open the ordinary full cart at /se/cart/; follow Fortsätt till varukorgen if needed. Read all "
@@ -79,18 +86,38 @@ def cart_target(config):
     return digest({key: binding[key] for key in ("origin", "account_sha256", "cart_context_sha256")})
 
 
-def configuration(value):
+def library_marker(registry, config):
+    return registry / (cart_target(config) + ".mathem-library.json")
+
+
+def has_retained_library_key(home):
+    # Only inspect names in this installation. A cold bind retains this file even without a native root.
+    with os.scandir(home) as entries:
+        return any(re.fullmatch(r"mathem-shopping-[0-9a-f]{64}\.key", entry.name) for entry in entries)
+
+
+def require_direct_workspace(home):
+    if os.path.lexists(home / "native-mathem-library.json"):
+        raise HouseholdError("open tools.native_mathem to continue with the enrolled private Library journal")
+    if has_retained_library_key(home):
+        raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
+
+
+def configuration(value, *, accept_plugin_link=False):
     required = {"household", "plugin_id", "selected_address_id", "browser_binding"}
     dots.object_fields(value, required | {"target_registry"}, required)
     binding = value["browser_binding"]
     keys = {"origin", "browser_id", "tab_id", "account_sha256", "cart_context_sha256"}
     dots.object_fields(binding, keys, keys)
-    for label, text in (("household", value["household"]), ("plugin_id", value["plugin_id"]),
+    for label, text in (("household", value["household"]),
                         ("browser_id", binding["browser_id"]), ("tab_id", binding["tab_id"])):
         if not isinstance(text, str) or not 1 <= len(text) <= 200 or text != text.strip() or not text.isprintable():
             raise ValueError(f"Mathem needs a bounded {label}")
-    if not re.fullmatch(r"plugin_[A-Za-z0-9_-]{1,120}", value["plugin_id"]):
-        raise ValueError("use the installed official Mathem plugin entry ID")
+    plugin = chatgpt_plugin_id(value["plugin_id"])
+    if plugin is None:
+        raise ValueError("use the installed official Mathem plugin entry ID or its ChatGPT plugin details link")
+    if plugin != value["plugin_id"] and not accept_plugin_link:
+        raise ValueError("restore the installed official Mathem plugin entry ID")
     if binding["origin"] != ORIGIN or any(not isinstance(binding[key], str) or not re.fullmatch(r"[a-f0-9]{64}", binding[key])
                                           for key in ("account_sha256", "cart_context_sha256")):
         raise ValueError("Mathem needs its signed-in browser, account and ordinary cart binding")
@@ -103,7 +130,7 @@ def configuration(value):
                 or str(registry.resolve(strict=False)) != value["target_registry"]):
             raise ValueError("use the canonical private native target registry")
         dots.existing_root(registry.parent)
-    return value
+    return {**value, "plugin_id": plugin}
 
 
 def selected_address(value, expected_id):
@@ -433,7 +460,7 @@ def discard_unused_draft(home, prepared):
             for target in targets:
                 locks.enter_context(file_lock(registry / (target + ".lock")))
             if (any(os.path.lexists(registry / (target + ".json")) for target in targets)
-                    or os.path.lexists(registry / (cart_target(config) + ".mathem-library.json"))):
+                    or os.path.lexists(library_marker(registry, config))):
                 raise HouseholdError("restore the original Mathem claim before changing the enrollment")
         # Remove it from the usable staging name atomically, even if deletion is interrupted.
         with tempfile.TemporaryDirectory(dir=home, prefix=".discarded-mathem-draft-") as scratch:
@@ -466,9 +493,9 @@ def reopen_enrollment(home, root, prepared, requested, reader, emit, locks):
     # A replacement tab requires the original owned tab and account claims.
     finishing_claims = not existing and requested == original and not saved.get(dots_mathem_rebind.HISTORY)
     registry = dots_session.native_ownership(locks, root, original, new=finishing_claims)
-    if (os.path.lexists(home / "native-mathem-library.json")
-            or os.path.lexists(registry / (cart_target(original) + ".mathem-library.json"))):
-        raise HouseholdError("reopen the enrolled private Library journal for Mathem")
+    require_direct_workspace(home)
+    if os.path.lexists(library_marker(registry, original)):
+        raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
     active = dots_mathem_rebind.lock_active(locks, original, saved, registry, owner)
     provider = AttachedMathem(active, reader, "init", emit=emit, deadline=time.monotonic() + COMMAND_SECONDS)
     if requested == original or requested == active:
@@ -486,16 +513,20 @@ def reopen_enrollment(home, root, prepared, requested, reader, emit, locks):
 
 
 def initialize(home, root, value, reader, emit):
-    config = configuration(value)
+    config = configuration(value, accept_plugin_link=True)
     anchor = home / "native-mathem-enrollment.json"
     prepared = home / ".native-mathem-prepared"
     owner = dots_session.target_owner(root, config)
     with ExitStack() as locks:
         locks.enter_context(file_lock(home / "native-mathem-init.lock"))
+        require_direct_workspace(home)
         if os.path.lexists(anchor):
             return reopen_enrollment(home, root, prepared, config, reader, emit, locks)
         if os.path.lexists(root):
             raise HouseholdError("restore the original Mathem household, app and account")
+        registry = Path(config.get("target_registry", Path.home() / ".meal-concierge-dots-targets"))
+        if os.path.lexists(registry) and os.path.lexists(library_marker(dots.existing_root(registry), config)):
+            raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
         replace_draft = False
         if os.path.lexists(prepared):
             dots.existing_root(prepared)
@@ -510,7 +541,6 @@ def initialize(home, root, value, reader, emit):
             prepare_household(home, prepared, config, provider)
 
         def claim_original():
-            registry = Path(config.get("target_registry", Path.home() / ".meal-concierge-dots-targets"))
             binding = config["browser_binding"]
             targets = (dots_session.tab_target(binding, binding["tab_id"]), cart_target(config))
             if any(os.path.lexists(registry / (target + ".json")) for target in targets):
@@ -647,9 +677,10 @@ def command(home, root, action, value, reader, emit):
         on_demand._read_file(root / "command.lock", 0)
         locks.enter_context(file_lock(root / "command.lock"))
         registry = dots_session.native_ownership(locks, root, config, new=False)
-        if action == "call" and (os.path.lexists(home / "native-mathem-library.json")
-                                or os.path.lexists(registry / (cart_target(config) + ".mathem-library.json"))):
-            raise HouseholdError("use the enrolled private Library journal for Mathem commands")
+        if action == "call":
+            require_direct_workspace(home)
+            if os.path.lexists(library_marker(registry, config)):
+                raise HouseholdError(RESTORE_LIBRARY_REGISTRATION)
         return command_body(root, config, action, value, reader, emit, registry, dots_session.target_owner(root, config))
 
 

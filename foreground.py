@@ -26,22 +26,32 @@ from runtime_ownership import file_lock
 TOOLS = frozenset({"health", "status", "setup", "profile", "recipes", "menu", "shopping_list",
                    "feedback", "recipe_delivery", "recipe_pack", "schedule", "products", "catalog"})
 RECEIPT_LIMIT = 8 * 1024 * 1024
-ODA_CONNECTION_GUIDE = ("Look for the official Oda app attached to this Dot. Reuse its installed plugin ID from "
-                        "trusted ChatGPT connection details when available. If the attached app works but its ID "
-                        "is hidden, ask once for that app's /plugins/plugin_… details link or exact ID from the "
-                        "owner's usual ChatGPT window. Use a previously supplied ID. If the app is missing, guide "
-                        "the owner in that same window through Plugins → + → Add custom MCP server, Oda, "
-                        "https://oda.com/mcp, OAuth, private sign-in and enabling it for this Dot. Follow 'Oda cart "
-                        "reads' in guides.dots to verify the separate installed Oda home and link its cart receipt "
-                        "to the planning home. The Dot's cloud browser signs in to Oda for shopping and checkout.")
+def chatgpt_store_setup(name, url):
+    return (f"Use the owner's language. First check this Dot for a usable {name} connection. Reuse it if present. "
+            f"If already installed in ChatGPT, help the owner enable it for this Dot. If missing, guide them in "
+            f"their usual ChatGPT window: open Plugins (Apps on some accounts), choose + → Add custom MCP server, "
+            f"enter the name {name}, a short description such as 'Grocery shopping with {name}', and server URL "
+            f"{url}. Choose OAuth if offered. Review the requested access and create the plugin. Sign in privately "
+            f"at {name}, approve access, review the discovered tools and finish installing. Then enable {name} for "
+            f"this Dot and return here. If adding a custom server is disabled, report the restriction shown by "
+            f"ChatGPT. Use the plugin ID from trusted host metadata or a previously supplied details link. Only "
+            f"if the ID is hidden, ask once for the installed plugin's ChatGPT details link (/plugins/plugin_…).")
+
+
+ODA_CONNECTION_GUIDE = (chatgpt_store_setup("Oda", "https://oda.com/mcp") +
+                        " Follow 'Oda cart reads' in guides.dots to verify the separate installed Oda home and "
+                        "link its cart receipt to the planning home. The app can read the cart first. Before "
+                        "changing the cart or checking out, verify the same Oda account and cart in the Dot's "
+                        "cloud browser. Ask the owner to sign in privately there if needed.")
 STORE_GUIDES = {
     "oda": ODA_CONNECTION_GUIDE,
     "meny": ("Open native_meny in tools. Use the public catalog for browsing or connect the owner's signed-in MENY "
              "cloud browser for shopping. Follow the MENY enrollment in guides.dots and verify the designated cart."),
-    "mathem": ("Use the official Mathem app in ChatGPT. Reuse it or guide the owner through Plugins → + → Add custom "
-               "MCP server, Mathem, https://www.mathem.se/mcp and private OAuth sign-in. Enable it for this Dot. "
-               "Open native_mathem in tools and follow the Mathem setup in guides.dots to verify the Swedish "
-               "account, cart and signed-in browser. Mathem checkout uses SEK and a saved card."),
+    "mathem": (chatgpt_store_setup("Mathem", "https://www.mathem.se/mcp") +
+               " To finish Mathem setup, the owner also signs in privately to Mathem in the Dot's cloud browser. "
+               "Follow tools.native_mathem to verify the Swedish account, cart and signed-in browser. "
+               "Continue Mathem planning and shopping in its initialized household. On scratch use the private "
+               "Library register before the first native call, including status. Mathem checkout uses SEK and a saved card."),
     "none": "Continue planning and showing shopping lists without a retailer account. A store can be connected later.",
 }
 
@@ -318,7 +328,8 @@ def delivery_acknowledgement(directory, app, arguments, received_file):
     return {**arguments, "evidence": f"host-attested {evidence['transport']} {receipt} | downloaded PDF sha256:{part['sha256']}"}
 
 
-def call(directory, identifier, request, outputs, make_application, build, *, received_file=None, oda_status=None):
+def call(directory, identifier, request, outputs, make_application, build, *, received_file=None,
+         oda_status=None, mathem_status=None):
     from service import HouseholdError, validate_request_value
 
     validate_request(request)
@@ -374,7 +385,7 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
 
                 state = app.store.read()
                 setup = result.get("setup") or state["setup"]
-                result["store_readiness"] = store_readiness(setup, oda_status)
+                result["store_readiness"] = store_readiness(setup, oda_status, mathem_status)
                 if result.get("configuration_required") and result["current"].get("store_choice") is not None:
                     result["question"] = preference_question(result["current"], state["schedule"])
                 if operation == "status":
@@ -593,7 +604,7 @@ def execute(options):
                             "discovery": "Complete hosted catalog recipes. Call planning recipes oda_candidates with receipt and catalog=result. Read recipes detail for each selected discovery_ref."},
                         "catalog": {"provider": "meny", "scope": "public_catalog", "actions": MENY_CATALOG_ACTIONS},
                         "native_meny": installed_dots.discovery(home, meta, SOURCE, build),
-                        "native_mathem": dots_mathem_library.discovery(home),
+                        "native_mathem": dots_mathem_library.discovery(home, build),
                         "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}, 0
 
             if options.action == "complete-hosted":
@@ -628,6 +639,10 @@ def execute(options):
             def oda_status():
                 return dots_oda_recipes.pair_status(home, state, build)
 
+            def mathem_status():
+                import dots_mathem_library
+                return dots_mathem_library.discovery(home, build)
+
             def make_application():
                 from runtime_rollback import note_runtime_open
 
@@ -640,7 +655,8 @@ def execute(options):
 
             outputs = {"image_output": options.image_output, "delivery_output": options.delivery_output}
             return call(directory, options.request_id, request, outputs, make_application, build,
-                        received_file=getattr(options, "received_delivery_file", None), oda_status=oda_status)
+                        received_file=getattr(options, "received_delivery_file", None),
+                        oda_status=oda_status, mathem_status=mathem_status)
 
 
 def main():

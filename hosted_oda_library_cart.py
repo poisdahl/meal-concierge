@@ -405,6 +405,12 @@ def order_eligibility(state, binding, version, data, journal, operation, request
                 raise ValueError("this eligibility request belongs to a different order")
         remember(state, binding, journal, version, data)
         status = "historical_order_eligibility" if "result" in existing else "awaiting_order_eligibility"
+        report = existing.get("result")
+        if (action == "status" and isinstance(report, dict) and report.get("order_id")
+                and report["order_id"] == existing.get("order_id")
+                and report.get("tracking") in ("cancelled", "delivered", "failed")):
+            historical = {key: report[key] for key in ("order_id", "tracking", "observed_at") if key in report}
+            return administrative_result(binding, operation, status, **historical)
         return administrative_result(binding, operation, status)
     if journal["retired"]:
         raise ValueError("the original Oda shopping register was permanently retired")
@@ -420,8 +426,8 @@ def order_eligibility(state, binding, version, data, journal, operation, request
         stamp = cart.now()
         frame = {"frame_id": uuid.uuid4().hex, "plugin_id": plugin, "issued_at": stamp.isoformat(),
                  "expires_at": (stamp + timedelta(minutes=5)).isoformat(), "tools": [
-                     {"tool": tool, "arguments": arguments}, {"tool": "get_order", "arguments": arguments},
-                     {"tool": "get_delivery_addresses", "arguments": {}}],
+                     {"tool": "get_delivery_addresses", "arguments": {}}, {"tool": tool, "arguments": arguments},
+                     {"tool": "get_order", "arguments": arguments}],
                  "native_browser": {"action": "read_order_eligibility", "order_id": request["order_id"]}}
         reports[operation] = {"order_id": request["order_id"], "frame": frame, "revision": version + 1}
         journal["account"] = cart.account_fingerprint(request["authorized_addresses"], journal["ledger"]["key"])

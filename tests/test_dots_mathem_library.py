@@ -16,6 +16,7 @@ from clients import dots
 from core import HouseholdError
 import dots_mathem as native
 import dots_mathem_library as portable
+from dots_onboarding import mathem_readiness
 from test_dots_mathem import Host
 from test_meal_concierge_planner import recipe
 
@@ -74,6 +75,9 @@ class LibraryTests(unittest.TestCase):
         return self.run_at(self.home, "library-bind", {"library_file_id": self.file})
 
     def test_discovery_distinguishes_first_use_pending_cold_and_corrupt_registration(self):
+        missing = self.temp / "never-created"
+        self.assertEqual(portable.discovery(missing)["workspace_status"], "not_enrolled")
+        self.assertFalse(missing.exists())
         fresh = self.fresh("empty")
         self.assertEqual(portable.discovery(fresh)["call_command"], "init")
         self.assertEqual(portable.discovery(self.home)["call_command"], "call")
@@ -82,14 +86,131 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse((fresh / "native-mathem/config.json").exists())
         self.assertEqual(portable.discovery(fresh)["call_command"], "library-call")
         self.assertTrue(portable.discovery(fresh)["enrolled"])
+        other_build = {**self.build, "source_commit": "c" * 40}
+        self.assertEqual(portable.discovery(fresh, other_build)["library_status"], "original_build_required")
+        self.assertIsNone(portable.discovery(fresh, other_build)["call_command"])
         pointer = fresh / portable.POINTER
         header = native.read_record(pointer)
         del header["checkpoint"]
         pointer.write_bytes(dots.encoded(header))
         self.assertEqual(portable.discovery(fresh)["library_status"], "finish_or_recover_enrollment")
-        pointer.write_bytes(b"broken")
         self.assertEqual(portable.discovery(fresh)["call_command"], "library-bind")
-        self.assertFalse(portable.discovery(fresh)["enrolled"])
+
+    def test_damaged_pointer_directs_to_original_registration_in_a_clean_home(self):
+        bound = self.enroll()
+        pointer = self.home / portable.POINTER
+        header = native.read_record(pointer)
+        invalid_programs = (None, {}, "broken", {**header["program"], "source_commit": "broken"})
+        damaged_pointers = [b"invalid JSON", b"null", b"{}", dots.encoded({**header, "checkpoint": None})]
+        damaged_pointers.append(dots.encoded({key: value for key, value in header.items() if key != "program"}))
+        damaged_pointers.extend(dots.encoded({**header, "program": program}) for program in invalid_programs)
+        for damaged in damaged_pointers:
+            with self.subTest(damaged=damaged):
+                pointer.write_bytes(damaged)
+                status = portable.discovery(self.home, self.build)
+                self.assertEqual(status["library_status"], "restore_original_registration")
+                self.assertFalse(status["enrolled"])
+                self.assertIsNone(status["call_command"])
+                guidance = mathem_readiness(status)["connection_check"]["next_action"]
+                for detail in ("clean planning home", "original build", "library_file_id",
+                               "registration_file", "checkpoint_file"):
+                    self.assertIn(detail, guidance)
+                with patch.object(portable.library, "exchange", side_effect=AssertionError), \
+                        self.assertRaisesRegex(ValueError, "clean planning home"):
+                    self.enroll()
+                self.assertEqual(pointer.read_bytes(), damaged)
+        fresh = self.fresh("recovery")
+        checkpoint = fresh / "saved-checkpoint.json"
+        checkpoint.write_bytes(dots.encoded(bound["library_checkpoint"]))
+        with patch.dict(os.environ, HOME=str(fresh)):
+            recovered = self.run_at(fresh, "library-bind", {"library_file_id": self.file,
+                                  "registration_file": bound["registration_file"], "checkpoint_file": str(checkpoint),
+                                  "target_registry": str(fresh / ".meal-concierge-dots-targets")})
+        self.assertEqual(recovered["library_checkpoint"], bound["library_checkpoint"])
+        self.assertEqual(portable.discovery(fresh, self.build)["call_command"], "library-call")
+
+    def test_discovery_and_native_init_respect_the_library_marker_after_loss_of_local_pointer(self):
+        self.enroll()
+        marker = portable.marker(Path(self.config["target_registry"]), self.config)
+        claim = marker.read_bytes()
+        pointer = self.home / portable.POINTER
+        pointer.unlink()
+        status = portable.discovery(self.home, self.build)
+        self.assertEqual(status["library_status"], "restore_original_registration")
+        self.assertIsNone(status["call_command"])
+        self.assertFalse(status["enrolled"])
+        retry = Host()
+        retry.first = deepcopy(self.config)
+        with self.assertRaisesRegex(HouseholdError, "clean planning home") as stopped:
+            native.run(self.home, "init", retry, emit=retry.emit)
+        self.assertEqual(str(stopped.exception), status["next_action"])
+        self.assertEqual(retry.frames, [])
+        self.assertFalse(pointer.exists())
+        self.assertEqual(marker.read_bytes(), claim)
+
+    def test_workspace_discovery_checks_ownership_and_preserves_unpublished_or_missing_roots(self):
+        root = self.home / "native-mathem"
+        anchor = self.home / "native-mathem-enrollment.json"
+        original = anchor.read_bytes()
+        anchor.write_text("{}")
+        self.assertIsNone(portable.discovery(self.home)["call_command"])
+        self.assertEqual(anchor.read_bytes(), b"{}")
+        anchor.write_bytes(original)
+        root.rename(self.home / ".native-mathem-prepared")
+        interrupted = portable.discovery(self.home)
+        self.assertEqual(interrupted["workspace_status"], "finish_enrollment")
+        self.assertFalse(interrupted["enrolled"])
+        (self.home / ".native-mathem-prepared").rename(self.home / "original")
+        self.assertIsNone(portable.discovery(self.home)["call_command"])
+        self.assertFalse(root.exists())
+
+    def test_anchored_workspace_with_only_its_retained_key_cannot_bypass_the_original_library(self):
+        bound = self.enroll()
+        identifier = str(uuid.uuid4())
+        old = self.call(self.home, {"operation": "cart", "action": "get"}, identifier)
+        (self.home / portable.POINTER).unlink()
+        portable.marker(Path(self.config["target_registry"]), self.config).unlink()
+        for filename in ("native-meny-program.json", "dots-oda-recipe-source.json"):
+            (self.home / filename).write_bytes(b'{"fixture": true}')
+
+        def retained_files():
+            return {p.relative_to(self.home): hashlib.sha256(p.read_bytes()).digest()
+                    for p in self.home.rglob("*") if p.is_file()}
+
+        before = retained_files()
+        journal = self.version, self.data
+        host = Host()
+        status = portable.discovery(self.home, self.build)
+        self.assertEqual(status["library_status"], "restore_original_registration")
+        self.assertIsNone(status["call_command"])
+        with patch.object(portable.library, "exchange", side_effect=AssertionError):
+            for action, value in (("init", self.config), ("call", {"request_id": str(uuid.uuid4()),
+                                     "request": {"operation": "cart", "action": "get"}})):
+                host.first = value
+                with self.assertRaisesRegex(HouseholdError, "clean planning home"):
+                    native.run(self.home, action, host, emit=host.emit)
+            with self.assertRaisesRegex(ValueError, "clean planning home"):
+                self.run_at(self.home, "library-bind", {"library_file_id": "libfile_unrelated"}, host=host)
+        self.assertEqual(host.frames, [])
+        self.assertEqual(retained_files(), before)
+        self.assertEqual((self.version, self.data), journal)
+        fresh = self.fresh("recovered-original")
+        self.reopen(fresh, bound)
+        receipt = self.run_at(fresh, "library-receipt", {"request_id": identifier}, host=host)
+        self.assertTrue(receipt["historical"])
+        self.assertEqual(receipt["result"], old["result"])
+        self.assertEqual(host.frames, [])
+
+    def test_direct_receipt_read_remains_available_with_a_retained_library_key(self):
+        identifier = str(uuid.uuid4())
+        self.host.first = {"request_id": identifier, "request": {"operation": "cart", "action": "get"}}
+        recorded = native.run(self.home, "call", self.host, emit=self.host.emit)
+        portable.retain_key(self.home, b"k"*32)
+        host = Host()
+        host.first = {"request_id": identifier}
+        receipt = native.run(self.home, "receipt", host, emit=host.emit)
+        self.assertEqual(receipt, {**recorded, "historical": True})
+        self.assertEqual(host.frames, [])
 
     def reopen(self, home, bound):
         value = {"library_file_id": self.file, "registration_file": bound["registration_file"],
@@ -97,8 +218,77 @@ class LibraryTests(unittest.TestCase):
         with patch.dict(os.environ, HOME=str(home)):
             return self.run_at(home, "library-bind", value)
 
+    def test_cold_library_registration_rejects_new_account_before_reading_the_store(self):
+        home = self.fresh("restored")
+        self.reopen(home, self.enroll())
+        self.assertFalse((home / "native-mathem-enrollment.json").exists())
+        registry = home / ".meal-concierge-dots-targets"
+        claims = {p.name: p.read_bytes() for p in registry.iterdir()}
+        pointer = home / portable.POINTER
+        original = pointer.read_bytes()
+        other = Host()
+        other.address_id = 11
+        config = {**self.config, "plugin_id": "plugin_other", "target_registry": str(registry),
+                  "selected_address_id": other.address_id,
+                  "browser_binding": {**self.config["browser_binding"], "tab_id": "other-tab",
+                                      "account_sha256": "d"*64, "cart_context_sha256": "a"*64}}
+        for data in (original, b"broken"):
+            pointer.write_bytes(data)
+            other.first = config
+            with patch.dict(os.environ, HOME=str(home)), self.assertRaisesRegex(HouseholdError, "Library"):
+                native.run(home, "init", other, emit=other.emit)
+            self.assertEqual(other.frames, [])
+            self.assertEqual(pointer.read_bytes(), data)
+            self.assertEqual({p.name: p.read_bytes() for p in registry.iterdir()}, claims)
+            self.assertFalse((home / "native-mathem").exists())
+            self.assertFalse((home / "native-mathem-enrollment.json").exists())
+        pointer.write_bytes(original)
+        with patch.dict(os.environ, HOME=str(home)):
+            self.assertTrue(self.call(home, {"operation": "cart", "action": "get"})["ok"])
+
     def call(self, home, request, command_id=None, **kw):
         return self.run_at(home, "library-call", {"request_id": command_id or str(uuid.uuid4()), "request": request}, **kw)
+
+    def test_cold_restore_with_lost_pointer_detects_its_retained_registration_key(self):
+        bound = self.enroll()
+        home = self.fresh("restored")
+        recovered = self.reopen(home, bound)
+        pointer = home / portable.POINTER
+        pointer.unlink()
+        self.assertTrue(Path(recovered["registration_file"]).is_file())
+        self.assertFalse((home / "native-mathem").exists())
+        self.assertFalse((home / "native-mathem-enrollment.json").exists())
+        retry = Host()
+        retry.first = {**self.config, "plugin_id": "plugin_other", "target_registry": str(home / ".meal-concierge-dots-targets"),
+                       "browser_binding": {**self.config["browser_binding"], "account_sha256": "1"*64,
+                                           "cart_context_sha256": "2"*64, "tab_id": "different-account"}}
+        with patch.dict(os.environ, HOME=str(home)):
+            self.assertEqual(portable.discovery(home, self.build)["library_status"], "restore_original_registration")
+            with self.assertRaisesRegex(HouseholdError, "clean planning home"):
+                native.run(home, "init", retry, emit=retry.emit)
+            with self.assertRaisesRegex(ValueError, "clean planning home"):
+                self.call(home, {"operation": "status"}, host=retry)
+        self.assertEqual(retry.frames, [])
+        self.assertFalse(pointer.exists())
+        self.assertEqual(self.reopen(home, bound)["library_checkpoint"], bound["library_checkpoint"])
+
+    def test_fresh_home_checks_only_the_requested_cart_marker_before_provider_reads(self):
+        self.enroll()
+        home = self.fresh("new")
+        host = Host()
+        host.first = deepcopy(self.config)
+        self.assertEqual(portable.discovery(home, self.build)["workspace_status"], "not_enrolled")
+        with self.assertRaisesRegex(ValueError, "For first-time Library setup, use native-mathem library-bind"):
+            self.call(home, {"operation": "status"}, host=host)
+        with self.assertRaisesRegex(HouseholdError, "clean planning home"):
+            native.run(home, "init", host, emit=host.emit)
+        self.assertEqual(host.frames, [])
+        self.assertFalse((home / "native-mathem").exists())
+        host.first = {**self.config, "browser_binding": {**self.config["browser_binding"], "account_sha256": "1"*64,
+                                        "cart_context_sha256": "2"*64, "tab_id": "different-account"}}
+        self.assertTrue(native.run(home, "init", host, emit=host.emit)["ok"])
+        self.assertEqual([f.get("tool", f.get("operation")) for f in host.frames],
+                         ["get_delivery_addresses", "get_cart", "mathem_connect"])
 
     def test_entire_bank_asset_and_receipt_survive_new_scratch(self):
         photos = self.home / "native-mathem/state/recipe-assets"
@@ -179,6 +369,109 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(HouseholdError, "Library"):
             native.run(self.home, "call", self.host, emit=self.host.emit)
         self.assertEqual(self.enroll()["library_checkpoint"]["version"], 1)
+
+    def test_first_bind_retries_across_staged_key_pointer_and_retained_key_publication(self):
+        pointer, staged = self.home / portable.POINTER, self.home / portable.STAGED_KEY
+        frames = list(self.host.frames)
+
+        def lose_after(write):
+            def interrupt(*args, **kwargs):
+                write(*args, **kwargs)
+                raise TaskLost
+            return interrupt
+
+        with patch.object(portable, "publish_key", side_effect=TaskLost), self.assertRaises(TaskLost):
+            self.enroll()
+        self.assertFalse(staged.exists() or pointer.exists())
+        with patch.object(portable, "write_json", side_effect=TaskLost), self.assertRaises(TaskLost):
+            self.enroll()
+        original = portable.read_key(staged)
+        self.assertFalse(pointer.exists() or native.has_retained_library_key(self.home))
+        self.assertEqual(portable.discovery(self.home)["call_command"], "call")
+
+        with patch.object(portable, "write_json", side_effect=lose_after(portable.write_json)), self.assertRaises(TaskLost):
+            self.enroll()
+        binding = native.read_record(pointer)
+        self.assertEqual(binding["key_sha256"], portable.library.digest(original))
+        self.assertFalse(native.has_retained_library_key(self.home))
+        self.assertEqual(portable.discovery(self.home)["call_command"], "library-bind")
+        with patch.object(portable.library, "exchange", side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, "original Mathem file"):
+                self.run_at(self.home, "library-bind", {"library_file_id": "libfile_other"})
+            with self.assertRaisesRegex(ValueError, "finish native-mathem library-bind"):
+                self.call(self.home, {"operation": "status"})
+            staged.write_text("1" * 64)
+            with self.assertRaisesRegex(ValueError, "original Mathem registration"):
+                self.enroll()
+            self.assertIsNone(portable.discovery(self.home)["call_command"])
+            staged.write_text(original.hex())
+
+        with patch.object(portable, "retain_key", side_effect=lose_after(portable.retain_key)), self.assertRaises(TaskLost):
+            self.enroll()
+        self.assertEqual(portable.read_key(portable.key_path(self.home, binding)), original)
+        self.assertEqual(portable.discovery(self.home)["call_command"], "library-bind")
+        witness = portable.marker(Path(self.config["target_registry"]), self.config)
+        self.assertFalse(witness.exists())
+        self.assertEqual((self.version, self.data), (0, portable.SEED.encode()))
+        result = self.enroll()
+        self.assertEqual(result["registration_sha256"], binding["key_sha256"])
+        self.assertEqual(result["library_checkpoint"]["version"], 1)
+        self.assertEqual(self.enroll()["library_checkpoint"], result["library_checkpoint"])
+        self.assertFalse(staged.exists())
+        self.assertEqual(portable.discovery(self.home, self.build)["call_command"], "library-call")
+        self.host.first = deepcopy(self.config)
+        with self.assertRaisesRegex(HouseholdError, "open tools.native_mathem"):
+            native.run(self.home, "init", self.host, emit=self.host.emit)
+        self.assertEqual(self.host.frames, frames)
+
+    def test_process_death_on_each_key_link_leaves_only_the_returned_key_after_retry(self):
+        untouched = self.home / "owner-private-key.tmp"
+        untouched.write_bytes(b"synthetic unrelated file")
+        before = set(self.home.iterdir())
+        staged = self.home / portable.STAGED_KEY
+        temp = self.home / portable.KEY_TEMP
+        link = os.link
+        for final, after_link in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(final=final, after_link=after_link):
+                pid = os.fork()
+                if pid == 0:
+                    def interrupt(src, dst, **options):
+                        destination = Path(dst)
+                        if destination.parent == self.home and (
+                                destination.name.startswith("mathem-shopping-") if final else destination == staged):
+                            if after_link:
+                                link(src, dst, **options)
+                            os._exit(72)
+                        return link(src, dst, **options)
+
+                    def check_read(frame):
+                        if frame["kind"] != "read_current_library_file":
+                            os._exit(73)
+
+                    try:
+                        self.hook = check_read
+                        with patch.object(portable.os, "link", interrupt), patch.object(self.host, "emit", side_effect=AssertionError):
+                            self.enroll()
+                    finally:
+                        os._exit(74)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 72)
+                self.assertEqual(temp.stat().st_mode & 0o777, 0o600)
+                if not final and not after_link:
+                    # The same temporary name may also survive an interrupted first write.
+                    temp.write_bytes(b"partial")
+                if after_link:
+                    durable = portable.key_path(self.home, native.read_record(self.home / portable.POINTER)) if final else staged
+                    self.assertTrue(temp.samefile(durable))
+        frames = list(self.host.frames)
+        bound = self.enroll()
+        self.assertEqual(bound["library_checkpoint"]["version"], 1)
+        self.assertEqual(self.enroll()["library_checkpoint"], bound["library_checkpoint"])
+        final = Path(bound["registration_file"])
+        self.assertEqual(portable.library.digest(portable.read_key(final)), bound["registration_sha256"])
+        self.assertEqual(set(self.home.iterdir()) - before, {final, self.home / portable.POINTER, self.home / ".mathem-library.lock"})
+        self.assertEqual(untouched.read_bytes(), b"synthetic unrelated file")
+        self.assertEqual(self.host.frames, frames)
 
     def test_lost_process_preserves_guard_and_original_action_across_tasks(self):
         bound = self.enroll()
@@ -426,6 +719,20 @@ class LibraryTests(unittest.TestCase):
             self.call(self.home, {"operation": "cart", "action": "get"})
         with self.assertRaisesRegex(ValueError, "retired Mathem build"):
             self.run_at(self.home, "library-upgrade", args)
+
+    def test_first_mathem_library_program_shape_can_upgrade_in_its_original_home(self):
+        enrolled = self.enroll()
+        binding = native.read_record(self.home / portable.POINTER)
+        self.assertEqual(binding["program"], {"source_commit": "a"*40, "source_sha256": "b"*64,
+                                             "dependencies_sha256": "d"*64, "python": "3.12.12", "interface_version": 1})
+        checkpoint = self.temp / "checkpoint.json"
+        checkpoint.write_bytes(dots.encoded(enrolled["library_checkpoint"]))
+        with patch.dict(self.build, source_commit="8"*40):
+            self.assertEqual(portable.discovery(self.home, self.build)["library_status"], "original_build_required")
+            upgraded = self.run_at(self.home, "library-upgrade", {"library_file_id": self.file,
+                                   "registration_file": enrolled["registration_file"], "checkpoint_file": str(checkpoint)})
+            self.assertEqual(upgraded["previous_program_commit"], "a"*40)
+            self.assertEqual(portable.discovery(self.home, self.build)["call_command"], "library-call")
 
     def test_current_build_can_recover_original_paid_checkout_without_old_install(self):
         fixture, host, bound, confirm = self.prepare_checkout()
