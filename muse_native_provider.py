@@ -184,6 +184,7 @@ def native_delivery_price(label):
 
 
 class MuseNativeReadProvider:
+    delivery_option_ref_prefix = "oda-native:"
     provider, label = "oda", "Oda"
 
     def __init__(self, operation_directory, task_id, *, accepted_account=None):
@@ -386,7 +387,8 @@ class MuseNativeReadProvider:
         requested = arguments.get("delivery_date")
         visible_slots = [slot for slot in slots if requested is None
                          or datetime.fromisoformat(slot["start_at"]).date().isoformat() == requested]
-        return {"slots": visible_slots, "display": {s["slot_ref"]: displays[s["slot_ref"]] for s in visible_slots},
+        return {"provider": "oda", "delivery_date": requested,
+                "slots": visible_slots, "display": {s["slot_ref"]: displays[s["slot_ref"]] for s in visible_slots},
                 "native_slot_observations": {s["slot_ref"]: provenance[s["slot_ref"]] for s in visible_slots},
                 "unavailable_cells": unavailable,
                 "availability": {"date": requested, "selectable": len(visible_slots), "scope": "rendered_picker_section"}}

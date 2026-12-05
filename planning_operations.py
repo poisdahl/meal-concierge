@@ -1590,7 +1590,7 @@ class PlanningOperations:
                 scale_recipe(recipe, request.get("portions"))
             except RecipeError as exc:
                 materialization_error = str(exc)
-            if problem := recipe_provider_problem(recipe, self.provider):
+            if problem := recipe_provider_problem(recipe, self.recipe_provider):
                 materialization_error = problem
             supplied_facts = deepcopy(raw.get("facts", {})) if isinstance(raw, Mapping) else {}
             resolved.append({

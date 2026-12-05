@@ -1,0 +1,246 @@
+"""Synthetic Dots enrollment, published recipe detail, planning and shopping-list handoff."""
+from argparse import Namespace
+from contextlib import nullcontext
+from datetime import datetime, timezone
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import build_identity
+from core import StateStore
+import dots_oda_recipes
+import foreground
+import hosted_oda
+import hosted_oda_menu
+import install
+import service
+import test_meal_concierge_retailer_recipes as retailer
+
+
+class DotsOdaRecipesTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.build = {"format": 1, "identity_status": "recorded", "source_commit": "a"*40, "source_sha256": "b"*64,
+                      "installed_runtime_sha256": "c"*64, "source_modified": False}
+        self.plugin = "plugin_guest-test"
+        self.plan, self.plan_release = self.install_home("weekly planner", "none")
+        self.shop, self.shop_release = self.install_home("My Oda household", "oda")
+        self.fixture = retailer.RetailerPublicDetailTests()
+        self.enterContext(patch.object(service, "BUILD_IDENTITY", self.build))
+        self.enterContext(patch.object(install, "data_ownership", side_effect=lambda _: nullcontext()))
+        self.enterContext(patch("runtime_rollback.note_runtime_open"))
+
+    def install_home(self, name, provider):
+        home = self.root / name
+        state, program = home / "state", self.root / (name + "-program")
+        state.mkdir(parents=True, mode=0o700)
+        home.chmod(0o700)
+        release = program / "release"
+        release.mkdir(parents=True)
+        (release / "venv").mkdir()
+        (program / "current").symlink_to(release)
+        install.write_json(program / "owner.json", {"home": str(home)})
+        install.write_json(release / build_identity.MANIFEST, self.build)
+        meta = {"manager": "external", "home": str(home), "code_root": str(program), "release": str(release),
+                "runtime_identity": self.build, "paths": {"state": str(state), "config": str(home / "config.json"),
+                                                          "socket": str(home / "s.sock")}}
+        settings = {"household": name, "provider": provider}
+        if provider == "oda":
+            settings["hosted_oda_plugin"] = meta["hosted_oda_plugin"] = self.plugin
+        install.write_json(home / "runtime.json", meta)
+        install.write_json(home / "config.json", settings)
+        StateStore(state, settings)
+        from recipes import RecipeStore
+        RecipeStore(state / "recipes.sqlite3", name).search(limit=1)
+        return home, release
+
+    def execute(self, home, release, action, body=None, **params):
+        options = Namespace(action=action, home=home, image_output=None, delivery_output=None,
+                            request_id=params.pop("request_id", str(uuid.uuid4())), **params)
+        with (patch.object(foreground, "SOURCE", release), patch("sys.prefix", str(release / "venv")),
+              patch("sys.stdin", new=type("Input", (), {"buffer": io.BytesIO(json.dumps(body).encode())})())):
+            return foreground.execute(options)[0]
+
+    def call(self, op, action, **fields):
+        return self.execute(self.plan, self.plan_release, "call",
+                            {"operation": op, "action": action, "response_view": "full", **fields})
+
+    def read_shop(self, request, result, *, home=None, release=None):
+        home, release = home or self.shop, release or self.shop_release
+        identifier = str(uuid.uuid4())
+        pending = self.execute(home, release, "call", request, request_id=identifier)
+        frame = pending["hosted_request"]
+        reply = {k: frame[k] for k in ("read_id", "plugin_id", "tool", "arguments")}
+        reply.update(observed_at=datetime.now(timezone.utc).isoformat())
+        reply[frame["reply_result_field"]] = result
+        ending = self.execute(home, release, "complete-hosted", reply, request_id=identifier)
+        self.assertTrue(ending["ok"], ending)
+        return identifier, ending["result"]
+
+    def cart_receipt(self, **locations):
+        breakdown = dict.fromkeys(hosted_oda.BREAKDOWN_FIELDS, "0.00")
+        return self.read_shop(hosted_oda.CART_REQUEST, {"groups": [], "productQuantityCount": 0, "totalGrossAmount": "0.00",
+                              "totalBreakdown": breakdown, "url": "https://oda.com/no/cart/"}, **locations)[0]
+
+    def bind(self, receipt, enable, hosted=None):
+        return self.execute(self.plan, self.plan_release, "oda-recipes-bind", hosted_home=hosted or self.shop,
+                            receipt=receipt, enable_recipes=enable)
+
+    def search(self, sources=None, *, query="middag"):
+        sources = sources or [self.fixture.source("oda")]
+        return self.read_shop({"operation": "catalog", "action": "recipes", "query": query, "limit": len(sources)}, {
+            "hasMore": False, "recipes": [{"id": int(s["source"]["external_id"]), "title": s["name"],
+                                           "url": s["source"]["url"]} for s in sources]})
+
+    def test_mixed_exact_refs_reopen_as_measured_list_and_feed_oda_shopping(self):
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda"})
+        self.call("setup", "apply", keep_current=True)
+        self.assertTrue(self.bind(self.cart_receipt(), True)["recipe_source_enabled"])
+        self.assertEqual(self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]["status"], "verified")
+        originals = [{"name": f"Fixture dinner {i}", "source": {"external_id": str(i),
+                      "url": f"https://oda.com/no/recipes/{i}-fixture/"}} for i in range(101, 107)]
+        search, page = self.search(originals)
+        refs = self.call("recipes", "oda_candidates", receipt=search, catalog=page)
+        self.assertTrue(refs["ok"], refs)
+        self.assertFalse(refs["result"]["exhausted"])
+        self.assertIsNone(refs["result"]["next_cursor"])
+        cached = self.call("recipes", "discover", source="oda", query="middag", projection="summary",
+                           limit=len(originals))
+        self.assertEqual([r["discovery_ref"] for r in cached["result"]["recipes"]],
+                         [r["discovery_ref"] for r in refs["result"]["candidates"]])
+        details = []
+        for card, source in zip(refs["result"]["candidates"], originals, strict=True):
+            with patch("retailer_recipes._fetch_retail_webpage",
+                       return_value=self.fixture.fetched(source, ingredients=["200 g ris"])):
+                detail = self.call("recipes", "detail", discovery_ref=card["discovery_ref"])["result"]
+            self.assertEqual(detail["recipe"]["source_provider"], "oda")
+            self.assertEqual(detail["recipe"]["source"]["url"], source["source"]["url"])
+            details.append(detail)
+        url = "https://www.matprat.no/fixture-independent/"
+        published = self.fixture.response({"name": "Independent dinner", "source": {"url": url}},
+                                          yield_text="4 porsjoner", ingredients=["100 g ris"])
+        published.update(requires_interpretation=False, source_sha256="d"*64)
+        with patch("recipe_operations.fetch_public_webpage", return_value=published):
+            independent = self.call("recipes", "import", source_kind="url", url=url, storage_decision={
+                "storage": "full", "basis": "private_use", "evidence": "Synthetic authored test material for this household."})["result"]
+        plan = self.call("menu", "plan", planner_input={"selection_mode": "agent", "days": list(range(1, 8)), "portions": 2,
+                    "candidates": [{"discovery_ref": row["discovery_ref"]} for row in [*details, independent]]})["result"]["plan"]
+        self.assertEqual(plan["status"], "planned", plan)
+        saved = self.call("menu", "save", planner_ref=plan["save_ref"])["result"]["menu"]
+        self.assertEqual(self.call("menu", "get")["result"]["menu"]["menu_id"], saved["menu_id"])
+        rows = self.call("shopping_list", "get")["result"]["items"]
+        self.assertEqual([(row["item"], row["display_amount"]) for row in rows], [("ris", "650 g")])
+        state = StateStore(self.plan / "state", {"provider": "none", "household": self.plan.name}).read()
+        source = hosted_oda_menu.menu_source(state, str(self.plan))
+        self.assertEqual(source["requirements"][0]["quantity"], {"numerator": 650, "denominator": 1})
+        self.assertEqual(state["provider"], "none")
+        self.shop.rename(self.root / "offline-shop")
+        self.assertEqual(self.call("menu", "get")["result"]["menu"]["menu_id"], saved["menu_id"])
+        self.assertEqual(self.call("shopping_list", "get")["result"]["items"], rows)
+        self.assertFalse(self.call("recipes", "oda_candidates", receipt=search, catalog=page)["ok"])
+
+    def test_only_original_paired_receipts_and_enabled_source_can_be_used(self):
+        search, page = self.search()
+        self.assertFalse(self.call("recipes", "oda_candidates", receipt=search, catalog=page)["ok"])
+        with self.assertRaisesRegex(ValueError, "original Oda receipt"):
+            self.bind(search, True)
+        cart = self.cart_receipt()
+        self.assertFalse(self.bind(cart, False)["recipe_source_enabled"])
+        self.assertFalse(self.call("recipes", "oda_candidates", receipt=search, catalog=page)["ok"])
+        self.bind(cart, True)
+        self.assertFalse(self.call("recipes", "oda_candidates", receipt=search, catalog={**page, "query":"different"})["ok"])
+        other, release = self.install_home("second Oda household", "oda")
+        wrong = self.cart_receipt(home=other, release=release)
+        with self.assertRaisesRegex(ValueError, "household changed"):
+            self.bind(wrong, True, other)
+        self.assertFalse(self.call("recipes", "oda_candidates", receipt=wrong, catalog=page)["ok"])
+        current = self.call("setup", "show")["result"]["current"]["recipe_sources"]
+        self.call("setup", "apply", keep_current=False, changes={"recipe_sources": {**current, "oda": False}})
+        self.assertFalse(self.bind(cart, False)["recipe_source_enabled"])
+        self.assertFalse(self.call("recipes", "oda_candidates", receipt=search, catalog=page)["ok"])
+
+        self.bind(cart, True)
+        selected = self.call("setup", "apply", keep_current=False, changes={"store_choice": "mathem"})
+        self.assertTrue(selected["ok"], selected)
+        self.assertFalse(self.call("recipes", "oda_candidates", receipt=search, catalog=page)["ok"])
+        with self.assertRaisesRegex(ValueError, "choose Oda"):
+            self.bind(cart, True)
+
+    def test_explicit_no_store_suspends_legacy_pair_until_oda_is_selected_again(self):
+        cart = self.cart_receipt()
+        # A legacy planning home has never answered the store question.
+        self.bind(cart, True)
+        receipt, page = self.search()
+        self.assertTrue(self.call("recipes", "oda_candidates", receipt=receipt, catalog=page)["ok"])
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "none"})
+        self.call("setup", "apply", keep_current=True)
+        self.assertFalse(self.call("recipes", "oda_candidates", receipt=receipt, catalog=page)["ok"])
+        stopped = self.call("recipes", "discover", source="oda", query="middag", projection="summary")["result"]
+        self.assertEqual(stopped["sources"][0]["status"], "ineligible")
+        with self.assertRaisesRegex(ValueError, "choose Oda"):
+            self.bind(cart, True)
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda"})
+        self.assertTrue(self.call("recipes", "oda_candidates", receipt=receipt, catalog=page)["ok"])
+
+    def test_discovery_keeps_latest_verified_query_and_reports_its_historical_origin(self):
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda"})
+        self.call("setup", "apply", keep_current=True)
+        self.bind(self.cart_receipt(), True)
+        query = "Published recipe outside the default planning queries"
+        old_receipt, old_page = self.search(query=query)
+        fresh_source = {"name": "New dinner", "source": {"external_id": "109", "url": "https://oda.com/no/recipes/109-new-dinner/"}}
+        fresh_receipt, fresh_page = self.search([fresh_source], query=query)
+        fresh = self.call("recipes", "oda_candidates", receipt=fresh_receipt, catalog=fresh_page)["result"]
+        same = self.call("recipes", "oda_candidates", receipt=fresh_receipt, catalog=fresh_page)["result"]
+        self.assertEqual(same["candidates"], fresh["candidates"])
+        self.assertFalse(self.call("recipes", "oda_candidates", receipt=old_receipt, catalog=old_page)["ok"])
+        for projection in ("full", "summary"):
+            result = self.call("recipes", "discover", source="oda", query=query, projection=projection)["result"]
+            row = next(s for s in result["sources"] if s["source"] == "oda")
+            self.assertEqual(row["catalog_evidence"], {"scope": "historical_hosted_oda_recipe_search",
+                             "request_id": fresh_receipt, "observed_at": fresh["original_observed_at"]})
+            self.assertEqual(result["recipes"][0]["discovery_ref"], fresh["candidates"][0]["discovery_ref"])
+        with patch("retailer_recipes._fetch_retail_webpage", return_value=self.fixture.fetched(fresh_source, ingredients=["200 g ris"])):
+            ranked = self.call("menu", "plan", planner_input={"days": [1], "portions": 2})["result"]["plan"]
+        oda = next(source for source in ranked["discovery"]["sources"] if source["source"] == "oda")
+        self.assertEqual(oda["catalog_evidence"][query]["request_id"], fresh_receipt)
+        self.assertEqual(oda["discovered"], 1)
+        self.assertEqual(oda["pages"], 1)
+        self.assertFalse(ranked["discovery"]["ai_fallback_eligible"])
+        with patch.object(dots_oda_recipes, "MAX_PAGES", 2):
+            for query in ("suppe", "bønner"):
+                receipt, page = self.search(query=query)
+                self.assertTrue(self.call("recipes", "oda_candidates", receipt=receipt, catalog=page)["ok"])
+            # A late replay cannot reinsert an older version even after query eviction.
+            self.assertFalse(self.call("recipes", "oda_candidates", receipt=old_receipt, catalog=old_page)["ok"])
+        store = StateStore(self.plan / "state", {"provider": "none", "household": self.plan.name})
+        with store.locked() as saved:
+            saved[dots_oda_recipes.PAGES]["pages"][-1]["catalog"]["recipes"][0]["title"] = "Changed after restore"
+        rejected = self.call("recipes", "discover", source="oda", query="bønner", projection="summary")["result"]
+        self.assertEqual(rejected["sources"][0]["status"], "unavailable")
+
+    def test_public_oda_url_numeric_portions_and_foreign_provider_remain_distinct(self):
+        self.bind(self.cart_receipt(), True)
+        for provider in ("oda", "mathem"):
+            source = self.fixture.source(provider)
+            url = source["source"]["url"]
+            published = self.fixture.response(source, yield_text="4", ingredients=["200 g ris"])
+            with patch("recipe_operations.fetch_public_webpage", return_value=published):
+                result = self.call("recipes", "import", source_kind="url", url=url, storage_decision={
+                    "storage": "full", "basis": "private_use", "evidence": "Source was supplied for this private test."})
+            if provider == "oda":
+                self.assertTrue(result["ok"], result)
+                recipe = result["result"]["recipe"]
+                self.assertEqual(recipe["portions"], 4)
+                self.assertEqual(recipe["source_provider"], "oda")
+                self.assertEqual(recipe["portions_evidence"]["basis"], "source")
+            else:
+                self.assertFalse(result["ok"])
+                self.assertIn("requires MATHEM", result["error"])

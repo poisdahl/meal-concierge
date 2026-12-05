@@ -36,6 +36,8 @@ def begin(value, account):
         payment["owner_handoff"] = True
     if value["action"] == "begin_saved_card_checkout":
         payment = {"payment_method": "saved_card", "native_saved_card": True}
+        if "card_last4" in value:
+            payment["card_last4"] = value["card_last4"]
     elif value["action"] == "begin_vipps_checkout":
         payment = {"payment_method": "vipps", "native_vipps": True, "maximum_payable_ore": value["maximum_payable_ore"]}
     return {"account": account, "status": "delivery_read", "delivery": {
@@ -73,6 +75,11 @@ def frame(record, *, last_read=None, cutoff=None):
         tools.append({"tool": "get_orders", "arguments": checkout.ORDERS_ARGUMENTS})
     if checkout.native_method(delivery):
         return {**common, "tools": tools, "native_browser": checkout.review_request(record)}
+    if delivery.get("payment_method"):
+        common["checkout_route"] = (
+            "Private owner-completion fallback. Reconcile this original handoff before another submission."
+            if delivery.get("owner_handoff") else
+            "Cart-link review only. For an authorized purchase use the native saved-card or Vipps checkout when available.")
     return {**common, "tools": tools}
 
 
@@ -252,6 +259,7 @@ def observe(record, value, key):
             record["status"] = "checkout_handoff"
             delivery["handoff"] = {"url": view["cart_url"], "requested_payment_method": payment,
                                    "approval": "complete_in_shop" if delivery.get("owner_handoff") else "review_only",
+                                   "checkout_path": "journaled_owner_handoff" if delivery.get("owner_handoff") else "cart_link_only",
                                    "payment_status": "unverified",
                                    "amount_scope": "attached_app_cart_only", "browser_checkout_review": "required"}
             if delivery.get("owner_handoff"):

@@ -273,6 +273,63 @@ class HostedOdaMenuTests(unittest.TestCase):
         self.step("observe_menu_search", **self.reads(first, data=baseline))
         return self.step("select_menu", choices=self.choices)
 
+    def test_compare_reserved_grouped_cart_reports_coverage_and_preserves_delivery(self):
+        request = {**{key: self.source[key] for key in ("menu_ref", "list_ref", "stock_ref")},
+                   "planning_home": str(self.home), "mode": "compare", "authorized_addresses": self.addresses}
+        first = self.step("begin_menu", **request)
+        self.assertEqual([tool["tool"] for tool in first["hosted_request"]["tools"]],
+                         ["get_delivery_addresses", "product_search", "get_cart"])
+        data = cart_data({TOMATO: 2, OATS: 2}, grouped=True)
+        tomato, oats = data["groups"][0]["items"]
+        one = {**tomato, "quantity": 1, "totalGrossAmount": amount(TOMATO_PRICE)}
+        data["groups"][0]["items"] = [one, oats]
+        equivalent = deepcopy(one)
+        equivalent["product"]["price"] = str(Decimal(one["product"]["price"]).normalize())
+        data["groups"].append({"items": [equivalent]})
+        data["deliverySlot"] = {"id": 3, "name": "Monday"}
+        for key in ("price", "description"):
+            conflict = deepcopy(data)
+            conflict["groups"][1]["items"][0]["product"][key] = "15.00" if key == "price" else "different"
+            with self.assertRaisesRegex(ValueError, "inconsistent observations"):
+                self.step("observe_menu_search", **self.reads(first, data=conflict))
+        original = deepcopy(data)
+        self.step("observe_menu_search", **self.reads(first, data=data))
+        result = self.step("select_menu", choices=self.choices)
+        self.assertEqual(result["cart_evidence_scope"], "menu_cart_comparison")
+        self.assertFalse(result["dispatch"])
+        self.assertNotIn("review_digest", result)
+        self.assertTrue(result["delivery_slot_selected"])
+        quote = result["quote"]
+        self.assertEqual(quote["additional_merchandise_ore"], PASTA_PRICE)
+        self.assertEqual([(row["product_id"], row["quantity"]) for row in quote["other_cart_items"]], [(OATS, 2)])
+        self.assertEqual(data, original)
+        self.assertEqual(self.step("begin_menu", **request), result)
+        for action, fields in (("add", {}), ("approve_menu", {"review_digest": "invented"})):
+            with self.assertRaises(ValueError):
+                self.step(action, **fields)
+        with self.assertRaisesRegex(ValueError, "different saved menu"):
+            self.begin("keep", preserve_existing=True)
+        original_id = self.identifier
+        self.identifier = str(uuid.uuid4())
+        with self.assertRaises(ValueError):
+            self.step("restore_menu", applied_operation_id=original_id)
+        write_mode = self.begin("keep", preserve_existing=True)
+        with self.assertRaisesRegex(ValueError, "unreserved"):
+            self.step("observe_menu_search", **self.reads(write_mode, data=data))
+
+    def test_comparison_keeps_cart_line_price_and_quotes_only_missing_packages_at_search_price(self):
+        data = cart_data({TOMATO: 1}, tomato_price=TOMATO_PRICE - 20)
+        del data["groups"][0]["items"][0]["product"]["price"]
+        baseline_subtotal = TOMATO_PRICE
+        data["totalBreakdown"].update(subtotal=amount(baseline_subtotal), productDiscounts="-0.20")
+        first = self.step("begin_menu", **{key: self.source[key] for key in ("menu_ref", "list_ref", "stock_ref")},
+                          planning_home=str(self.home), mode="compare", authorized_addresses=self.addresses)
+        self.step("observe_menu_search", **self.reads(first, data=data))
+        quote = self.step("select_menu", choices=self.choices)["quote"]
+        self.assertEqual(quote["additional_merchandise_ore"], TOMATO_PRICE + PASTA_PRICE)
+        self.assertEqual(quote["cart_line_sum_ore"], TOMATO_PRICE - 20)
+        self.assertEqual(quote["resulting_merchandise_ore"], baseline_subtotal + TOMATO_PRICE + PASTA_PRICE)
+
     def pre_add_existing(self, baseline):
         review = self.review_existing(baseline)
         fresh = self.step("approve_menu", review_digest=review["review_digest"])

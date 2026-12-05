@@ -46,6 +46,13 @@ MAX_INTERNAL_DISCOVERY_ROWS = 200
 
 
 class RecipeOperations:
+
+    @property
+    def recipe_provider(self):
+        """A Dot can use a verified recipe source without a local shopping provider."""
+        linked = getattr(self, "planning_recipe_source", None)
+        return "oda" if linked and linked.enabled else self.provider
+
     def _require_legacy_recipe_operation(self, idempotency_key):
         if self.recipes.library_operation_for_idempotency(idempotency_key) is None:
             raise RecipeLibraryError("external libraries are import sources; new recipe changes belong in the builtin bank")
@@ -156,6 +163,13 @@ class RecipeOperations:
                     # Native JSON-LD identity is exact; page position distinguishes
                     # recipes where the publisher supplies no identifier.
                     source = result["candidate"]["source"]
+                    if (getattr(self, "planning_recipe_source", None) and self.recipe_provider == "oda"
+                            and len(page["recipes"]) == 1 and not page.get("incomplete_recipes")
+                            and source.get("url") == request["url"]):
+                        from retailer_recipes import retail_person_servings, retail_recipe_id
+
+                        if retail_recipe_id(request["url"], "oda"):
+                            retail_person_servings(result["candidate"], "oda")
                     identity = self._import_identity("public", normalize_source_url(request["url"]), source.get("external_id") or index)
             elif kind == "library":
                 if any(request.get(key) is not None for key in ("url", "transcript", "interpretation")):
@@ -286,7 +300,7 @@ class RecipeOperations:
         return {"image_status": "available", "image": image, "content_type": "image/jpeg", "bytes": len(body), "image_base64": base64.b64encode(body).decode("ascii")}
 
     def _recipe_provider_eligibility(self, recipe: Mapping[str, Any]) -> dict[str, Any]:
-        problem = recipe_provider_problem(recipe, self.provider)
+        problem = recipe_provider_problem(recipe, self.recipe_provider)
         try:
             required = recipe_source_provider(recipe)
         except RecipeError:
@@ -294,7 +308,7 @@ class RecipeOperations:
         return {"eligible": problem is None, "required_provider": required, "reason": problem}
 
     def _require_recipe_provider(self, recipe: Mapping[str, Any]) -> None:
-        if problem := recipe_provider_problem(recipe, self.provider):
+        if problem := recipe_provider_problem(recipe, self.recipe_provider):
             raise RecipeError(problem)
 
     def _require_menu_provider(self, menu: Any) -> None:
@@ -504,9 +518,11 @@ class RecipeOperations:
                          "enabled": sources["internal"], "switch": "internal",
                          "recipes": None if counts is None else counts.get(group, 0),
                          "installed": None if counts is None else group in counts})
-        if self.provider in {"oda", "meny", "mathem"}:
-            rows.append({"id": "store", "label": f"{self.provider.upper()} recipes", "kind": "store",
-                         "enabled": sources[self.provider], "switch": self.provider})
+        linked = getattr(self, "planning_recipe_source", None)
+        store = "oda" if linked and linked.eligible else self.provider
+        if store in {"oda", "meny", "mathem"}:
+            rows.append({"id": "store", "label": f"{store.upper()} recipes", "kind": "store",
+                         "enabled": sources[store], "switch": store})
         rows.append({"id": "web", "label": "Recipe websites", "kind": "web", "enabled": web["enabled"],
                      "sites": [site["name"] for site in web["sites"] if site["enabled"]],
                      "sites_off": [site["name"] for site in web["sites"] if not site["enabled"]],
@@ -540,7 +556,7 @@ class RecipeOperations:
                     recipe.pop(field, None)
                 recipe["usage"] = self._usage_summary(state, recipe["recipe_key"], week)
                 if (recipe["status"] != "archived" and recipe["usage"]["eligible"]
-                        and recipe_provider_problem(recipe, self.provider) is None):
+                        and recipe_provider_problem(recipe, self.recipe_provider) is None):
                     results.append(recipe)
                     positions.append(offset)
                 if len(results) >= limit:
@@ -556,11 +572,13 @@ class RecipeOperations:
         return provider_recipe_candidates(provider, response, limit)
 
     def _provider_recipe_search(self, provider, query, limit, *, page=1, deadline=None):
-        if provider != self.provider:
+        if provider != self.recipe_provider:
             return {"recipes": []}
+        if provider != self.provider:
+            return self.planning_recipe_source.search(query, limit, page)
         if not query:
             return {"recipes": []}
-        client = self.provider_client if provider == self.provider else self.email_provider_clients.get(provider)
+        client = self.provider_client
         if client is None:
             raise HouseholdError(f"{provider.upper()} recipe source has no configured provider session")
         arguments = {"query": query, "page": page, "size": limit}
@@ -598,7 +616,7 @@ class RecipeOperations:
             return {"candidates": [compact_candidate(row, {"recipe_ref": {"id": row["id"], "revision": row["revision"]}})
                                    for row in rows[:limit]],
                     "next_cursor": next_cursor, "exhausted": next_cursor is None}
-        if source not in {"oda", "meny", "mathem"} or source != self.provider:
+        if source not in {"oda", "meny", "mathem"} or source != self.recipe_provider:
             return {"candidates": [], "status": "unavailable"}
         if source == "meny" and cursor is not None:
             return {"candidates": [], "status": "search_limit"}
@@ -624,8 +642,8 @@ class RecipeOperations:
             has_more = None
         next_cursor = ({"provider": source, "query": query, "page": page + 1, "size": limit}
                        if has_more is True and page < 50 else None)
-        return {"candidates": summaries, "next_cursor": next_cursor,
-                "exhausted": has_more is False}
+        return {"candidates": summaries, "next_cursor": next_cursor, "exhausted": has_more is False,
+                **({"catalog_evidence": response["catalog_evidence"]} if source != self.provider else {})}
 
     def _compact_discovery(self, request):
         source = request.get("source") or "internal"
@@ -636,7 +654,7 @@ class RecipeOperations:
             raise RecipeError("recipe query must be at most 200 characters")
         state = self.store.read()
         enabled = state["profile"]["recipes"]["sources"].get(source, False)
-        if not enabled or source != "internal" and source != self.provider:
+        if not enabled or source != "internal" and source != self.recipe_provider:
             return {"recipes": [], "sources": [{"source": source, "status": "disabled" if not enabled else "ineligible"}], "next_cursor": None}
         limit = bounded_limit(request.get("limit"), default=20)
         if limit > 20:
@@ -660,7 +678,8 @@ class RecipeOperations:
             if preference != "normal":
                 candidate["source_preference"] = preference
         return {"recipes": page["candidates"], "next_cursor": page.get("next_cursor"),
-                "sources": [{"source": source, "status": page.get("status", "ready" if page["candidates"] else "empty" if page.get("exhausted") else "search_limit")}],
+                "sources": [{"source": source, "status": page.get("status", "ready" if page["candidates"] else "empty" if page.get("exhausted") else "search_limit"),
+                             **({"catalog_evidence": page["catalog_evidence"]} if "catalog_evidence" in page else {})}],
                 "exhausted": page.get("exhausted", False), "projection": "summary",
                 **({"bank_status_scope": "active and draft for browsing; ranked planning uses active revisions only"} if source == "internal" else {}),
                 # Present on every page so the choice between sources follows the household's saved wish.
@@ -680,6 +699,7 @@ class RecipeOperations:
         raise RecipeError("cached recipe conversion work limit; resolve the exact returned version")
 
     def _collect_planner_candidates(self, request, state, *, web_candidates=None, web_result=None):
+        from planner import request_days
         web_settings = state["profile"]["recipes"]["web_search"]
         effective_settings = web_settings
         if web_candidates is not None and (not isinstance(web_candidates, list) or len(web_candidates) > 8):
@@ -713,7 +733,7 @@ class RecipeOperations:
         # do not disable installed data or require an upstream network session.
         queries = {"internal": [""] if settings.get("internal") else None}
         for source in ("oda", "meny", "mathem"):
-            queries[source] = context_queries(state["profile"], source) if settings.get(source) and source == self.provider else None
+            queries[source] = context_queries(state["profile"], source) if settings.get(source) and source == self.recipe_provider else None
         available = request.get("available_ingredients") or []
         if available:
             # The ordinary query receives a turn before additional stock names
@@ -722,6 +742,8 @@ class RecipeOperations:
             for source, values in queries.items():
                 if values is not None:
                     queries[source] = list(dict.fromkeys([names[0], values[0], *names[1:], *values[1:]]))[:6]
+        if queries["oda"] is not None and self.provider != "oda":
+            queries["oda"] = self.planning_recipe_source.selection_queries(queries["oda"])
         history = self._planner_history_index(state)
         web_active = effective_settings["enabled"] and (effective_settings["broad"] or any(site["enabled"] for site in effective_settings["sites"]))
         queries["web"] = [""] if web_active else None
@@ -729,7 +751,7 @@ class RecipeOperations:
         # Same request and usage history give the same window. A different
         # planning week or saved meal history rotates uniformly distributed bank
         # IDs within each source preference tier, preserving bounded pagination.
-        rotation = {"dates": request["dates"], "week": request.get("week"),
+        rotation = {"dates": request_days(request), "week": request.get("week"),
                     "menus": sorted((state.get("recipe_usage") or {}).keys())}
         pivot = "rec_" + hashlib.sha256(canonical(rotation).encode()).hexdigest()[:24]
         def fetch_page(source, query, cursor, limit, deadline):
@@ -785,11 +807,11 @@ class RecipeOperations:
         state = self.store.read()
         week = validate_week(request.get("week") or self._household_today(state).strftime("%G-W%V"))
         sources = validate_source_settings(state["profile"]["recipes"]["sources"])
-        enabled = [source for source in SOURCE_IDS if sources[source] and (source not in {"oda", "meny", "mathem"} or source == self.provider)]
+        enabled = [source for source in SOURCE_IDS if sources[source] and (source not in {"oda", "meny", "mathem"} or source == self.recipe_provider)]
         if not enabled:
             raise HouseholdError("no recipe sources are enabled")
         bank_binding = hashlib.sha256(canonical({
-            "query": query, "week": week, "provider": self.provider,
+            "query": query, "week": week, "provider": self.recipe_provider,
             "groups": self._bank_group_ranks(state["profile"]["recipes"]),
             "cooldown": state["profile"]["recipes"]["repeat_cooldown_weeks"],
         }).encode()).hexdigest()
@@ -809,7 +831,7 @@ class RecipeOperations:
         # Every source is asked for the same share. A preferred source is listed
         # first in each round and an occasional one last, so the occasional
         # ones are what the overall limit cuts.
-        preference = {source: recipe_source_preference(recipe_profile, "store" if source == self.provider else source)
+        preference = {source: recipe_source_preference(recipe_profile, "store" if source == self.recipe_provider else source)
                       for source in SOURCE_IDS if source != "internal"}
         bank_ranks = self._bank_group_ranks(recipe_profile).values()
         order = {source: ("preferred", "normal", "occasional").index(preference[source]) for source in preference}
@@ -820,6 +842,8 @@ class RecipeOperations:
         for source in enabled:
             if source == "internal":
                 tasks[source] = lambda: self._internal_recipe_page(query, total_limit, state, week, offset=bank_offset)
+            elif not busy and source != self.provider:
+                tasks[source] = lambda: self.planning_recipe_source.search(query, per_source, 1)
             elif not busy:
                 tasks[source] = lambda source=source, q=query, n=per_source: self._provider_recipe_candidates(source, q, n)
         executor = ThreadPoolExecutor(max_workers=min(5, max(1, len(tasks))))
@@ -835,7 +859,7 @@ class RecipeOperations:
             if not sources[source]:
                 statuses.append({"source": source, "enabled": False, "status": "disabled", "count": 0})
                 continue
-            if source in {"oda", "meny", "mathem"} and source != self.provider:
+            if source in {"oda", "meny", "mathem"} and source != self.recipe_provider:
                 statuses.append({"source": source, "enabled": True, "status": "ineligible", "count": 0, "reason": f"select {source.upper()} to use its recipes"})
                 continue
             if cursor is not None and source != "internal":
@@ -857,6 +881,9 @@ class RecipeOperations:
                     details = {key: values[key] for key in ("examined", "exhausted")}
                     details["bank_status_scope"] = "active"
                     values = values["recipes"]
+                elif source != self.provider:
+                    details = {"catalog_evidence": values["catalog_evidence"], "exhausted": False}
+                    values = provider_recipe_candidates(source, values, per_source)
                 if not isinstance(values, list):
                     raise HouseholdError("recipe source result is invalid")
                 source_limit = total_limit if source == "internal" else per_source
@@ -3306,6 +3333,11 @@ class RecipeOperations:
 
     def _recipes(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action", "search")
+        if action == "oda_candidates":
+            linked = getattr(self, "planning_recipe_source", None)
+            if not linked or not linked.enabled:
+                raise RecipeError("connect the hosted Oda recipe source and enable Oda recipes in setup")
+            return linked.candidates(self, request)
         if action == "web_search":
             from web_recipes import search_web
             try:
@@ -3575,7 +3607,7 @@ class RecipeOperations:
                                     summary = self._usage_summary(
                                         state, row["recipe_key"], week
                                     )
-                                    problem = recipe_provider_problem(row, self.provider)
+                                    problem = recipe_provider_problem(row, self.recipe_provider)
                                     if not include_ineligible and (not summary["eligible"] or problem):
                                         continue
                                     item = {
@@ -3751,7 +3783,7 @@ class RecipeOperations:
                     value["library_recipe_ref"] = deepcopy(row["library_recipe_ref"])
                     value["recipe_key"] = library_recipe_key(row["library_recipe_ref"])
                     value["usage"] = summary
-                    problem = recipe_provider_problem(row, self.provider)
+                    problem = recipe_provider_problem(row, self.recipe_provider)
                     value["provider_eligibility"] = self._recipe_provider_eligibility(row)
                     if include_ineligible or summary["eligible"] and problem is None:
                         results.append(value)
@@ -3865,7 +3897,7 @@ class RecipeOperations:
             if request.get("discovery_ref") is not None:
                 if request.get("library_recipe_ref") is not None or request.get("recipe_id") is not None or request.get("is_favorite") is not True:
                     raise RecipeError("favorite an unsaved discovery with only discovery_ref and is_favorite=true")
-                return self.recipes.favorite_discovery(request["discovery_ref"], idempotency_key=request.get("idempotency_key"), provider=self.provider)
+                return self.recipes.favorite_discovery(request["discovery_ref"], idempotency_key=request.get("idempotency_key"), provider=self.recipe_provider)
             reference = validate_library_recipe_ref(request.get("library_recipe_ref"))
             if request.get("recipe_id") is not None:
                 raise RecipeLibraryError("set_favorite requires only one exact library_recipe_ref identity")

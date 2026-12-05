@@ -39,8 +39,10 @@ version. Keep dry lentils distinct from cooked drained lentils when matching
 packages.
 
 At first setup present the store question and all four choices in the owner's
-language. Reuse any explicit selection from installation. If they skip, apply
-the other preferences and continue with menus and shopping lists. A later
+language. Reuse any explicit selection from installation. After a store-only
+answer, present the next household question with the saved people, servings
+and weekly schedule. Offer to keep or change these and other preferences.
+If they skip the store, finish this review and continue with menus and lists. A later
 request to connect a store opens that store's own setup path.
 
 For MENY, use `tools.native_meny` and follow the native MENY enrollment in
@@ -55,13 +57,20 @@ entry or guide the owner through Plugins → + → Add custom MCP server, name
 Oda, URL `https://oda.com/mcp`, OAuth, private sign-in and enabling it for
 this Dot. Follow **Oda cart reads** in the installed guide. Open the separate
 hosted Oda home and complete its fresh cart read. Verify the signed-in browser
-and app agree on the designated account and cart. On scratch, bind the saved
+and app agree on the designated account and cart. Use the actual connected
+app's details link if its ID is unavailable. Follow **Oda product and recipe
+searches** in the installed guide to link the original homes. Offer to
+include Oda recipes in the household's sources. Use the completed catalog
+response with `recipes.oda_candidates`, read each chosen `recipes.detail`,
+and save the measured menu and shopping list before shopping. On scratch, bind the saved
 plan to the ordinary shopping register. Use the installed shopping workflow
 for the whole menu. Keep tool routing and search batches internal. If an item
 cannot be matched, identify the ingredient and the decision that resolves it.
 
 For a purchase, continue past the cart link to the installed native checkout
 for the requested method. Use the required purchase review and approvals.
+If the installed operation or its private journal is unavailable, explain
+what can be verified before offering an independent merchant checkout.
 For Vipps, initiate the matching merchant and phone steps when permitted.
 Name the precise action if private takeover is required, then read back the
 same attempt and verify its order. Unattended ordering is a separate choice.
@@ -212,6 +221,9 @@ shopping. Protect the private recovery-key file separately. Use
 original UUIDs. Check every live permit or private handoff after the
 conditional write and independent read of the winning version.
 
+For flexible dates, start with the read-only `delivery.options` workflow.
+Give the current cart reservation, earliest observed option and tomorrow's
+first option when available. Carry an already chosen window into the review.
 For delivery selection, follow the Oda reservation workflow in the installed
 guide. Review one exact date, window and listed fee. Wait
 for the owner’s explicit reservation approval before `approve_delivery`.
@@ -222,6 +234,9 @@ receipt grants no new store action.
 Use `begin_saved_card_checkout` when the owner wants the Dot to submit a new
 Oda saved-card order. Follow the guide's exact payable review, owner approval,
 fresh checks and one-time dispatch. Hand off bank approval privately. Use
+`card_last4` when the owner specifies a card. If the requested method is not
+immediately visible, expand and inspect all methods in the same checkout
+before reporting availability. Use
 `begin_checkout` with `owner_handoff: true` when the owner will complete a
 purchase in the signed-in shop. Use the discovered `checkout_vipps_start` or
 `order_vipps_addition_start` and the guide's Dot-initiated Vipps procedure when
@@ -252,6 +267,10 @@ Read the exact changed order independently. An unresolved read stays pending.
 
 For saved-menu Oda shopping, use the discovered `menu_shopping_command`
 and the saved-menu workflow in the installed guide.
+Use `begin_menu` with `mode:"compare"` to show the measured shortfall and
+extra cart items even when the current basket already has a delivery slot.
+The comparison ends after choosing exact product matches. Share its itemized
+result, stock uncertainties and any excluded fees.
 Use `shopping_list.get` in the original planning home. Resolve or review
 its stock rows, select exact Oda matches for measured requirements, and
 show the packages already in the cart, the proposed additions, merchandise

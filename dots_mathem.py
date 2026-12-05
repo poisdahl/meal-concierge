@@ -45,7 +45,7 @@ STORE_ACTIONS = {"catalog": {"products", "recipes", "usuals"},
                  "mathem_browser": {"status", "replace_tab"},
                  "products": {"prepare", "get", "apply", "record_ingredients"},
                  "cart": {"get", "change", "ensure", "clear", "sync", "weekly", "reconcile", "reconcile_change", "accept_current"},
-                 "delivery": {"list", "select", "reconcile", "accept_current"},
+                 "delivery": {"list", "options", "select", "reconcile", "accept_current"},
                  "orders": {"list", "get"},
                  "checkout": {"prepare", "confirm", "reconcile"}}
 
@@ -610,10 +610,12 @@ def settle_delivery(app, provider, pending, request):
 def handle(app, request, provider, identifier):
     pending = app.store.read().get("dots_mathem_delivery")
     op, action = request["operation"], request.get("action")
+    if op == "delivery" and action == "options" and request.get("address_id") not in (None, provider.config["selected_address_id"]):
+        raise HouseholdError("Mathem delivery options require the enrolled delivery address")
     if op == "delivery" and action in {"reconcile", "accept_current"}:
         return settle_delivery(app, provider, pending, request)
     if pending:
-        if op in {"health", "status"} or op == "cart" and action in (None, "get") or op == "delivery" and action in (None, "list"):
+        if op in {"health", "status"} or op == "cart" and action in (None, "get") or op == "delivery" and action in (None, "list", "options"):
             return {**app.handle(request), "mathem_delivery_recovery": pending}
         raise HouseholdError("reconcile the pending Mathem delivery request before another operation")
     else:

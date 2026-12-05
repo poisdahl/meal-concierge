@@ -111,13 +111,16 @@ Send this in your private Dot conversation:
 > Reuse my household if present, load the installed skill and show me the setup question.
 > Show my weekly menu and shopping list in chat. For a new household, ask whether I want
 > to connect Oda, MENY, Mathem or continue without a store. Guide me through my choice
-> and verify the connection before shopping. Tell me the exact commit you installed.
+> and verify the connection before shopping. Show my household settings and ask
+> if I want to keep or change them. Tell me the exact commit you installed.
 
 **Choosing a store on a Dot.** Oda and Mathem use their respective official ChatGPT
 apps for products, cart and delivery. The Dot reuses an existing connection
 or guides you through adding the selected store's MCP server and private sign-in.
 MENY uses its signed-in website in the Dot's cloud browser. You can also start
 with menus and lists and choose a store later.
+When setting up Oda, you can also include its published recipes in the same
+saved menu and measured shopping list as recipes from other enabled sources.
 [Oda setup](https://oda.com/mcp) · [Mathem setup](https://www.mathem.se/mcp) · [First use on a Dot](docs/dots.md#first-use)
 
 On a new Dot, ask it to reopen the saved menu and its receipt in a later task.
@@ -156,6 +159,11 @@ sources. Keep the defaults or describe changes. New households start with an
 
 Meal-plan requests normally create editable saved proposals, with recipe sources
 and adaptations marked.
+
+For a one-off shop with flexible dates, ask for delivery options. The agent
+shows any existing reservation, the earliest window it finds and tomorrow's
+first available window with their local times and fees. You choose whether
+to keep or change delivery.
 
 Try these next:
 

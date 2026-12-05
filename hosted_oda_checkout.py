@@ -41,14 +41,82 @@ def native_method(delivery):
     return "saved_card" if delivery.get("native_saved_card") else None
 
 
+def card_suffix(value):
+    if not isinstance(value, str) or re.fullmatch(r"[0-9]{4}", value) is None:
+        raise ValueError("use only the four digits of the owner's requested merchant-saved card")
+    return value
+
+
 def review_request(record):
     delivery = record["delivery"]
     method = native_method(delivery)
     addition = delivery.get("addition")
     url = addition_url(addition["order_id"]) if addition else CHECKOUT_URL
-    return {"action": "review_vipps_addition" if addition else f"review_{method}_checkout", "url": url,
-            "operation_id": record["operation_id"],
-            "start_checkout_report": record["status"] == "checkout_preflight"}
+    preflight = record["status"] == "checkout_preflight"
+    request = {"action": "review_vipps_addition" if addition else f"review_{method}_checkout", "url": url,
+               "operation_id": record["operation_id"], "start_checkout_report": preflight}
+    if not addition:
+        inspection = {
+            "requested_method": method,
+            "inspect": ("In this signed-in Oda tab open the payment-method choices, expand any additional methods, "
+                        "and scroll the payment section through its end. Wait for the choices to finish loading. "
+                        "Read each choice and its enabled and selected state. "
+                        "Identify a saved card by an existing selectable masked suffix, Vipps by its own option. "
+                        "A card logo, add-card form or last-used method does not establish the choices."),
+            "selection": ("Verify the exact previously reviewed selection and payable control again."
+                          if preflight else "Select only the uniquely matching existing method when needed, then read it back. "
+                          "If several cards match without a clear selection, ask which to use."),
+            "if_uncertain": ("Report a payment_options observation before a payable review. A collapsed, partial, "
+                             "unidentified or inaccessible list leaves availability unknown. Use private handoff for sign-in. "
+                             "Leave payment submission to a subsequent dispatch frame."),
+            "observation": ("In observe_delivery keep the checkout URL, browser/tab, new_order, exclusive_checkout, "
+                            "address_label, delivery and observed_at. Supply payment_options instead of the payable fields. "
+                            "It contains boolean expanded, end_reached and loaded plus options with method, selected and enabled. "
+                            "Use saved_card with masked_card (•••• plus the final four digits), vipps, new_card, other "
+                            "or unidentified. Read the full payable review after verifying the requested selection."),
+        }
+        if method == "saved_card":
+            prior_card = delivery.get("checkout", {}).get("review", {}).get("masked_card")
+            last4 = delivery.get("card_last4") or (prior_card[-4:] if prior_card else None)
+            if last4:
+                inspection["card_last4"] = last4
+        request["payment_inspection"] = inspection
+    return request
+
+
+def inspect_payment_options(scan, method, last4):
+    from hosted_oda_cart import require_fields
+
+    require_fields(scan, ("expanded", "end_reached", "loaded", "options"))
+    options = scan["options"]
+    if (any(type(scan[field]) is not bool for field in ("expanded", "end_reached", "loaded"))
+            or not isinstance(options, list) or len(options) > 100):
+        raise ValueError("use the observed Oda payment section and its bounded list of choices")
+    candidates = []
+    identified = True
+    selected = 0
+    for row in options:
+        saved = isinstance(row, dict) and row.get("method") == "saved_card"
+        fields = ("method", "selected", "enabled")
+        require_fields(row, fields + ("masked_card",) if saved else fields)
+        kind = row["method"]
+        if (kind not in ("saved_card", "vipps", "new_card", "other", "unidentified")
+                or type(row["enabled"]) is not bool or type(row["selected"]) is not bool
+                or (saved and (not isinstance(row["masked_card"], str)
+                               or re.fullmatch(r"•••• [0-9]{4}", row["masked_card"]) is None))):
+            raise ValueError("identify each Oda payment choice, reporting only a masked suffix for an existing card")
+        identified = identified and kind != "unidentified"
+        selected += row["selected"]
+        if kind == method and row["enabled"] and (not last4 or row["masked_card"] == "•••• " + last4):
+            candidates.append(row)
+    if not (scan["expanded"] and scan["end_reached"] and scan["loaded"] and options and identified and selected <= 1):
+        return "unknown"
+    if not candidates:
+        return "no_enabled_match_in_this_checkout"
+    chosen = next((row for row in candidates if row["selected"]), None)
+    if chosen is not None and sum(row.get("masked_card") == chosen.get("masked_card") for row in candidates) == 1:
+        return "selected"
+    return "select_unique_match" if len(candidates) == 1 else "ambiguous"
 
 
 def addition_url(order_id):
@@ -134,17 +202,21 @@ def protect_owner_handoff(record, value, baseline, reservation, context, address
     record.pop("frame")
 
 
-def reviewed_payment(payment, control, method, total):
+def reviewed_payment(payment, control, method, total, *, card_last4=None):
     from hosted_oda_cart import require_fields
 
+    if isinstance(payment, dict) and payment.get("method") != method:
+        raise ValueError("verify the approved selected Oda payment method by expanding and inspecting all payment choices")
     require_fields(payment, ("method", "selected", "masked_card") if method == "saved_card" else ("method", "selected"))
-    if payment["method"] != method or payment["selected"] is not True:
+    if payment["selected"] is not True:
         raise ValueError("verify the approved selected Oda payment method")
     result = {"payment_method": method}
     if method == "saved_card":
         masked_card = text(payment["masked_card"])
         if re.fullmatch(r"•••• [0-9]{4}", masked_card) is None:
-            raise ValueError("the selected Oda merchant-saved card is unavailable")
+            raise ValueError("verify the selected Oda merchant-saved card's masked suffix in the expanded payment section")
+        if card_last4 is not None and masked_card[-4:] != card_last4:
+            raise ValueError("the selected Oda card differs from the owner's requested masked suffix")
         result["masked_card"] = masked_card
     require_fields(control, ("label", "enabled", "count"))
     label = text(control["label"])
@@ -290,13 +362,14 @@ def observe_addition(record, value, key):
 
 def observe_review(record, value, baseline, reservation, context, address, slot_time):
     from hosted_oda_cart import now, require_fields
+    from hosted_oda_delivery import frame
 
     delivery = record["delivery"]
     ready = record["status"] == "checkout_preflight"
     observed = value["checkout"]
-    fields = ("url", "browser_id", "tab_id", "new_order", "exclusive_checkout", "address_label", "delivery", "rows", "amount_rows",
-              "payment", "submit_control", "warnings", "observed_at")
-    require_fields(observed, fields)
+    fields = ("url", "browser_id", "tab_id", "new_order", "exclusive_checkout", "address_label", "delivery", "observed_at")
+    scan = isinstance(observed, dict) and "payment_options" in observed
+    require_fields(observed, fields + (("payment_options",) if scan else ("rows", "amount_rows", "payment", "submit_control", "warnings")))
     timestamp = hosted_oda.response_time(observed["observed_at"])
     checked = now()
     if not (slot_time <= timestamp <= checked < hosted_oda.response_time(record["frame"]["expires_at"])):
@@ -307,6 +380,20 @@ def observe_review(record, value, baseline, reservation, context, address, slot_
             or text(observed["address_label"]) != text(value["address_label"])
             or not delivery_matches(window, observed["delivery"], observed["observed_at"])):
         raise ValueError("the Oda checkout must match the dedicated browser, address and window")
+    method = native_method(delivery)
+    if scan:
+        # An inventory can explain the next read or a private choice. It never authorizes checkout.
+        next_frame = frame(record)
+        # An inventory does not renew the original observation or this merchant hold.
+        bounds = [next_frame["expires_at"], record["frame"]["expires_at"], window["cutoff_at"], window["start_at"]]
+        if reservation["expires_at"]:
+            bounds.append(reservation["expires_at"])
+        next_frame["expires_at"] = min(hosted_oda.response_time(bound) for bound in bounds).isoformat()
+        inspection = next_frame["native_browser"]["payment_inspection"]
+        inspection["observed_match"] = inspect_payment_options(observed["payment_options"], method, inspection.get("card_last4"))
+        delivery.update(browser_context=context, physical_address=address)
+        record["frame"] = next_frame
+        return False
     if observed["warnings"] != []:
         raise ValueError("resolve any visible checkout warnings before submitting to Oda")
 
@@ -314,11 +401,10 @@ def observe_review(record, value, baseline, reservation, context, address, slot_
     rows = observed["rows"]
     if not checkout_rows_match(expected, rows):
         raise ValueError("the Oda browser checkout product identity or quantity changed")
-    method = native_method(delivery)
     total = baseline["amounts_ore"]["total"]
     if method == "vipps" and total > delivery["maximum_payable_ore"]:
         raise ValueError("the exact Oda payable exceeds the owner's Vipps limit")
-    payment = reviewed_payment(observed["payment"], observed["submit_control"], method, total)
+    payment = reviewed_payment(observed["payment"], observed["submit_control"], method, total, card_last4=delivery.get("card_last4"))
     amounts = checkout_amounts(observed["amount_rows"], value["cart"]["productQuantityCount"], total)
     minor = _oda_checkout_amounts_minor(amounts)
     app = baseline["amounts_ore"]

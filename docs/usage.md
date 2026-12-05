@@ -203,6 +203,14 @@ where a quantity, substitution or package size is unclear.
 - “Find suitable offers on dinner ingredients, then suggest meals around them.”
 - “Just order these groceries; I don't need a meal plan.”
 
+For a one-off order, ask for the earliest delivery or tomorrow's options.
+With flexible dates the agent checks today and tomorrow in the store's
+time zone, then later dates as needed. It shows an existing selection
+separately, gives local windows and available fees and asks which you want.
+If you already chose a specific window, the agent carries it into the payable
+review. The weekly schedule's preferred delivery day applies to recurring
+planning. A fresh cart with flexible dates has no fixed two-day lead time.
+
 Product selection considers dietary and cooking suitability, actual need and
 the lowest payable total for quantities you can use. The agent should explain
 a material premium for a meaningful benefit, and avoid excess packs bought only

@@ -81,6 +81,11 @@ answer before installation, pass the chosen value, for example
 `--initial-store-choice mathem`. Otherwise `setup.show` asks the question.
 Save that answer with `setup.apply`, `keep_current=false` and
 `changes.store_choice` set to `oda`, `meny`, `mathem` or `none`.
+Choosing the store alone leaves the household review open. Present the next
+`setup.show` question with the saved people, portions and weekly schedule.
+Offer to keep the settings or change them, including diet, pantry and recipe
+sources. Apply the owner's answer. An already completed household can reopen
+its preferences on request with `setup.rerun`.
 
 On the attached computer, open the selected Git checkout. Run
 `git rev-parse HEAD` there and compare its full output with the selected commit.
@@ -158,12 +163,18 @@ MENY browser tab and enroll the account and ordinary cart as described in the
 follow [Connect Mathem](#connect-mathem). For **no store**, finish the household
 preferences and continue directly to recipes, menus and lists.
 
-Use the planning home's saved source preferences. A store-free plan can use
-its bank and enabled websites. The hosted home's `catalog.recipes` searches
-Oda when requested. Its results are suggestions with IDs and links. The
-store-free planner requires store-neutral recipes, including for the menu
-transferred to the hosted shopping home. Keep Oda attribution on Oda recipes.
-Choosing Oda for shopping preserves the dishes already saved.
+The planning home's `store_readiness` separates the chosen store, household
+preferences, previous verified connection, available shopping storage and
+checkout checks. When reporting a previous read, give its observation time.
+Check current access with a fresh read. If the computer is unreachable, tell
+the owner which saved menu or shopping operation still needs verification.
+
+Use the planning home's saved recipe preferences. Offer Oda recipes alongside
+the bank and enabled websites when setting up Oda. Link the two homes using
+the [verified recipe search workflow](#oda-product-and-recipe-searches).
+Ranking follows the household's source preferences. Present the reopened
+menu and quantified shopping list inline, including publisher links, changed
+portions and significant substitutions.
 
 ### Store availability
 
@@ -374,7 +385,10 @@ fresh read. The Dot uses the connection ChatGPT holds for this plugin.
 
 Install a **separate** external Oda home and program. Use the plugin ID from the
 connected entry’s ChatGPT `/plugins/<plugin_id>` page. The ID identifies the
-entry. Keep the original planning installation. For saved-menu shopping,
+entry. Reuse the ID from trusted host connection metadata when available.
+If it is missing, ask once for the connected app's details link from the
+owner's ChatGPT Plugins page. A link ending in `?directoryTab=personal`
+also identifies the entry. Keep the original planning installation. For saved-menu shopping,
 checkout, delivery reservations and order changes, keep Oda state under the
 canonical `/workspace/shared`, or enroll an exclusive cart in a
 [private Oda shopping register](#ordinary-oda-shopping-with-a-private-library-file).
@@ -433,6 +447,8 @@ Use the approval required for the actual purchase. Choosing the official
 app as the transport needs no separate question. An unattended-order setting
 is unnecessary for an explicitly approved purchase. If the host requires
 takeover, identify the exact private step, then reconcile the original attempt.
+If the installed checkout or its original journal cannot be opened, report
+that boundary before proposing a stand-alone purchase in the shop.
 Update the same program and home with the foreground update procedure.
 
 #### Oda product and recipe searches
@@ -450,10 +466,48 @@ tool and time fields as for a cart read. Echo the frame’s exact `arguments`.
 Put the structured search result into
 `catalog`. Product results include package and price observations when supplied
 by Oda. Recipe results include the exact recipe ID and the Oda link when present.
-Completed search receipts keep only the status and request metadata. Search
-results do not authorize a cart change or a purchase.
+The private recipe search receipt retains a digest of the presented results.
+Search results do not authorize a cart change or a purchase.
+
+After completing the first hosted cart read, run this with the **planning**
+program and the original private homes. Add `--enable-recipes` when the
+owner chose to include Oda recipes. Without the flag the source preference
+is preserved.
+
+```sh
+"$planning_program/venv/bin/python" -I -B "$planning_program/foreground.py" \
+  --home "$planning_home" oda-recipes-bind --hosted-home "$oda_home" --receipt "$cart_read_uuid"
+```
+
+For each Oda recipe search, pass the completed hosted search UUID as
+`receipt` and its complete original `result` object as `catalog` in a
+planning `recipes.oda_candidates` call. Use the returned `discovery_ref`
+with `recipes.detail`, inspect the published quantities and method, then save
+the selected recipe. Combine these saved recipes with enabled independent
+sources in the normal menu. Read back `menu.get` and `shopping_list.get`
+before comparing packages in the shopping home. Unresolved units need
+attention. An ordinary documented cooking estimate needs a separate review
+only when the recipe workflow or the owner's preferences require one.
 
 #### Oda delivery windows and orders
+
+For an individual shop with flexible dates, use `delivery.options` with no
+arguments. Complete the fresh cart read and the dated reads specified by its
+frame. Read today and tomorrow first, then consecutive dates until the first
+available alternative or the end of the seven dates. Submit the executed reads
+in order as `delivery_reads` when completing the request. Each entry echoes
+its own `read_id`, `plugin_id`, `tool`, exact `arguments`, actual
+`observed_at` and the original `delivery` response.
+Show the existing reservation separately, then the earliest available
+window, tomorrow's first window and a lower observed fee when applicable.
+Give local dates, times and fees, including whether a price is exact or starts
+at a stated amount. State which dates were checked if none fit. Show a reported
+expiry or unavailable hold. The attached app uses its selected address at
+each read. Check the original account, address, cart and exact window with
+the installed reservation or checkout before acting on these offers. Offer to
+keep a valid delivery or review an alternative. Once the owner has chosen an
+exact window, carry that choice through checkout. Weekly scheduling settings
+apply to recurring planning.
 
 Use `delivery.list` with an optional ISO calendar `date` to read windows for
 the current Oda delivery context. Use `orders.list` to read recent order
@@ -537,7 +591,8 @@ evidence. If the original account is unverified, keep the original operation.
 
 Oda’s app supplies account and cart observations through the host. Use the
 shop for checkout and payment. Oda’s published MCP contract at version
-`2.5.0` includes the catalog, cart, delivery and order tools used here.
+`2.6.0` includes the catalog, cart, delivery and order tools used here.
+ChatGPT can display a separate version for the connected app entry.
 Products can now include an optional `thumbnailUrl`. A populated, null or
 omitted thumbnail leaves the product matches, quantities and cart price review
 unchanged.
@@ -566,6 +621,12 @@ the actual rendered payable page:
 - `rows` with each `product_id` (observed string or null), `title`, `subtitle`
   and integer `quantity`, and `amount_rows` with each observed `label` and
   `value`. Read the complete sections and all merchant `warnings`.
+- If the requested method is missing from the first view, expand payment
+  methods, wait for them to load and inspect the full list in the same
+  verified checkout tab. Supply `checkout.payment_options` as instructed by
+  the frame. Describe an incomplete inspection as unverified. When the owner
+  specifies one saved card, pass its four-digit suffix as `card_last4` at
+  the start. Keep the selection and the payable review together.
 - `payment` with `method: "saved_card"`, `selected` and `masked_card` (the
   visible masked suffix). `submit_control` contains the exact payable
   `label`, `enabled` and `count`. Keep payment details private.
@@ -847,8 +908,17 @@ original click, closure and prior read remain recorded.
 #### Oda saved-menu shopping
 
 Keep your original store-free planning home and separate hosted Oda home.
-Use your original official Oda connection and a new-order cart that you
-control for the whole operation. The cart can contain up to 64 unique,
+To compare a saved menu with the current basket, use `begin_menu` with
+`mode:"compare"`, the same planning, list, stock and address references as
+below, and omit `isolated_new_cart` and `preserve_existing`. Complete the
+search and product choices. The comparison ends with an itemized read-only
+quote, including packages already covered, missing packages and their
+merchandise cost, and other products in the basket. It works with grouped
+items and a selected delivery. Present the owner's choices before proposing
+an addition or purchasing the existing basket.
+
+For cart writes, use your original official Oda connection and a new-order
+cart that you control for the whole operation. The cart can contain up to 64 unique,
 ungrouped product lines and must have no delivery slot selected. Existing
 packages of the chosen products count toward the menu's needs. Existing
 unrelated items stay in the cart. The runner reviews up to 64 measured menu

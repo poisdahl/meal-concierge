@@ -1125,6 +1125,7 @@ class MenyClient:
     """Expose the small provider interface used by the household service."""
 
     supports_delivery_date_batch = True
+    supports_picker_selection = True
 
     def __init__(
         self,
@@ -1263,6 +1264,7 @@ class MenyClient:
                     str(arguments.get("delivery_date") or ""),
                     require_selected=arguments.get("require_selected") is True,
                     delivery_dates=arguments.get("delivery_dates"),
+                    include_current=arguments.get("include_current") is True,
                 )
             if tool == "select_delivery_slot":
                 return self._select_delivery_slot(arguments.get("delivery_slot_id"))
@@ -2953,7 +2955,7 @@ __DELIVERY_BINDING__
 
     def _delivery_slots(
         self, delivery_date: str = "", *, require_selected: bool = False,
-        delivery_dates: list[str] | None = None,
+        delivery_dates: list[str] | None = None, include_current: bool = False,
     ) -> dict[str, Any]:
         if delivery_dates is not None:
             try:
@@ -2984,6 +2986,12 @@ __DELIVERY_BINDING__
                 f"MENY shows {selected_count} selected delivery windows after rereading the picker. "
                 "Check or select the intended delivery window before checkout."
             )
+        selection = {}
+        if include_current:
+            selected = [normalize_meny_delivery_slot(row) for row in slots if row.get("selected") is True]
+            if len(selected) > 1:
+                raise HouseholdError("MENY shows multiple selected delivery windows")
+            selection["picker_selected"] = selected[0] if selected else None
         if delivery_dates is not None:
             slots = [slot for day in dict.fromkeys(delivery_dates) for slot in slots if slot.get("date") == day]
         elif delivery_date:
@@ -3000,6 +3008,7 @@ __DELIVERY_BINDING__
         return {
             "provider": "meny",
             "slots": normalized,
+            **selection,
             "price_display": {
                 slot["slot_ref"]: delivery_price_display(slot)
                 for slot in normalized

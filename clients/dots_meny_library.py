@@ -38,7 +38,7 @@ STAGES = {("checkout", "prepare_native"): "checkout_merchant_submission",
           ("orders", "change_request_vipps"): "orders_vipps_phone_request",
           ("orders", "cancel_confirm"): "orders_order_cancellation"}
 READ_ONLY_COMMANDS = {("cart", "get"), ("orders", "list"), ("orders", "get"), ("catalog", "products"),
-                      ("catalog", "recipes"), ("delivery", "list"), ("native_cart_policy", "show"), ("setup", "show")}
+                      ("catalog", "recipes"), ("delivery", "list"), ("delivery", "options"), ("native_cart_policy", "show"), ("setup", "show")}
 DEFAULT_READ_ACTIONS = {"cart": "get", "orders": "list", "delivery": "list"}
 
 

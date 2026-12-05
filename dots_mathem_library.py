@@ -388,7 +388,7 @@ def recovery_allowed(pending, request):
     operation = request.get("operation")
     action = request.get("action", {"cart": "get", "orders": "list", "delivery": "list"}.get(operation))
     if operation in ("health", "status") or (operation, action) in {("orders", "list"), ("orders", "get"),
-            ("cart", "get"), ("delivery", "list")}:
+            ("cart", "get"), ("delivery", "list"), ("delivery", "options")}:
         return "inspect"
     actions = {"manipulate_cart": {("cart", "reconcile_change"), ("cart", "accept_current"), ("cart", "reconcile")},
                "select_delivery_slot": {("delivery", "reconcile"), ("delivery", "accept_current")}}

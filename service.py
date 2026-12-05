@@ -742,7 +742,7 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
             operation == "catalog"
             or (operation == "products" and action not in {"record_ingredients", "get"})
             or (operation == "cart" and action in {None, "get"})
-            or (operation == "delivery" and action in {None, "list"})
+            or (operation == "delivery" and action in {None, "list", "options"})
             or (operation == "orders" and action in {None, "list", "get"})
             or email_due_requires_meny
         )
@@ -1027,6 +1027,14 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
         if action == "show":
             state = self.store.read()
             return {"setup": deepcopy(state["setup"]), **self._setup_question(state)}
+        if action == "select_store":
+            choice = request.get("store_choice")
+            if self.provider != "none" or choice not in ("none", "oda", "meny", "mathem"):
+                raise HouseholdError("a planning household can choose oda, meny, mathem or none")
+            with self.store.locked() as state:
+                state["setup"]["store_choice"] = choice
+                return {"configured": state["setup"]["status"] == "complete",
+                        "setup": deepcopy(state["setup"]), **self._setup_question(state)}
         if action == "rerun":
             with self.store.locked() as state:
                 state["setup"]["status"] = "needs_review"

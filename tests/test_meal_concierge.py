@@ -710,11 +710,14 @@ class CoreTestsBase:
     def test_oda_unobserved_price_forms_are_unavailable_not_guessed(self):
         fixture = json.loads((ROOT / "tests/fixtures/delivery/oda_slots.json").read_text(encoding="utf-8"))
         raw = fixture["response"]["slots"][1]
-        for price in (None, "", "kr 49", "49 kr", "kr\u00a049,00", "fra kr\u00a049", "kr\u00a0-1", "kr\u00a0NaN", 49):
+        for price in (None, "", "kr 49", "49 kr", "kr\u00a049,00", "fra kr\u00a049 eller mer", "kr\u00a0-1", "kr\u00a0NaN", 49):
             with self.subTest(price=price):
                 slot = normalize_retail_delivery_slot({**raw, "price": price})
                 self.assertEqual(slot["price_kind"], "unavailable")
                 self.assertIsNone(slot["price_ore"])
+        for price in ("fra kr\u00a049", "Fra kr 49"):
+            slot = normalize_retail_delivery_slot({**raw, "price": price})
+            self.assertEqual((slot["price_kind"], slot["price_ore"], delivery_price_display(slot)), ("from", 4900, "fra 49 kr"))
 
     def test_oda_slots_filter_provider_unavailability_and_reject_identity_drift(self):
         fixture = json.loads((ROOT / "tests/fixtures/delivery/oda_slots.json").read_text(encoding="utf-8"))
@@ -10447,6 +10450,42 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(provider.call.call_args.kwargs["deadline"], 250.0)
             reference = result["slots"][0]["slot_ref"]
             self.assertEqual(result["display"][reference], provider.delivery_displays[reference])
+
+    def test_one_off_oda_options_read_through_tomorrow_then_expand_only_as_needed(self):
+        instant = datetime(2026, 9, 4, 7, tzinfo=timezone.utc)
+        self.app.browser = None
+        original = self.oda.call
+        hold, alternative = self.oda.delivery_slots["slots"]
+        later = {**alternative, **{k: alternative[k].replace("09-12", "09-06") for k in ("slot_ref", "start_at", "end_at")}}
+        self.oda.delivery_slots["slots"] = [hold, later]
+        def dated(tool, arguments, **kwargs):
+            result = original(tool, arguments, **kwargs)
+            if tool == "get_delivery_slots":
+                return {**result, "delivery_date": arguments["delivery_date"]}
+            return result
+        with mock.patch.object(self.oda, "call", side_effect=dated), mock.patch.object(self.app, "_now", return_value=instant):
+            result = self.app.handle({"operation": "delivery", "action": "options", "address_id": 7})
+            self.assertEqual(result["checked_dates"], ["2026-09-04", "2026-09-05", "2026-09-06"])
+            self.assertEqual(self.oda.calls, [("get_delivery_slots", {"delivery_address_id": 7, "delivery_date": day})
+                                             for day in result["checked_dates"]])
+            self.assertEqual([row["slot_ref"] for row in result["options"]], [later["slot_ref"]])
+            self.assertEqual(result["current_selected"], hold)
+            self.assertEqual(result["current_selection_evidence"], "observed_in_calendar")
+            self.assertFalse(result["selection_changed"])
+            self.oda.delivery_slots["slots"] = []
+            empty = self.app.handle({"operation": "delivery", "action": "options"})
+            self.assertEqual(len(empty["checked_dates"]), 7)
+            self.assertEqual(empty["options"], [])
+            self.assertEqual(empty["current_selection_evidence"], "observed_in_cart")
+            self.assertEqual(empty["current_selected"]["display"], self.oda.cart["delivery"]["display"])
+            self.assertIsNone(empty["current_selected"]["price_ore"])
+
+    def test_one_off_scoped_options_reject_another_calendar_even_with_no_offers(self):
+        self.app.browser = None
+        for wrong in ({"provider": "mathem", "delivery_date": "2026-09-05"}, {"provider": "oda", "delivery_date": "2026-09-06"}):
+            with self.subTest(wrong=wrong), mock.patch.object(self.oda, "call", return_value={**wrong, "slots": []}):
+                with self.assertRaisesRegex(HouseholdError, "dated calendar"):
+                    self.app.handle({"operation": "delivery", "action": "options", "dates": ["2026-09-05"]})
 
     def test_meny_browser_delivery_lists_multiple_dates_in_one_picker_read(self):
         def window(day, start="07:00", end="08:00"):

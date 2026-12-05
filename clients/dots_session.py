@@ -324,7 +324,7 @@ def native_reply(reader, frame, deadline, *, cart_handoff=None):
     return reply["result"], observed
 
 
-def delivery_picker(result, requested_date=None, *, recovery_read=False):
+def delivery_picker(result, requested_date=None, *, recovery_read=False, include_current=False):
     fields = {"authenticated", "ready", "source_url", "dialog_count", "slots"}
     if recovery_read and result.get("no_selectable_windows") is True and result.get("slots") == []:
         fields.add("no_selectable_windows")
@@ -343,10 +343,11 @@ def delivery_picker(result, requested_date=None, *, recovery_read=False):
         display[slot["slot_ref"]] = raw["display"]
     if sum(slot["selected"] for slot in slots) > 1:
         raise HouseholdError("native delivery selection is ambiguous")
+    current = next((slot for slot in slots if slot["selected"]), None)
     if requested_date is not None:
         slots = [slot for slot in slots if slot["slot_ref"].startswith(f"meny:{requested_date}T")]
         display = {slot["slot_ref"]: display[slot["slot_ref"]] for slot in slots}
-    return {"provider": "meny", "slots": slots, "display": display}
+    return {"provider": "meny", "slots": slots, "display": display, **({"picker_selected": current} if include_current else {})}
 
 
 def configuration(value):
@@ -538,6 +539,7 @@ def cart_dispatch_status(state, config_digest, pending, *, sync_ending=False):
 
 
 class NativeHost:
+    supports_picker_selection = True
     owns_managed_cart_journal = True
     atomic_cancellation_dispatch = True
     cancellation_checks_delivery = True
@@ -935,6 +937,9 @@ class NativeHost:
             return {**RENDERED_UI_EVIDENCE, "order_id": order["order_number"], "status": order["status"],
                     "source_path": order["source_path"], "observed_at": order["observed_at"]}
         if tool == "get_delivery_slots":
+            include_current = arguments.get("include_current") is True and self.request.get("action") == "options"
+            if include_current:
+                arguments = {k: v for k, v in arguments.items() if k != "include_current"}
             dots.object_fields(arguments, {"delivery_date", "recovery_read"}, set())
             requested_date = arguments.get("delivery_date")
             if requested_date is not None and (
@@ -942,7 +947,7 @@ class NativeHost:
                     or date.fromisoformat(requested_date).isoformat() != requested_date):
                 raise HouseholdError("native delivery date must be a canonical ISO date")
             return delivery_picker(self.exchange(tool, arguments, deadline=deadline), requested_date,
-                                   recovery_read=arguments.get("recovery_read") is True)
+                                   recovery_read=arguments.get("recovery_read") is True, include_current=include_current)
         if tool == "product_search":
             queries, size = arguments.get("queries"), arguments.get("size")
             if (set(arguments) != {"queries", "page", "size"} or arguments["page"] != 1
@@ -2099,14 +2104,14 @@ def command(root, value, reader, *, expired_checkout_only=False):
             and not (request.get("operation") == "catalog" and request.get("action") in {"products", "recipes"})
             and not (request.get("operation") == "products" and request.get("action", "prepare") in {"prepare", "get", "apply"})
             and not (request.get("operation") == "delivery" and request.get("action", "list") in {
-                "list", "prepare", "select", "reconcile", "accept_current"})
+                "list", "options", "prepare", "select", "reconcile", "accept_current"})
             and not order_read
             and not (request.get("operation") == "cart" and request.get("action", "get") in {
                 "get", "ensure", "clear", "reconcile_change", "reconcile", "accept_current"})):
         raise ValueError("unsupported foreground core operation")
     if "_restore_missing_cart_digest" in request:
         raise ValueError("_restore_missing_cart_digest is internal-only")
-    native_delivery = request.get("operation") == "delivery" and request.get("action", "list") != "list"
+    native_delivery = request.get("operation") == "delivery" and request.get("action", "list") not in {"list", "options"}
     if handoff:
         dots_meny_handoff.validate(request)
     if native_edit:

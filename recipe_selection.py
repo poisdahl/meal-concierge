@@ -357,7 +357,7 @@ def shortlist_capacity(days: int) -> int:
 
 
 def shortlist(candidates: list[Mapping[str, Any]], request: Mapping[str, Any], profile: Mapping[str, Any]) -> dict[str, Any]:
-    from planner import prepare_candidate, _slot_reasons
+    from planner import prepare_candidate, request_days, _slot_reasons
     prepared = []
     for group in candidate_groups(candidates):
         usage = merge_family_usage(group)
@@ -376,7 +376,7 @@ def shortlist(candidates: list[Mapping[str, Any]], request: Mapping[str, Any], p
         chosen = ordered[0]
         status = chosen["hard_constraints"]["status"]
         (representatives if status == "pass" else unknown if candidate_needs_input(chosen) else rejected).append(chosen)
-    dates = [s["source_date"] for s in request["recurring_batch"]["sources"]] if request.get("recurring_batch") else request["dates"]
+    dates = [s["source_date"] for s in request["recurring_batch"]["sources"]] if request.get("recurring_batch") else request_days(request)
     def score(item):
         return sum(reason["weight"] for index, day in enumerate(dates)
                    for reason in _slot_reasons(item, day, index, len(dates), profile))
@@ -397,7 +397,7 @@ def collect_candidates(*, source_queries: Mapping[str, list[str] | None], fetch_
     source semantics. Only an explicit exhausted=True establishes query end.
     Both callbacks receive one absolute deadline and must bound their own I/O.
     """
-    from planner import canonical
+    from planner import canonical, request_days
     start = clock()
     deadline = start + SEARCH_SECONDS
     states = {source: {"source": source, "enabled": queries is not None,
@@ -431,6 +431,8 @@ def collect_candidates(*, source_queries: Mapping[str, list[str] | None], fetch_
                 page = fetch_page(source, query, request_cursor, PAGE_SIZE, deadline)
                 if not isinstance(page, Mapping) or not isinstance(page.get("candidates"), list) or len(page["candidates"]) > PAGE_SIZE:
                     raise ValueError("invalid source page")
+                if "catalog_evidence" in page:
+                    state.setdefault("catalog_evidence", {})[query] = page["catalog_evidence"]
                 if page.get("status") in {"unavailable", "timeout", "rate_limited", "search_limit"}:
                     state["status"] = page["status"]
                 for summary in page["candidates"]:
@@ -494,7 +496,7 @@ def collect_candidates(*, source_queries: Mapping[str, list[str] | None], fetch_
     enabled = [state for state in states.values() if state["enabled"]]
     ai_eligible = (bool(enabled) and selection["suitable_count"] == 0 and not selection["unknown"]
                    and all(state["status"] in {"empty", "unsuitable"} and state["rejected_details"] == 0 and state["needs_input"] == 0 for state in enabled))
-    needed = len(request["recurring_batch"]["sources"]) if request.get("recurring_batch") else len(request["dates"])
+    needed = len(request["recurring_batch"]["sources"]) if request.get("recurring_batch") else len(request_days(request))
     status = "ready" if len(selection["candidates"]) >= needed else "needs_input" if selection["unknown"] else "shortfall" if selection["suitable_count"] else "no_candidates"
     return {**selection, "status": status, "sources": list(states.values()), "ai_fallback_eligible": ai_eligible,
             "shortfall": max(0, needed - len(selection["candidates"])),

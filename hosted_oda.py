@@ -16,7 +16,7 @@ from service_common import require_provider_identity, safe_order_id
 
 CART_REQUEST = {"operation": "cart", "action": "get", "response_view": "agent"}
 TOOLS = {"cart": {"get": "get_cart"}, "catalog": {"products": "product_search", "recipes": "recipe_search"},
-         "delivery": {"list": "get_delivery_slots"},
+         "delivery": {"list": "get_delivery_slots", "options": "get_delivery_slots"},
          "orders": {"list": "get_orders", "get": "get_order", "track": "order_tracking",
                     "change_handoff": "order_tracking"}}
 PAYLOAD_FIELDS = {tool: operation for operation, actions in TOOLS.items() for tool in actions.values()}
@@ -35,6 +35,10 @@ def tool_request(request):
     if not tool or request.get("response_view") != "agent":
         raise ValueError("hosted Oda supports only cart get and the discovered read-only actions")
     extras = set(request) - {"operation", "action", "response_view"}
+    if (operation, action) == ("delivery", "options"):
+        if extras:
+            raise ValueError("one-off delivery options start with the store's current local date")
+        return "get_cart", {}
     if tool == "get_cart" and not extras:
         return tool, {}
     if tool == "get_delivery_slots" and extras <= {"date"}:
@@ -244,7 +248,7 @@ def delivery_view(data, arguments):
     for raw in slots:
         slot = normalize_retail_delivery_slot(raw)
         reference = slot["slot_ref"]
-        if (not isinstance(raw["price"], str) or reference.rsplit(":", 1)[0] != f"oda:{observed}"
+        if (raw["price"] is not None and not isinstance(raw["price"], str) or reference.rsplit(":", 1)[0] != f"oda:{observed}"
                 or reference in seen):
             raise ValueError("hosted Oda delivery slot identity changed")
         seen.add(reference)
@@ -347,8 +351,11 @@ def complete(frame, reply):
     field = PAYLOAD_FIELDS[tool]
     result_shapes = [common | {field, "arguments"}, common | {"error"}]
     change_handoff = frame.get("purpose") == "change_handoff"
+    options = frame.get("purpose") == "delivery_options"
     if change_handoff:
         result_shapes = [common | {field, "arguments", "order", "browser", "addresses"}, common | {"error"}]
+    elif options:
+        result_shapes = [common | {"cart", "arguments", "delivery_reads"}, common | {"error"}]
     elif field == "cart":
         result_shapes.append(common | {field})
     if not isinstance(reply, dict) or set(reply) not in result_shapes:
@@ -357,7 +364,8 @@ def complete(frame, reply):
     if any(reply[key] != frame[key] for key in ("read_id", "plugin_id", "tool")):
         raise ValueError("reply does not match the original hosted Oda request")
     observation = response_time(reply["observed_at"])
-    if not response_time(frame["issued_at"]) <= observation <= datetime.now(timezone.utc) < response_time(frame["expires_at"]):
+    checked = datetime.now(timezone.utc)
+    if not response_time(frame["issued_at"]) <= observation <= checked < response_time(frame["expires_at"]):
         raise ValueError("the original hosted Oda read expired or the observation time changed")
     if "error" in reply:
         if reply["error"] != "unavailable":
@@ -372,6 +380,12 @@ def complete(frame, reply):
         raise ValueError("the hosted Oda cart read takes no arguments")
     if field != "cart" and (not isinstance(arguments, dict) or arguments_digest(arguments) != frame["arguments_sha256"]):
         raise ValueError("arguments do not match the original hosted Oda request")
+    if options:
+        from hosted_oda_options import observed_options
+
+        result, last_observation = observed_options(frame, data, reply["delivery_reads"], observation, checked)
+        return {"ok": True, "status": "delivery_options_read", "observed_at": last_observation.isoformat(),
+                "evidence": EVIDENCE, "result": result}
     if field == "cart":
         result = cart_view(data)
     elif field == "catalog":
