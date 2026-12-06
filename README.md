@@ -34,49 +34,60 @@ You can start with menus and shopping lists and connect a store when you want to
 
 ### Set up with your agent
 
-Copy this message into the agent you want to use. For a ChatGPT Dot or Grok Bot,
-use its own private conversation. If one agent is setting up another, name the
-target in your message, for example “Set this up for Hermes on my home server.”
+Paste this into an agent that can run commands on the computer where you want
+your household. For a ChatGPT Dot or Grok Bot, use its own private conversation.
+If Codex is setting up Hermes, for example, add “For my Hermes profile on my
+home server.” The [agent table](#agent-support) shows where to start.
 
 ```text
 Set up Meal Concierge for me from https://github.com/poisdahl/meal-concierge
-Ask me which agent, computer or household to use if the target is unclear.
-Reuse my existing household and keep its installed version, data and settings.
-For a new installation, use the latest published stable program release
-(vMAJOR.MINOR.PATCH). Pin its tag to the full commit. Use the Agent support table in
-the README for the version you are setting up to find my agent’s guide.
+Use the project guides for installation, connection and verification only.
+Verify the target computer and household. Ask if the profile or group is unclear.
+Reuse an existing household with its current version, data, settings and guide.
+For a new installation, use the highest published stable program tag
+(vMAJOR.MINOR.PATCH) unless I name one. Pin its full commit and use the host guide from that checkout’s
+docs/ directory. Tell me if you cannot verify the release or find the guide.
 
-For a new household, offer Oda, MENY, Mathem or planning without a store.
-Show the household defaults and ask what to keep or change. If I choose a store,
-guide me through private sign-in and verify the connection with a cart read.
-For planning only, show me a menu and its shopping list. Check that my agent
-can use the installed skill and tools. Tell me the running tag and commit
-and anything still needed to finish setup.
+Before creating a household, offer Oda or MENY (Norway), Mathem (Sweden) or
+planning without a store. For unfinished setup, use my previous answers.
+Show any household settings still to review and ask what to keep or change.
+Reuse the selected store connection or guide me through its official sign-in
+privately. Verify access with a read-only check of my cart. For planning only,
+use the installed tools to show me a menu and its shopping list.
+
+Check the skill and tools from the agent I’ll use. Report its running tag,
+full commit, any local changes and anything you couldn’t verify.
 ```
 
-If your agent cannot fetch the repository, make a local checkout of the
-[stable program release](docs/runtime.md#choose-a-program-release) available to the
-agent and point it to the matching guide in that checkout. To upgrade an existing household, use the [update prompt](#update-meal-concierge).
+If the agent cannot reach GitHub, add the exact published program tag and the
+path to its clean Git checkout on the target computer to your message. Setup still needs
+access to the host and its dependencies. [Release selection and requirements](docs/runtime.md#choose-a-program-release).
+
+To upgrade an existing household, use the [update prompt](#update-meal-concierge).
 
 ### Agent support
 
-| Agent | Where it connects |
+| Agent | Where to send the setup prompt |
 |---|---|
-| [Hermes Agent](docs/hermes.md) | Service on the same host. |
-| [OpenClaw](docs/openclaw.md) | Service on the same host. |
-| [NanoClaw](docs/nanoclaw.md) | Service on the same host; trusted agent groups connect from containers. |
-| [Codex and ChatGPT Work Local](docs/client-install.md) | Same local package; Codex desktop/CLI or Work Local on the service host. |
-| [Claude Code](docs/client-install.md) | CLI or Claude Desktop **Code → Local**, on the service host. |
-| [Grok Bot](docs/grok.md) | Grok's cloud computer. |
-| [Muse](docs/muse.md) | Managed household service on a compatible host. Muse also has limited native adapters. |
-| [ChatGPT Dots](docs/dots.md) | Cloud meal planning and shopping with Oda, MENY or Mathem. See [store setup and coverage](docs/dots.md#store-availability). |
+| [Hermes Agent](docs/hermes.md) | An agent on the Hermes host. Name the profile you use. |
+| [OpenClaw](docs/openclaw.md) | An agent with access to the OpenClaw gateway host and its configuration. |
+| [NanoClaw](docs/nanoclaw.md) | An agent on the NanoClaw host. Name the trusted NanoClaw chat group to connect. |
+| [Codex and ChatGPT Work Local](docs/client-install.md) | Codex desktop or CLI, or a Work Local session, on the service host. |
+| [Claude Code](docs/client-install.md) | Claude Code CLI or Claude Desktop **Code → Local**, on the service host. |
+| [Grok Bot](docs/grok.md) | That Bot’s private conversation on its own cloud computer. |
+| [Muse](docs/muse.md) | An agent with access to the compatible host for your managed household. The guide also covers limited native adapters. |
+| [ChatGPT Dots](docs/dots.md) | That Dot’s private conversation. It connects to its registered cloud computer. |
+
+On a shared host, choose a trusted profile, group or Bot. People who can use
+its household connection can act with the store account’s permissions.
 
 ### Requirements
 
-- **Python 3.10+ and uv** for installation. The installer manages its own Python
-  environment and dependencies.
+- **Python 3.10+ and uv** on the computer running Meal Concierge. The installer
+  manages its own Python environment and dependencies.
 - **Native background services** use user systemd on Linux or a logged-in user's
-  launchd session on Apple Silicon macOS. See the cloud guides for those hosts.
+  launchd session on Apple Silicon macOS. Grok and Dots use their own cloud
+  computers. [Grok setup](docs/grok.md) · [Dots setup](docs/dots.md).
 - **Managed store runtimes** use agent-browser and Chrome or non-snap Chromium. See
   [shared setup](docs/runtime.md#what-you-need) for supported versions and host
   requirements, or [Grok's browser setup](docs/grok.md#browser-and-login) for its
@@ -100,13 +111,14 @@ This table describes the managed store runtimes.
 | Mathem | Sweden / SEK | Saved card. |
 | MENY | Norway / NOK | Vipps; home delivery only. |
 
-Managed store installations use your Norwegian mobile number from their private
-configuration for Vipps checkout. On Dots, checkout for all three stores runs in
-the Dot's signed-in cloud browser. Use the official Vipps form for the mobile number
+For Vipps on a managed installation, Meal Concierge uses the Norwegian mobile
+number in your private configuration.
+
+On a Dot, checkout for all three stores runs in its signed-in cloud browser. Use the official Vipps form for the mobile number
 and approve payment requests privately in the Vipps app. Mathem uses a saved card
 and may ask you to approve it with your bank. After a private Oda or Mathem browser
 handoff, select **Return control**. If the chat still shows **Waiting for you**,
-send **Ferdig** or **Klar** (Done) so the Dot can check the original order.
+send **Ferdig** or **Klar** so the Dot can check the original order.
 Follow the [Dots store guide](docs/dots.md#store-availability) for the cloud browser and
 handoff steps.
 
@@ -118,9 +130,10 @@ or payment interface, never in chat.
 On a Dot, your weekly menu and shopping list appear in chat. When you choose
 a store, the Dot guides you through connecting it.
 
-- **Oda or Mathem.** Start in your usual ChatGPT window. The Dot reuses the
-  store’s official ChatGPT app or helps you add it. If ChatGPT hides the app
-  identifier, give the Dot the app’s personal details link. Mathem checks the
+- **Oda or Mathem.** The Dot reuses the official store app if it is connected.
+  If you need to add it, open your usual ChatGPT window, enable it for this Dot
+  and return to the Dot’s conversation. If the Dot asks which app you installed,
+  copy its details link from your personal ChatGPT apps into the conversation. Mathem checks the
   browser sign-in during setup and copies your current plan and recipes once.
   Oda can read your cart through the app, then checks the same account and cart
   in its cloud browser before changing the cart or checking out.
@@ -130,19 +143,18 @@ a store, the Dot guides you through connecting it.
   an existing plan, save its recipes and menu in the signed-in MENY household.
   [Dots store guide](docs/dots.md#store-availability).
 
-On a new Dot, ask it to reopen a saved menu and its receipt in a later task.
+On a new Dot, ask it to reopen a saved menu and the record of saving it in a later task.
 If its storage is temporary, keep the backup and any shopping recovery key in
-owner-only storage the Dot can reopen. [Dots setup and recovery](docs/dots.md#install-with-your-dot).
+owner-only storage the Dot can reopen. [Planning backup and recovery](docs/dots.md#recover-a-store-free-planning-household).
 
 ## First use
 
 > Plan four dinners for two, starting Thursday. Use the carrots we already have.
 
-At first setup your agent asks which store to connect, including the option to
-continue without a store. It reuses any choice you made during installation.
-On first use, your agent reviews household settings, dietary goals and recipe
-sources. Keep the defaults or describe changes. New households start with an
-**editable Norwegian dietary-guideline preset**.
+At first use, your agent picks up where setup left off. It keeps your store
+choice and any household settings you already reviewed. You can change your
+household size, portions, dietary goals or recipe sources later. New households
+start with an **editable Norwegian dietary-guideline preset**.
 
 Meal-plan requests normally create editable saved proposals, with recipe sources
 and adaptations marked. Each published dish links to its source. If a requested
@@ -214,35 +226,33 @@ after a confirmed menu purchase. See
 
 ## Update Meal Concierge
 
-For a managed household service, ask the agent that maintains it:
+Send this to the agent that maintains your household. For a Dot, use its private conversation.
 
-> Update my existing Meal Concierge installation from
-> https://github.com/poisdahl/meal-concierge to the latest published stable program
-> release using docs/runtime.md#choose-a-program-release. Pin its tag to a full
-> commit; do not install main. Follow docs/maintenance.md and my host's update steps.
-> Preserve my recipes, settings, login, browser profile and saved data. Check
-> prerequisites before stopping; use the bounded verification in that guide.
-> Report the release tag, running commit and health. Do not update the recipe collection.
+```text
+Update the Meal Concierge program for my existing household from
+https://github.com/poisdahl/meal-concierge. Ask if the target is unclear.
+Select the latest published stable program tag (vMAJOR.MINOR.PATCH) and pin
+its full commit. Check my running build and any unfinished shopping first.
+If my build is ahead, keep it. If local changes or an open operation need
+attention, explain what needs resolving before switching builds.
+Use the maintenance and host instructions from the selected release.
+Preserve my menus, settings, store login, browser profile, keys and receipts.
+Check prerequisites before switching. Verify the running build and the
+household from my agent, then report its tag, commit and status.
+```
 
-If your installed build is ahead of the published tag, your agent should
-report the installed commit and available release and leave that build in place.
+On a Dot with a private Oda shopping file, the upgrade keeps the file and its
+recovery key. The Dot reopens a previous receipt when available. Keep the key
+in your approved private storage. [Update a Dot household](docs/dots.md#updates-and-troubleshooting).
 
-For a **ChatGPT Dot**, ask “Update Meal Concierge and keep my menus and
-shopping receipts.” The Dot checks for unfinished shopping before switching
-to a compatible release. If you use a private Oda Library shopping file, the Dot
-upgrades that file, keeps its recovery key and reopens an earlier receipt if you
-have one.
-Keep the key in your approved private storage. If an operation is still
-open, the Dot identifies it so you can resolve it on the original build.
-[Update a Dot household](docs/dots.md#updates-and-troubleshooting)
+The program and the Optional Recipe Collection are updated separately. To update
+both on a managed service, add this to your message.
 
-To update **both program and collection** on a managed service, replace
-“Do not update the recipe collection” in the update request above with:
-
-> Then synchronize the latest Optional Recipe Collection. Show the withdrawal
-> preview if any entries, local edits or favorites would be removed. In that
-> case, import only if I approve the whole preview. Report the version, counts
-> and any conflicts.
+```text
+Also synchronize the latest Optional Recipe Collection. If the preview shows
+withdrawals, show it to me and wait for my approval before importing. Report
+the collection version, counts and any conflicts.
+```
 
 ### Program releases and exact versions
 
@@ -254,17 +264,21 @@ Skip drafts, prereleases and the separate `recipes-*` collection. GitHub’s
 For a specific version, give your agent the exact published program tag to install.
 [How to select and verify the release](docs/runtime.md#choose-a-program-release)
 
-To verify an existing installation without updating it, ask:
+To check which version is running, send this message.
 
-> Which Meal Concierge release are you running? On a Dot, check `tools.build` in
-> the foreground runner. On a managed service, check `status.build`. Report the
-> tag and commit. Say if the build has local changes or the release is unknown.
-> Do not update anything.
+```text
+Which Meal Concierge release are you running? On a Dot, check tools.build in
+the foreground runner. On a managed service, check status.build. Report the
+tag, commit, any local changes and anything unknown. This is a version check only.
+```
 
-To check for updates, ask:
+For an availability check, send this message.
 
-> Is a newer stable Meal Concierge program release available? Compare the running
-> version with the official program releases. Do not install anything.
+```text
+Check whether https://github.com/poisdahl/meal-concierge has a newer published
+stable program tag (vMAJOR.MINOR.PATCH). Compare it with the verified running
+build of my household and report both. This is a version check only.
+```
 
 ## Add or update the recipe collection
 

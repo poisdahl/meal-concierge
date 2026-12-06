@@ -9,30 +9,17 @@ computer. Verify that the Dot can reopen the same household in a later task.
 
 ## Install with your Dot
 
-Paste this into your Dot:
+Send the [shared setup prompt](https://github.com/poisdahl/meal-concierge#set-up-with-your-agent)
+in your Dot’s private conversation. Connect to the Dot’s own registered cloud
+computer as described below before looking for a household or installing one.
 
-> Set up Meal Concierge on your cloud computer from https://github.com/poisdahl/meal-concierge.
-> Reuse my household if one is already installed. For a new installation, follow docs/dots.md from
-> the latest stable program release. Load the installed skill and verify the
-> foreground runner. For a new household, ask whether I want Oda, MENY, Mathem
-> or no store. Show my household settings and ask whether to keep or change them.
-> Guide me through the store I choose and verify the connection before shopping.
-> Show menus and shopping lists in chat when I plan. Tell me the installed tag and commit.
-
-For a new installation, select a published stable program tag and resolve its
-full commit. Use its `docs/dots.md` and installed `foreground.py`. Run `tools`
-in the intended household and verify the commands for the store you chose.
-[Choose a program release](runtime.md#choose-a-program-release).
-
-For an explicitly requested PR test, give your Dot the full reviewed commit.
-Use a separate test installation and the guide from that commit.
-
-For a live MENY test, have the owner designate the retailer account and
-ordinary cart. Bind the signed-in cloud browser with writes disabled, using
-the canonical target registry. Reuse an existing household that owns the same
-target. A separate test account can use its own cart and supported browser
-session. On an existing account, follow [starting a new MENY test](#starting-a-new-meny-test)
-before making a store change.
+For a new installation, use the stable program tag’s full commit and this guide
+from that checkout. [Choose a program release](runtime.md#choose-a-program-release).
+For an existing household, use its installed guide and original runner. For an
+installer-managed household, run the installed `foreground.py` with `--home`
+and `tools`, load the installed skill it identifies, then read `setup.show` for
+any unanswered questions. The [first-use steps](#first-use) cover store choice,
+household settings and verifying the selected store.
 
 Find this Dot’s own registered cloud computer in the platform’s computer list.
 Even if the list shows it as offline, use the platform’s connect action with
@@ -202,7 +189,7 @@ portions and significant substitutions.
 | MENY (Norway) | Browse the public catalog from the planning home. For signed-in shopping, save the recipes and menu in the separate native MENY household and use its bound browser tab. | Vipps for home delivery, in NOK. Read the exact order for eligible edits or cancellation. |
 | Mathem (Sweden) | Enrollment copies the planning home's recipes, current menu, list and preferences once. Continue planning and shopping in the Mathem household with the attached app and signed-in Swedish tab. | Saved card for a new purchase, in SEK. Price selected ingredients on a saved list and review or cancel an eligible order in the signed-in tab. |
 
-On hosted Oda, the one-package cart test adds and removes its unit. For a request
+On hosted Oda, a separately requested one-package cart test adds and removes its unit. For a request
 to keep groceries in the cart, use the saved-menu workflow with the owner's
 measured ingredients. A comparison can include an existing delivery reservation
 or grouped items. Adding groceries requires an unreserved cart with unique,
@@ -1752,9 +1739,11 @@ through the Dot’s Scheduled view. Shell background execution is not a schedule
 
 ### Updates and troubleshooting
 
-> Update Meal Concierge on this Dot to the latest compatible stable program release.
-> Check the original household and any active shopping before switching builds.
-> Preserve my menus, keys and receipts. Verify the store connection and reopen a previous receipt if I have one.
+Send the [program update prompt](https://github.com/poisdahl/meal-concierge#update-meal-concierge)
+in the Dot’s private conversation. On the registered computer, check the original
+household and any active shopping before switching builds. Use the compatible
+published program release and its full commit. Verify the running build, the
+store connection and a previous receipt when available.
 
 For a hosted Oda home using `library-shopping`, a compatible update keeps the
 original private Library file, recovery key and receipt history. Keep the latest
@@ -1832,8 +1821,9 @@ original file, private key and latest checkpoint. If already updated, a
 compatible build can inspect or reconcile the original attempt with
 `native-mathem library-recover`. [Mathem update and recovery](#connect-mathem).
 
-For an explicitly requested PR test, use a clean checkout of the reviewed
-full commit and the same staged update steps. Confirm `tools` reports that
+For an explicitly requested PR test, use a separate test installation and a
+clean checkout of the full reviewed commit. Use that checkout’s guide and the
+same staged update steps. Confirm `tools` reports that
 commit from the installed runtime. Use the published stable tag for normal
 installation and updates.
 
@@ -2188,6 +2178,10 @@ shopping. Use [the new-test checks](#starting-a-new-meny-test) when the owner
 requests a separate purchase on an existing account.
 
 ### Starting a new MENY test
+
+Have the owner designate the retailer account and ordinary cart. Bind the
+signed-in cloud browser with writes disabled using the canonical target
+registry. A separate test account can use its own cart and browser session.
 
 Use one bound household, target registry and signed-in browser throughout.
 Reuse the household that owns the target. If a cart change, delivery hold,

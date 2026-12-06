@@ -1,8 +1,8 @@
 # Install, update and maintain Meal Concierge
 
-The easiest setup is to use the [installation prompt](../README.md#installation)
-and the guide for your already installed agent. This page gives the shared
-manual steps and the information an installing agent needs.
+Start with the [shared setup prompt](https://github.com/poisdahl/meal-concierge#set-up-with-your-agent)
+or use the README in your source checkout. The steps below cover release selection, host
+requirements and how to install or reconnect a managed household.
 
 On a managed host, Meal Concierge runs as a separate service. Your agent connects
 to the household that holds its recipes, settings and store login. For a ChatGPT
@@ -26,12 +26,21 @@ For a new installation or a requested program update, use the
    guide for version-specific requirements. Keep the selected commit even if
    an older tagged guide still says to obtain “latest main”.
 
-Set `program_tag` to the exact tag you selected above and `source_dir` to a
-new directory outside the household data. With Git installed, run:
+Look up the selected tag in the official repository and record its full commit.
+For an annotated tag, use the commit on the line ending in `^{}`. For a
+lightweight tag, use the single hash returned.
 
 ```sh
 program_tag='vMAJOR.MINOR.PATCH'  # Replace with the selected published tag
-source_dir="/absolute/meal-concierge-$program_tag"
+git ls-remote --exit-code https://github.com/poisdahl/meal-concierge.git \
+  "refs/tags/$program_tag" "refs/tags/$program_tag^{}"
+```
+
+Clone the same tag into a new directory outside the household data. Choose a
+writable path on the intended host.
+
+```sh
+source_dir="$HOME/meal-concierge-$program_tag"  # Choose a new writable directory
 git clone --branch "$program_tag" --depth 1 \
   https://github.com/poisdahl/meal-concierge.git "$source_dir"
 cd "$source_dir"
@@ -40,8 +49,8 @@ git rev-parse HEAD
 git status --short
 ```
 
-Compare the full commit with the selected release's tag/recorded commit; the
-status output should be empty. Retain this source directory for client packaging
+Continue when `HEAD` equals the full commit recorded above and the status
+output is empty. Retain this source directory for client packaging
 and maintenance. A commit-specific GitHub source archive is also usable, but
 does not carry Git metadata: retain its provenance separately and expect the
 [running build](maintenance.md#identifying-the-running-build) to lack a Git commit

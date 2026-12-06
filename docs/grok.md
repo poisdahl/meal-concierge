@@ -6,23 +6,9 @@ files, MCP registrations and skills; use only trusted same-owner Bots.
 
 ## Install with an AI agent
 
-Paste this into the Grok Bot that will use Meal Concierge:
-
-> Set up Meal Concierge from https://github.com/poisdahl/meal-concierge
-> on this Grok cloud computer. Follow docs/grok.md.
-> Connect to my existing household if present; otherwise install the latest
-> published stable program release using docs/runtime.md#choose-a-program-release.
-> Pin its tag to a full commit; do not install main. Identify the household. For a new setup,
-> ask whether I want to connect Oda, MENY or Mathem, or continue without a store.
-> Preserve my data and settings. Verify the running build, tools and skill. If I
-> choose a store, help me sign in privately and verify a cart read. If I choose
-> no store, show me a menu and its shopping list. Report the release tag and
-> running commit.
-
-This connects to the existing household when one is already installed.
-For a program update, use the [update prompt](../README.md#update-meal-concierge).
-To choose a specific release, use the
-[exact-version instructions](../README.md#program-releases-and-exact-versions).
+Send the [shared setup prompt](../README.md#set-up-with-your-agent) in the
+private conversation of the Grok Bot that will use Meal Concierge. Use that
+Bot’s cloud computer for the installation and verify the connection from the Bot.
 
 ## Requirements
 
