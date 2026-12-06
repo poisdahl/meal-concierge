@@ -153,10 +153,10 @@ through [connecting a store app in ChatGPT](#connect-a-store-app-in-chatgpt).
 Follow
 [Oda cart reads](#oda-cart-reads) to open or create the separate hosted Oda home
 and complete a fresh read through the installed runner. Keep the planning
-home, recipes and menu. On scratch, reopen the cart's existing ordinary
-shopping register, or enroll it for the first time if it has none. Before
-changing the cart or checking out, verify the same account
-and cart in the Dot's cloud browser. If setup stops, identify the missing
+home, recipes and menu. The connected app can verify access with a cart read.
+Before changing the cart or checking out, verify the same account
+and cart in the Dot's cloud browser. On scratch, reopen the cart's existing
+ordinary shopping register or enroll one for that shopping request. If setup stops, identify the missing
 connection, sign-in or private storage step. Resume the saved plan after it
 succeeds. [Oda connection guide](https://oda.com/mcp)
 
@@ -526,14 +526,22 @@ has its own registration and scope. Before a transaction,
 match the selected address ID from the attached app to the address edit link in
 the signed-in cloud browser and verify the approved ordinary cart or exact order.
 
-```sh
-./install.sh install --manager external --provider oda --oda-plugin 'ACTUAL_PLUGIN_ID_OR_COPIED_DETAILS_LINK' \
-  --household 'My Oda household' \
-  --home /workspace/shared/meal-concierge-oda/household \
-  --code-root /workspace/shared/meal-concierge-oda/program
+Use the existing writable workspace you verified on the attached computer.
+The example uses `/workspace/shared`. On scratch, set `oda_workspace` to the
+absolute path of your private writable directory.
 
-program=/workspace/shared/meal-concierge-oda/program/current
-household=/workspace/shared/meal-concierge-oda/household
+```sh
+oda_workspace=/workspace/shared
+if [ ! -d "$oda_workspace" ] || [ ! -w "$oda_workspace" ]; then
+  echo "Choose an existing writable workspace on the attached computer." >&2
+  exit 1
+fi
+oda_root="$oda_workspace/meal-concierge-oda"
+household="$oda_root/household"
+program="$oda_root/program/current"
+./install.sh install --manager external --provider oda --oda-plugin 'ACTUAL_PLUGIN_ID_OR_COPIED_DETAILS_LINK' \
+  --household 'My Oda household' --home "$household" --code-root "$oda_root/program"
+
 "$program/venv/bin/python" -I -B "$program/foreground.py" --home "$household" tools
 ```
 
@@ -1745,7 +1753,7 @@ through the Dot’s Scheduled view. Shell background execution is not a schedule
 
 > Update Meal Concierge on this Dot to the latest compatible stable program release.
 > Check the original household and any active shopping before switching builds.
-> Preserve my menus, keys and receipts. Reopen a previous receipt and verify the store connection.
+> Preserve my menus, keys and receipts. Reopen a previous receipt if I have one and verify the store connection.
 
 For a hosted Oda home using `library-shopping`, a compatible update keeps the
 original private Library file, recovery key and receipt history. Keep the latest
@@ -1785,9 +1793,10 @@ For a never-used register, verify its enrollment and checkpoint.
    `restore_planning`. If `planning_checkpoint_next` is returned and a
    menu is saved, follow its `checkpoint_planning` action with the current
    menu's verified save/read receipts and retain the returned digest.
-5. From the updated default home, reopen an earlier shopping receipt by UUID
-   and make a fresh read through the same Oda app. If paired with planning,
-   reopen the saved menu and verify Oda recipe discovery there.
+5. From the updated default home, make a fresh read through the same Oda app.
+   Reopen an earlier shopping receipt by UUID if the register has one. For a
+   never-used register, verify its enrollment and current checkpoint. If paired
+   with planning, verify Oda recipe discovery there and reopen any saved menu.
 
 If the file, key or checkpoint cannot be verified, recover the missing
 original before continuing. Retirement permanently closes a register for
@@ -1800,9 +1809,10 @@ For a same-home update, select a published stable program tag and resolve it to 
 From that checkout, use the same home in `prepare-program` and `update` with the
 returned `--prepared-program` ID, following [bounded maintenance](maintenance.md).
 Wait for active foreground work to finish. Use the same `current` path afterward
-and refresh the skill binding. In the planning home, verify `tools`, `status`,
-the saved menu and a prior receipt. In the hosted Oda home, verify `tools`,
-reopen a previous receipt and use the attached plugin for a fresh read.
+and refresh the skill binding. In the planning home, verify `tools` and `status`.
+Reopen the saved menu and a prior receipt when the household has them. In the
+hosted Oda home, verify `tools`, use the attached app for a fresh read and
+reopen a previous receipt if available.
 Reuse the original home for repeat setup.
 
 The installed MENY launcher keeps its issuing release across a planning

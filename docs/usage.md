@@ -210,6 +210,13 @@ saved menu. For example, “Show the milk and carrots from this menu and add
 the packages I approve.” Personal extras can stay on the shopping list.
 See [Oda saved-menu shopping](dots.md#oda-saved-menu-shopping).
 
+On a Mathem Dot, ask “What would just the rice and eggs on my saved list cost?”
+The Dot uses the remaining amounts after recorded stock, shows the packs and
+prices in SEK, and leaves the cart untouched. If several products match, choose
+one to price. If some prices are missing, the Dot shows a partial merchandise
+subtotal. Delivery, bags, deposits and checkout fees are extra.
+[Mathem on Dots](dots.md#connect-mathem)
+
 For a one-off order, ask for the earliest delivery or tomorrow's options.
 With flexible dates the agent checks today and tomorrow in the store's
 time zone, then later dates as needed. It shows an existing selection
@@ -259,9 +266,11 @@ On a managed installation, you can ask to change an eligible existing order:
 - “Move the delivery to Friday.”
 - “Cancel this order.”
 
-On a ChatGPT Dot, Oda and MENY support changes to eligible orders. Mathem
-can show the order list and the details of a selected order. See the
-[Dot store guide](dots.md#store-availability) for each store’s supported steps.
+On a ChatGPT Dot, Oda and MENY support changes to eligible orders. With Mathem
+you can review a specific order and ask to cancel it. The Dot shows the order,
+delivery and SEK total and asks you to confirm. If the reply is interrupted,
+ask it to check the same cancellation. For other changes to a Mathem order,
+use Mathem directly. [Dot store guide](dots.md#store-availability)
 
 Changes depend on the store's current cutoff and available controls. Review
 any price change. An accepted merchant change does not prove a bank refund has

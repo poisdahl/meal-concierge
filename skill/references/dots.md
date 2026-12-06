@@ -142,9 +142,10 @@ cannot be matched, identify the ingredient and the decision that resolves it.
 
 For an Oda program update, check for pending shopping on its issuing build.
 Follow **Updates and troubleshooting** in the target release's Dots guide to
-upgrade the paired homes and the original private register. Reuse the retained
-key, verify its checkpoint and reopen an earlier receipt. Keep this maintenance
-private. If a step was interrupted, resume the same preparation and file.
+update the original homes. For a Library shopping register, reuse its file and
+key and verify the checkpoint. Reopen an earlier receipt if present. For a
+never-used register, check enrollment and make a fresh store read. Keep this
+maintenance private. If a step was interrupted, resume the same preparation and file.
 
 For a purchase, continue past the cart link to the installed native checkout
 for the requested method. Use the required purchase review and approvals.

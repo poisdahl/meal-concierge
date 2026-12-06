@@ -68,18 +68,10 @@ compatibility. Fall back to simple text when a richer feature is unverified.
 All three stores use the configured fresh or standing authorization policy and
 reconcile uncertain outcomes before another attempt.
 
-The table describes the managed store runtimes. The [ChatGPT Dots guide](dots.md#store-availability)
-lists public MENY search, signed-in rendered MENY cart and order reads,
-hosted Oda catalog, cart and order reads, reviewed saved-menu shopping, and
-reviewed delivery selection. The Oda cloud browser supports guarded saved-card
-and Vipps checkout and an eligible item addition using Vipps. Native MENY
-checkout and item edits review the exact quote in the signed-in cloud shop.
-The Dot can start the Vipps request when the owner approves the quote and Dots
-permits the browser action. Use private browser handoff when Dots requires
-owner takeover. The owner completes payment in Vipps. The Dot verifies changes
-on the original receipt.
-Native MENY cancellation uses an exact order review, one bounded confirmation
-and read-only reconciliation. See the [cancellation workflow](dots.md#cancel-a-verified-meny-order).
+The table describes managed store runtimes. On a Dot, Oda and Mathem use their
+respective ChatGPT apps and signed-in browser sessions. MENY uses the Dot’s
+cloud browser for shopping. Each store supports a different set of order
+changes. [Dots store capabilities](dots.md#store-availability)
 
 Oda and Mathem share their retail connection and checkout implementation, with
 separate accounts, currencies and store-specific payment controls. Mathem uses `provider="mathem"`, `https://www.mathem.se/mcp` and the separate
@@ -1169,10 +1161,11 @@ without authorizing cross-provider use. Existing configured-provider mismatch
 protection remains: this feature does not add provider-switch machinery or alter
 original-provider order/email journals.
 
-Discovery action `detail` resolves an exact retailer discovery_ref through the
-existing MENY browser adapter or an unauthenticated Oda/Mathem public structured
-recipe page. It validates the source identity and returns a new immutable
-normalized snapshot. Ordinary scaling/product matching uses its stated base
+Discovery action `detail` resolves an exact retailer `discovery_ref` on its
+public recipe page. The managed MENY adapter tries a bounded public read first
+and uses its dedicated browser if the read or source validation fails. Oda and
+Mathem use the structured recipe on the exact publisher page. The service
+validates the source identity and returns a new immutable normalized snapshot. Ordinary scaling/product matching uses its stated base
 quantities; native portion/product/cart shortcuts remain unsupported. Private
 snapshots do not create bank entries or favorites. A direct menu may reference
 one with `{"discovery_ref": "...", "portions": 4}`.
