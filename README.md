@@ -232,8 +232,9 @@ Send this to the agent that maintains your household. For a Dot, use its private
 ```text
 Update the Meal Concierge program for my existing household from
 https://github.com/poisdahl/meal-concierge. Ask if the target is unclear.
-Select the highest published stable program tag (vMAJOR.MINOR.PATCH) and pin
-its full commit. Check my running build and any unfinished shopping first.
+Use the exact published program tag I request, or the highest stable program
+tag (vMAJOR.MINOR.PATCH) by default. Pin its full commit. Check my running
+build and any unfinished shopping first.
 If my build is ahead, keep it. If local changes or an open operation need
 attention, explain what needs resolving before switching builds.
 Use the maintenance and host instructions from the selected release.
