@@ -61,7 +61,8 @@ CANCEL_BUTTONS = ["Nej, avboka inte", "Avboka min beställning"]
 CANCEL_WARNING = "Är du säker på att du vill avbryta din beställning? Du kan inte ångra detta"
 CANCEL_DIALOG = {"text": CANCEL_WARNING + " " + " ".join(CANCEL_BUTTONS), "buttons": CANCEL_BUTTONS}
 CANCEL_REVIEW_GUIDE = (
-    "Read only the original signed-in Swedish order receipt on the registered tab. Return "
+    "Load the exact original signed-in Swedish receipt URL afresh on the registered tab, including after a "
+    "previous dialog was left open. Read the receipt and leave its controls untouched. Return "
     "{receipt,delivery_lines,openers}. For receipt observe {url,order_number,signed_in,address,total_label,"
     "total,account_url,address_edit_urls} using the unique delivery address, exact Totalt inkl. moms row "
     "and the account's actual delivery address edit links. Read every delivery window line. List every "

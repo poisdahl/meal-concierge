@@ -89,6 +89,7 @@ def selected_quote(app, request):
         if len(matches) == 1:
             automatic.append({"requirement_id": row["requirement_id"], "candidate_refs": matches})
     selected = [*choices, *automatic]
+    reviewed = {choice["requirement_id"]: choice["candidate_refs"][0] for choice in selected}
     if selected:
         # A detail reread must never turn an existing catalog exclusion into
         # a quote, even if the detail returns less complete allergen evidence.
@@ -108,7 +109,7 @@ def selected_quote(app, request):
         allocation = (selection or {}).get("shared_package_allocation")
         if allocation and len({foods[ref] for ref in allocation["requirement_ids"]}) != 1:
             priced = None
-        if priced and priced["product_ref"] not in ineligible:
+        if priced and priced["product_ref"] == reviewed.get(key) and priced["product_ref"] not in ineligible:
             item.update(priced)
             if allocation:
                 item["shared_package_allocation"] = allocation

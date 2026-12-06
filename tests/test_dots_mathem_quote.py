@@ -130,6 +130,46 @@ class MathemQuoteTests(unittest.TestCase):
         self.assertIsNone(incompatible["merchandise_ore"])
         self.assertTrue(all(f["effect"] == "read" for f in self.dot.host.frames))
 
+    def test_two_exact_names_require_a_choice_and_only_its_own_dietary_evidence_and_price_apply(self):
+        self.result({"operation": "profile", "action": "update", "changes": {
+            "diet": {"rules": [{"kind": "allergy", "term": "milk"}]}}})
+        def identical_names(frame, reply):
+            if frame.get("tool") == "product_search":
+                products = reply["structuredContent"]["result"][0]["products"]
+                products.append({**products[0], "id": 24, "description": "12 st", "price": "45,00 kr"})
+
+        def evidence(ref, *, deadline):
+            return {"allergens": ["mjölk"]} if ref == "12" else {"allergen_free_from": ["milk"]}
+
+        self.dot.host.reply_filter = identical_names
+        original = self.state.read_bytes()
+        with patch.object(dots_mathem.AttachedMathem, "product_dietary_evidence", side_effect=evidence) as details:
+            undecided = self.result(self.request)
+            details.assert_not_called()
+            egg, = undecided["items"]
+            self.assertEqual((undecided["status"], undecided["priced_merchandise_subtotal_ore"], undecided["merchandise_ore"]),
+                             ("needs_review", 0, None))
+            self.assertEqual(egg["status"], "unresolved")
+            self.assertEqual([candidate["product_ref"] for candidate in egg["candidates"]], [12, 24])
+            self.assertEqual({candidate["name"] for candidate in egg["candidates"]}, {"Ägg"})
+
+            def choose(ref):
+                return self.result({**self.request, "candidate_approvals": [
+                    {"requirement_id": self.ids["ägg"], "candidate_refs": [ref]}]})
+
+            rejected = choose(12)
+            egg, = rejected["items"]
+            self.assertEqual((egg["status"], rejected["priced_merchandise_subtotal_ore"], rejected["merchandise_ore"]),
+                             ("unresolved", 0, None))
+            self.assertEqual([candidate["product_ref"] for candidate in egg["candidates"]], [24])
+            approved = choose(24)
+            egg, = approved["items"]
+            self.assertEqual([call.args for call in details.call_args_list], [("12",), ("24",)])
+            self.assertEqual((egg["requirement_id"], egg["required"], egg["unit"]),
+                             (self.ids["ägg"], {"numerator": 8, "denominator": 1}, "count"))
+            self.assertEqual((egg["product_ref"], egg["package_count"], approved["merchandise_ore"]), (24, 1, 4500))
+        self.assertEqual(self.state.read_bytes(), original)
+
     def test_selected_details_block_a_conflict_in_both_automatic_and_reviewed_quotes(self):
         self.result({"operation": "profile", "action": "update", "changes": {
             "diet": {"rules": [{"kind": "allergy", "term": "milk"}]}}})
