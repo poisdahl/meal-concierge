@@ -152,10 +152,12 @@ portions, ingredients, method, times and attribution. A search snippet, title or
 remembered recipe cannot supply this evidence.
 
 For a paired Dot's Oda catalog card, start with `recipes detail` and its
-`discovery_ref`. If it returns `host_page_required`, open the exact returned URL
-in the Dot's permitted browser or public reader. Verify the title and read every
-ingredient, every step and the displayed serving count. Repeat **`recipes detail`
-on the same card** with a new foreground request UUID. Supply the transcript
+`discovery_ref`. If it returns `host_page_required`, first open the exact returned URL
+with the Dot's permitted public page reader. Verify the title and read every
+ingredient, every step and the displayed serving count. Use the Dot's browser
+only if the reader is unavailable or the recipe is incomplete. If access is
+denied, try another enabled source. After a complete read, repeat
+**`recipes detail` on the same card** with a new foreground request UUID. Supply the transcript
 fields below, using publisher `Oda`, the
 exact returned URL and title, and a quoted yield including the person label
 (e.g. `Porsjoner: 4` if that is what the page displays). Include the full private

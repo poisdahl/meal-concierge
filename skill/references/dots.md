@@ -85,15 +85,19 @@ When the owner selects Oda, continue from the planning household. Explain
 that this Dot shops through Oda’s official ChatGPT app. Reuse the connected
 entry or follow **Connect a store app in ChatGPT** for Oda. Follow **Oda cart
 reads** in the installed guide. Open the separate
-hosted Oda home and complete its fresh cart read. Verify the signed-in browser
-and app agree on the designated account and cart. Use the actual connected
-app's details link if its ID is unavailable. Follow **Oda product and recipe
+hosted Oda home and complete its fresh cart read through the app. This read
+and app catalog searches do not require a signed-in Oda browser. Before changing
+the cart or checking out, verify that the signed-in browser and app agree on the
+designated account and cart. Use the actual connected app's details link if its
+ID is unavailable. Follow **Oda product and recipe
 searches** in the installed guide to link the original homes. Offer to
 include Oda recipes in the household's sources. Use the completed catalog
 response with `recipes.oda_candidates` and read each chosen `recipes.detail`.
-If the result is `host_page_required`, read its exact public Oda URL in the
-Dot's browser or an authorized host reader. Repeat detail on the original
-reference with the attributed page evidence and the assessed storage decision.
+If the result is `host_page_required`, first open the exact Oda URL with the Dot's
+permitted public page reader. Use the Dot's browser only if the reader is
+unavailable or omits part of the recipe. Respect access denials. After a
+complete read, repeat detail on the original reference with the attributed
+page evidence and the assessed storage decision.
 Use the returned reference for saving. If the publisher page cannot be read,
 continue with another enabled source and tell the owner what was unavailable.
 Save the measured menu and shopping list before shopping. On scratch, bind the saved

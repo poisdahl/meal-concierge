@@ -290,7 +290,10 @@ class DotsOdaRecipesTests(unittest.TestCase):
             self.assertEqual(required["status"], "host_page_required")
             self.assertEqual(required["discovery_ref"], ref)
             self.assertEqual(required["url"], transcript["attribution"]["url"])
-            self.assertIn("host_web_transcript", required["next"])
+            guidance = required["next"]
+            self.assertLess(guidance.index("public page reader"), guidance.index("browser only if"))
+            self.assertIn("reader is unavailable or its page is incomplete", guidance)
+            self.assertIn("host_web_transcript", guidance)
             missing = self.call("recipes", "detail", discovery_ref=ref, transcript=transcript,
                                 response_view="agent")["result"]
             self.assertEqual(missing["status"], "storage_decision_required")

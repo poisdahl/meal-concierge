@@ -355,8 +355,10 @@ class RecipeOperations:
         if transcript is None:
             return {"status": "host_page_required", "discovery_ref": snapshot["discovery_ref"],
                     "url": url, "title": title, "persisted": False,
-                    "next": "Open the exact Oda URL in the Dot's permitted browser or public reader. Read the "
-                            "complete publisher page, including displayed servings, every ingredient and step. "
+                    "next": "First open the exact Oda URL with the Dot's permitted public page reader. "
+                            "Check the title, displayed servings, every ingredient and every step. "
+                            "Use the Dot's browser only if the reader is unavailable or its page is incomplete. "
+                            "If access is denied, try another enabled source. "
                             "Use a new request UUID to repeat recipes detail on this discovery_ref with transcript.kind=host_web_transcript, "
                             "attribution (exact url, publisher Oda, title), pages, quoted interpretation and a full "
                             "storage_decision. Use the returned recipe discovery_ref for planning. If the page is "

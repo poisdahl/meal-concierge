@@ -554,11 +554,14 @@ is preserved.
 For each Oda recipe search, pass the completed hosted search UUID as
 `receipt` and its complete original `result` object as `catalog` in a
 planning `recipes.oda_candidates` call. Use the returned `discovery_ref`
-with `recipes.detail`. If it returns `host_page_required`, use the Dot's
-authorized browser or host reader to open the exact public Oda recipe URL in
-the response. Use a new foreground request UUID to repeat `recipes.detail`
-on the original catalog reference with the attributed `host_web_transcript` and the storage decision supported by
-the page and available permissions. See the
+with `recipes.detail`. If it returns `host_page_required`, first open the exact returned Oda
+URL with the Dot's permitted public page reader. Check the title, servings, ingredients
+and method. Use the Dot's browser only if the reader is unavailable or the
+recipe is incomplete. If access is denied, try another enabled source.
+After a complete read, use a new foreground request UUID to repeat
+`recipes.detail` on the original catalog reference with the attributed
+`host_web_transcript` and the storage decision supported by the page and
+available permissions. See the
 [recipe source instructions](../skill/references/recipe-sources.md) for the
 input fields. Inspect the resulting servings, quantities and method. Use the
 reference returned by this detail response to save
