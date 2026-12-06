@@ -354,8 +354,23 @@ Local Chrome and the store app have separate sessions.
    Catalog, product matching, the guarded cart, delivery windows and order reads
    use the attached app. Review the total in SEK and exact goods, address,
    window and saved card before confirming checkout on the bound browser tab.
-   When the card issuer requires private authentication, hand over that exact step.
-   Verify the original order and receipt before reporting payment.
+   When the card issuer requires private authentication, hand over the matching
+   challenge in the original tab. For a private payment handoff, tell the owner
+   to select **Return control** when finished. Only if the chat still shows
+   **Waiting for you** should they send **Klar** or **Ferdig** (Done). Resume as
+   soon as control returns. Run `checkout.reconcile` with a fresh command UUID
+   and the original `confirmation_id`. Wait for Mathem's paid order tracking
+   and matching signed-in SEK receipt before reporting payment. A saved command
+   receipt can be reopened with its UUID, but contains only the earlier result.
+   A recorded bank handoff can be reconciled immediately, including after reopening
+   the private register. If the submission was interrupted and the register returns
+   `original_write_pending`, resume that reconciliation after `pending.expires_at`.
+   If the owner plans to cancel, capture the purchase evidence first when time
+   allows. For cancellation use Mathem directly, then check the same order
+   with `orders.get`. Report cancellation and any refund separately. If the owner
+   already cancelled before the original purchase was verified, report the
+   observed order status and keep the checkout unresolved if Mathem can no
+   longer establish the link. Keep using the original attempt.
 5. Keep the process open. For each `mathem_app_request`, invoke the emitted
    tool and arguments on that plugin. Echo the frame's `call_id` as `reply_to`,
    its `plugin_id`, `tool` and `arguments_sha256`, the actual `observed_at`,
@@ -364,6 +379,16 @@ Local Chrome and the store app have separate sessions.
    fields in `result`, echoing `browser_binding` and `operation` instead of the
    plugin and tool. Use the exact command ID for its `receipt`. If the original
    purchase outcome is uncertain, reconcile that checkout before another write.
+
+For Mathem recipes, use retailer discovery in the enrolled Mathem household.
+The attached app supplies the catalog cards. Ask `recipes.detail` for the
+selected card. If it returns `host_page_required`, open its exact Mathem URL
+with the Dot's permitted public page reader. Use the browser if the reader
+is unavailable or the recipe is incomplete. Respect an access denial. After
+a complete read, repeat detail on the same card with a fresh command UUID,
+Mathem attribution, the displayed servings, quoted ingredients and steps, and
+the storage decision. Plan from the returned discovery reference.
+[Publisher recipe recovery](../skill/references/recipe-sources.md#recover-a-publisher-recipe-for-a-menu)
 
 If first enrollment stopped before reporting a connection, repeat `init` in
 the same planning home with the saved settings. If the original tab closed,

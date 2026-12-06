@@ -517,6 +517,24 @@ def checked_recovery(pending, state, request):
     return mode
 
 
+def bank_handoff_recorded(snapshot, pending):
+    """A persisted post-click receipt allows an early read of the same payment."""
+    state = snapshot["state"]
+    current = state.get("pending_checkout") or {}
+    if (state.get("dots_mathem_live_write") or not current.get("authentication_context")
+            or current.get("confirmation_id") != pending["confirmation_id"]):
+        return False
+    encoded = snapshot["calls"].get(pending["request_id"] + ".receipt.json")
+    if encoded is None:
+        return False
+    receipt = _json(base64.b64decode(encoded, validate=True))
+    result = receipt.get("result") or {}
+    return (receipt.get("ok") is True and receipt.get("request_id") == pending["request_id"]
+            and result.get("confirmation_id") == pending["confirmation_id"]
+            and result.get("payment_followup_required") is True
+            and result.get("authentication_status") in {"challenge", "awaiting_outcome"})
+
+
 def checkout_not_dispatched(pending, state):
     if not pending or pending["operation"] != "mathem_checkout_submit":
         return False
@@ -600,10 +618,23 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
             duplicate = command == "receipt" or (root / "calls" / (original + ".json")).is_file()
             mode = checked_recovery(pending, journal["snapshot"]["state"], value.get("request", {})) if recovery and not duplicate else None
             if pending and not duplicate:
-                mode = recovery_allowed(pending, value.get("request", {}))
-                if mode is None or mode == "reconcile" and wall_time() <= dots.timestamp(pending["expires_at"]).timestamp():
-                    return {"ok": False, "status": "original_write_pending", "pending": pending,
-                            "library_checkpoint": register.current, "dispatch": False}
+                request = value.get("request", {})
+                mode = recovery_allowed(pending, request)
+                exact_checkout_read = (
+                    pending["operation"] == "mathem_checkout_submit" and pending.get("confirmation_id")
+                    and request == {"operation": "checkout", "action": "reconcile",
+                                    "confirmation_id": pending["confirmation_id"]}
+                )
+                early_read = mode == "reconcile" and wall_time() <= dots.timestamp(pending["expires_at"]).timestamp()
+                if mode is None or (early_read and not (exact_checkout_read and bank_handoff_recorded(journal["snapshot"], pending))):
+                    waiting = {"ok": False, "status": "original_write_pending", "pending": pending,
+                               "library_checkpoint": register.current, "dispatch": False}
+                    if exact_checkout_read:
+                        waiting["next"] = (
+                            "Keep the original tab open. After pending.expires_at, call checkout.reconcile with "
+                            "a fresh command UUID and the same confirmation_id to verify the merchant receipt."
+                        )
+                    return waiting
             publication_failed = False
             issued = False
             expired_before_emit = False

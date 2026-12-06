@@ -606,7 +606,6 @@ class LibraryTests(unittest.TestCase):
     def prepare_checkout(self):
         from core import StateStore
         from dots_mathem_checkout import DotsMathemBrowser, SITE
-        from service import Application
         from test_dots_mathem_checkout import CheckoutTests
         from test_meal_concierge_mathem import MathemGuardedCheckoutTests
 
@@ -627,7 +626,8 @@ class LibraryTests(unittest.TestCase):
         def application(state, config, provider):
             provider.store = StateStore(state, native.settings_for(config))
             fixture.shop.finish_browser_frame = provider.finish_browser_frame
-            return Application(provider.store, fixture.shop,
+            fixture.shop.enrollment_verified_at = None
+            return native.MathemApplication(provider.store, fixture.shop,
                                DotsMathemBrowser(fixture.shop, provider.browser_exchange, tab_id="tab"))
         self.enterContext(patch.object(native, "application", application))
         class BrowserHost(Host):
@@ -639,9 +639,14 @@ class LibraryTests(unittest.TestCase):
                 if frame["effect"] == "write":
                     if self.disposition == "lost":
                         raise TaskLost()
-                    value = {"clicked": False, "before_click": frame["arguments"]["approved_observation"],
-                             "url": page.observation["url"], "host_result": "blocked_before_dispatch",
-                             "owner_handoff_started": self.disposition != "definite_stop"}
+                    if self.disposition in {"bank_challenge", "unknown_redirect"}:
+                        value = page.exchange(frame["operation"], frame["arguments"], write=True)
+                        if self.disposition == "unknown_redirect":
+                            value["url"] = None
+                    else:
+                        value = {"clicked": False, "before_click": frame["arguments"]["approved_observation"],
+                                 "url": page.observation["url"], "host_result": "blocked_before_dispatch",
+                                 "owner_handoff_started": self.disposition != "definite_stop"}
                 else:
                     value = page.exchange(frame["operation"], frame["arguments"])
                 return {"reply_to": frame["call_id"], "browser_binding": frame["browser_binding"],
@@ -671,6 +676,42 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(ambiguous["library_pending"]["confirmation_id"], retry["confirmation_id"])
         self.assertEqual(self.call(self.home, retry, host=host)["status"], "original_write_pending")
 
+    def test_private_bank_handoff_reopens_historical_receipt_then_reads_original_purchase(self):
+        fixture, host, bound, confirm = self.prepare_checkout()
+        host.disposition = "bank_challenge"
+        command = str(uuid.uuid4())
+        submitted = self.call(self.home, confirm, command, host=host)
+        self.assertTrue(submitted["result"]["authentication_required"], submitted)
+        self.assertIn("Return control", submitted["result"]["next"])
+        new = self.fresh("bank-return")
+        self.reopen(new, bound)
+        historical = self.run_at(new, "library-receipt", {"request_id": command}, host=host)
+        self.assertTrue(historical["historical"])
+        self.assertEqual(historical["result"], submitted["result"])
+        fixture.shop.orders.append(fixture.order())
+        fixture.shop.tracking = "paid_and_modifiable"
+        fixture.shop.cart = {"items": [], "subtotal": 0, "delivery": None}
+        reconcile = {**confirm, "action": "reconcile"}
+        self.assertEqual(self.call(new, {**reconcile, "confirmation_id": "different"}, host=host)["status"],
+                         "original_write_pending")
+        self.assertEqual(self.call(new, {**reconcile, "order_id": "123456"}, host=host)["status"],
+                         "original_write_pending")
+        self.assertEqual(self.call(new, confirm, host=host)["status"], "original_write_pending")
+        result = self.call(new, reconcile, host=host)
+        self.assertTrue(result["result"]["confirmed"], result)
+        self.assertIsNone(result["library_pending"])
+        self.assertEqual(sum(frame.get("operation") == "mathem_checkout_submit" for frame in host.frames), 1)
+
+    def test_acknowledged_click_with_unknown_redirect_waits_for_original_permit(self):
+        _, host, _, confirm = self.prepare_checkout()
+        host.disposition = "unknown_redirect"
+        submitted = self.call(self.home, confirm, host=host)
+        self.assertEqual(submitted["result"]["authentication_status"], "unavailable", submitted)
+        waiting = self.call(self.home, {**confirm, "action": "reconcile"}, host=host)
+        self.assertEqual(waiting["status"], "original_write_pending")
+        self.assertFalse(waiting["dispatch"])
+        self.assertEqual(sum(frame.get("operation") == "mathem_checkout_submit" for frame in host.frames), 1)
+
     def test_checkout_survives_lost_scratch_after_payment_click(self):
         fixture, host, bound, confirm = self.prepare_checkout()
         command = str(uuid.uuid4())
@@ -679,6 +720,10 @@ class LibraryTests(unittest.TestCase):
         new = self.fresh("checkout-recovery")
         reopened = self.reopen(new, bound)
         self.assertEqual(reopened["pending"]["operation"], "mathem_checkout_submit")
+        waiting = self.call(new, {**confirm, "action": "reconcile"}, host=host)
+        self.assertEqual(waiting["status"], "original_write_pending")
+        self.assertIn("checkout.reconcile", waiting["next"])
+        self.assertFalse(waiting["dispatch"])
         last = self.temp / "pending-checkpoint.json"
         last.write_bytes(dots.encoded(reopened["library_checkpoint"]))
         with patch.dict(self.build, source_commit="7"*40), self.assertRaisesRegex(ValueError, "original build"):

@@ -346,35 +346,39 @@ class RecipeOperations:
             for recipe in menu.get(collection, []):
                 self._require_recipe_provider(recipe)
 
-    def _hosted_oda_page_detail(self, snapshot, request):
+    def _hosted_retail_page_detail(self, snapshot, request, provider):
         """Keep a host-read page distinct from service-verified retailer detail."""
         source = snapshot["recipe"]["source"]
+        publisher = {"oda": "Oda", "mathem": "Mathem"}[provider]
         title = unescape(snapshot["recipe"]["name"]).strip()
         url = source["url"]
         transcript = request.get("transcript")
         if transcript is None:
             return {"status": "host_page_required", "discovery_ref": snapshot["discovery_ref"],
                     "url": url, "title": title, "persisted": False,
-                    "next": "First open the exact Oda URL with the Dot's permitted public page reader. "
+                    "next": f"First open the exact {publisher} URL with the Dot's permitted public page reader. "
                             "Check the title, displayed servings, every ingredient and every step. "
                             "Use the Dot's browser only if the reader is unavailable or its page is incomplete. "
                             "If access is denied, try another enabled source. "
                             "Use a new request UUID to repeat recipes detail on this discovery_ref with transcript.kind=host_web_transcript, "
-                            "attribution (exact url, publisher Oda, title), pages, quoted interpretation and a full "
+                            f"attribution (exact url, publisher {publisher}, title), pages, quoted interpretation and a full "
                             "storage_decision. Use the returned recipe discovery_ref for planning. If the page is "
                             "unreadable, try another enabled source; do not infer recipe details from search."}
         original = transcript.get("attribution") if isinstance(transcript, dict) else None
         interpretation = transcript.get("interpretation") if isinstance(transcript, dict) else None
         if (not isinstance(original, dict) or transcript.get("kind") != "host_web_transcript"
                 or original.get("url") != url or original.get("title") != title
-                or str(original.get("publisher")).casefold() != "oda"
+                or str(original.get("publisher")).casefold() != provider
                 or not isinstance(interpretation, dict) or interpretation.get("name") != title):
-            raise RecipeError("host-read recipe must match the exact Oda catalog page, publisher and title")
+            raise RecipeError(f"host-read recipe must match the exact {publisher} catalog page, publisher and title")
         from recipes import source_yield
         servings = interpretation.get("yield")
         if (not isinstance(servings, dict) or "estimated_portions" in servings
                 or not isinstance(servings.get("quote"), str) or source_yield(servings["quote"])[1] is None):
-            raise RecipeError("quote the displayed number of person servings and its label on the Oda page")
+            raise RecipeError(f"quote the displayed number of person servings and its label on the {publisher} page")
+        if provider == "mathem" and interpretation.get("language") in (None, "", "und"):
+            # Use the /se/ page locale for Swedish measures, as in the structured-page reader.
+            transcript = {**transcript, "interpretation": {**interpretation, "language": "sv-SE"}}
         result = self._import_preview({"source_kind": "transcript", "transcript": transcript,
                                        "storage_decision": request.get("storage_decision")})
         if result.get("status") == "storage_decision_required":
@@ -404,8 +408,10 @@ class RecipeOperations:
                     "capabilities": {"recipe_detail": "public_structured_page", "native_portion_selection": False, "native_cart_expansion": False}}
             except PublicSourceDNSUnavailable as exc:
                 linked = getattr(self, "planning_recipe_source", None)
-                if provider == "oda" and linked and linked.enabled and source_recipe["source"]["kind"] == "oda":
-                    return self._hosted_oda_page_detail(snapshot, request)
+                native_reader = getattr(self, "host_recipe_page_provider", None) == provider
+                paired_oda = provider == "oda" and linked and linked.enabled
+                if source_recipe["source"]["kind"] == provider and (native_reader or paired_oda):
+                    return self._hosted_retail_page_detail(snapshot, request, provider)
                 raise RecipeError("retailer public recipe details are unavailable") from exc
             except (RecipeImportSourceError, ValueError) as exc:
                 raise RecipeError("retailer public recipe details are unavailable") from exc

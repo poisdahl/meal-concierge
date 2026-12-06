@@ -602,7 +602,8 @@ def source_ingredient_sections(
 
 def source_yield(text: str) -> tuple[dict[str, Any], float | None]:
     quantity = unit = portions = None
-    serves = re.fullmatch(r"\s*(?:serves|(?:antall\s+)?porsjoner)(?:\s*:\s*|\s+)(\d+(?:[.,]\d+)?)\s*", text, re.IGNORECASE)
+    serves = re.fullmatch(r"\s*(?:serves|(?:antall\s+)?porsjoner|(?:antal\s+)?portioner)"
+                          r"(?:\s*:\s*|\s+)(\d+(?:[.,]\d+)?)\s*", text, re.IGNORECASE)
     matched = serves or re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s+(.+?)\s*", text)
     if matched:
         try:

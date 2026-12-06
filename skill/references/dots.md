@@ -77,8 +77,20 @@ only when Mathem requires it. For first enrollment, open Mathem in a
 cloud browser tab if one is needed.
 Complete the household preferences before initial enrollment. Mathem copies
 the planning bank, menu, list and preferences once. Continue in the seeded
-Mathem household for later changes. Its store actions support new saved-card
-checkout and reads of existing orders. On scratch, bind its
+Mathem household for later changes. Search its attached catalog and open the
+selected recipe with `recipes.detail`. For `host_page_required`, follow
+[publisher recipe recovery](recipe-sources.md#recover-a-publisher-recipe-for-a-menu)
+with Mathem as publisher. Its store actions support new saved-card
+checkout and reads of existing orders. Hand over a matching bank challenge
+privately in the original tab. Tell the owner to select **Return control** and
+send **Klar** or **Ferdig** (Done) only if the chat still shows **Waiting for
+you**. On return, resume immediately. Use a fresh command UUID for
+`checkout.reconcile` with the original `confirmation_id` and verify paid tracking
+and the matching signed-in receipt. Reopening the old command UUID only shows
+its historical result. If a lost submission returns `original_write_pending`,
+resume the same reconciliation after `pending.expires_at`. Before a planned cancellation through Mathem,
+record the purchase evidence when time permits. Check the same order afterward.
+On scratch, bind its
 private Library file before the first native command following enrollment.
 
 When the owner selects Oda, continue from the planning household. Explain
