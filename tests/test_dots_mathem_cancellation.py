@@ -16,9 +16,12 @@ def cancellation_observation(receipt, delivery):
         "receipt": deepcopy(receipt),
         "delivery_lines": [delivery],
         "openers": [{"label": "Avbryt beställningen", "haspopup": "dialog", "expanded": "false"}],
-        "dialog": "Är du säker på att du vill avbryta din beställning? Du kan inte ångra detta Nej, avboka inte Avboka min beställning",
-        "buttons": ["Nej, avboka inte", "Avboka min beställning"],
     }
+
+
+def cancellation_dialog():
+    return {"text": "Är du säker på att du vill avbryta din beställning? Du kan inte ångra detta Nej, avboka inte Avboka min beställning",
+            "buttons": ["Nej, avboka inte", "Avboka min beställning"]}
 
 
 class CancellationTests(unittest.TestCase):
@@ -35,12 +38,17 @@ class CancellationTests(unittest.TestCase):
         self.observation = cancellation_observation(self.receipt, self.fixture.order()["deliverySlotDisplay"])
         self.writes = []
         self.lose_reply = False
+        self.dialog = cancellation_dialog()
+        self.final_clicks = 0
+        self.untrustworthy_ack = False
         self.browser = DotsMathemBrowser(self.shop, self.exchange, tab_id="original")
         self.app = native.MathemApplication(self.fixture.store, self.shop, self.browser)
 
     def exchange(self, operation, args, *, deadline=None, write=False):
         if operation == "mathem_cancel_review":
             self.assertFalse(write)
+            self.assertIn("Leave the opener closed", args["instructions"])
+            self.assertNotIn("expected_dialog", args)
             self.assertEqual(args["url"], self.receipt["url"])
             return deepcopy(self.observation)
         if operation == "mathem_receipt":
@@ -51,10 +59,16 @@ class CancellationTests(unittest.TestCase):
         self.assertEqual(args["order_id"], "123456")
         self.assertEqual(args["approved_observation"], self.observation)
         self.writes.append(args)
+        self.assertEqual(args["expected_dialog"], cancellation_dialog())
+        observed = {"before_open": deepcopy(self.observation), "dialog": deepcopy(self.dialog)}
+        if self.dialog != args["expected_dialog"] and not self.untrustworthy_ack:
+            return {**observed, "clicked": False, "url": self.receipt["url"],
+                    "host_result": "dialog_mismatch_before_dispatch", "owner_handoff_started": False}
+        self.final_clicks += 1
         self.shop.tracking = "cancelled"
         if self.lose_reply:
             raise HouseholdError("Lost cancellation click receipt")
-        return {"clicked": True, "before_click": deepcopy(self.observation)}
+        return {"clicked": True, **observed}
 
     def request(self, action, **fields):
         request = {"operation": "orders", "action": action, **fields}
@@ -64,7 +78,7 @@ class CancellationTests(unittest.TestCase):
     def test_original_receipt_and_explicit_single_confirm(self):
         prepared = self.request("cancel_prepare", order_id="123456")
         self.assertTrue(prepared["available"])
-        self.assertEqual(prepared["consequence"], self.observation["dialog"])
+        self.assertEqual(prepared["consequence"], "Expected Mathem warning: Är du säker på att du vill avbryta din beställning? Du kan inte ångra detta")
         self.assertFalse(self.writes)
         original = {"order_id": "123456", "confirmation_id": prepared["confirmation_id"]}
         result = self.request("cancel_confirm", **original)
@@ -101,9 +115,8 @@ class CancellationTests(unittest.TestCase):
         self.assertTrue(self.request("cancel_reconcile", **original)["cancelled"])
         self.assertEqual(len(self.writes), 1)
 
-    def test_changed_dialog_receipt_or_delivery_never_dispatches(self):
-        for field, value in (("buttons", ["Avboka min beställning"]), ("dialog", "Du kan ångra detta"),
-                             ("delivery_lines", ["Lör 12. sep 12:00 - 15:00"]),
+    def test_changed_receipt_or_delivery_never_dispatches(self):
+        for field, value in (("delivery_lines", ["Lör 12. sep 12:00 - 15:00"]),
                              ("openers", [{"label": "Avbryt beställningen", "haspopup": "", "expanded": "false"}]),
                              ("receipt", {**self.receipt, "total": "12,00 kr"}),
                              ("receipt", {**self.receipt, "order_number": "987654"}),
@@ -117,8 +130,56 @@ class CancellationTests(unittest.TestCase):
                 self.assertFalse(self.writes)
                 self.observation = saved
 
+    def test_changed_dialog_stops_inside_permit_before_any_final_click(self):
+        for field, value in (("buttons", ["Avboka min beställning"]), ("text", "Du kan ångra detta")):
+            with self.subTest(field=field):
+                self.dialog = {**cancellation_dialog(), field: value}
+                prepared = self.request("cancel_prepare", order_id="123456")
+                confirmation = prepared["confirmation_id"]
+                with self.assertRaises(CancellationPreconditionError):
+                    self.request("cancel_confirm", order_id="123456", confirmation_id=confirmation)
+                result = self.request("cancel_reconcile", confirmation_id=confirmation)
+                self.assertEqual(result["status"], "not_dispatched")
+                self.assertEqual(self.final_clicks, 0)
+                self.assertEqual(self.shop.tracking, "paid_and_modifiable")
+        self.assertEqual(len(self.writes), 2)
+
+    def test_claimed_click_with_wrong_dialog_remains_uncertain(self):
+        self.untrustworthy_ack = True
+        self.dialog["buttons"] = ["some other button"]
+        prepared = self.request("cancel_prepare", order_id="123456")
+        with self.assertRaisesRegex(HouseholdError, "uncertain"):
+            self.request("cancel_confirm", order_id="123456", confirmation_id=prepared["confirmation_id"])
+        self.assertEqual(self.fixture.store.read()["pending_cancellation"]["status"], "uncertain")
+        self.shop.finish_browser_frame.assert_not_called()
+
+    def test_lost_or_interactive_review_never_gets_a_final_click_permit(self):
+        self.observation["dialog"] = cancellation_dialog()
+        with self.assertRaisesRegex(HouseholdError, "observations"):
+            self.request("cancel_prepare", order_id="123456")
+        self.browser.exchange = Mock(side_effect=HouseholdError("lost review"))
+        with self.assertRaisesRegex(HouseholdError, "lost review"):
+            self.request("cancel_prepare", order_id="123456")
+        self.assertIsNone(self.fixture.store.read().get("pending_cancellation"))
+        self.assertFalse(self.writes)
+
+    def test_last_fresh_app_address_check_precedes_the_guard(self):
+        prepared = self.request("cancel_prepare", order_id="123456")
+        call = self.shop.call
+        reads = []
+        def changed_account(tool, arguments, **kwargs):
+            reads.append(tool)
+            if tool == "get_delivery_addresses" and reads.count(tool) == 2:
+                return {"result": [{"id": 777, "isSelected": True, "address": self.receipt["address"]}]}
+            return call(tool, arguments, **kwargs)
+        self.shop.call = changed_account
+        with self.assertRaises(CancellationPreconditionError):
+            self.request("cancel_confirm", order_id="123456", confirmation_id=prepared["confirmation_id"])
+        self.assertEqual(reads[-2:], ["order_tracking", "get_delivery_addresses"])
+        self.assertFalse(self.writes)
+
     def test_no_opener_does_not_issue_a_confirmation(self):
-        self.observation.update(openers=[], dialog=None, buttons=[])
+        self.observation["openers"] = []
         self.assertFalse(self.request("cancel_prepare", order_id="123456")["available"])
         self.assertIsNone(self.fixture.store.read().get("pending_cancellation"))
         self.assertFalse(self.writes)

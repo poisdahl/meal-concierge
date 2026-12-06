@@ -644,14 +644,17 @@ class LibraryTests(unittest.TestCase):
                         raise TaskLost()
                     if frame["operation"] == "mathem_cancel_submit" and self.disposition == "cancelled":
                         fixture.shop.tracking = "cancelled"
-                        value = {"clicked": True, "before_click": deepcopy(frame["arguments"]["approved_observation"])}
+                        from test_dots_mathem_cancellation import cancellation_dialog
+                        value = {"clicked": True, "before_open": deepcopy(frame["arguments"]["approved_observation"]),
+                                 "dialog": cancellation_dialog()}
                     elif self.disposition in {"bank_challenge", "unknown_redirect"}:
                         value = page.exchange(frame["operation"], frame["arguments"], write=True)
                         if self.disposition == "unknown_redirect":
                             value["url"] = None
                     else:
                         original = page.receipt if frame["operation"] == "mathem_cancel_submit" else page.observation
-                        value = {"clicked": False, "before_click": frame["arguments"]["approved_observation"],
+                        observation_key = "before_open" if frame["operation"] == "mathem_cancel_submit" else "before_click"
+                        value = {"clicked": False, observation_key: frame["arguments"]["approved_observation"],
                                  "url": original["url"], "host_result": "blocked_before_dispatch",
                                  "owner_handoff_started": self.disposition != "definite_stop"}
                 else:
@@ -846,12 +849,23 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.run_at(cold, "library-receipt", {"request_id": command})["status"], "incomplete")
         reconcile = {**confirm, "action": "cancel_reconcile"}
         blocked = (confirm, {**reconcile, "confirmation_id": "different"}, {**reconcile, "order_id": "123457"},
-                   {**reconcile, "force": True}, {"operation": "checkout", "action": "reconcile",
-                                                  "confirmation_id": confirm["confirmation_id"]})
-        for request in (reconcile, *blocked):
+                   {**reconcile, "response_view": "agent", "force": True},
+                   {**reconcile, "response_view": "other"}, {**reconcile, "response_view": []},
+                   {"operation": "checkout", "action": "reconcile", "confirmation_id": confirm["confirmation_id"]})
+        for request in (reconcile, {**reconcile, "response_view": "agent"}, *blocked):
             stopped = self.call(cold, request, host=host)
             self.assertEqual(stopped["status"], "original_write_pending", stopped)
             self.assertFalse(stopped["dispatch"])
+
+        with patch.object(portable, "wall_time", return_value=10**11), \
+                patch.object(native, "wall_now", return_value=datetime.now(timezone.utc) + timedelta(hours=1)):
+            for request in blocked:
+                self.assertEqual(self.call(cold, request, host=host)["status"], "original_write_pending")
+            for view in ("full", "agent"):
+                ongoing = self.call(cold, {**reconcile, "response_view": view}, host=host)
+                self.assertTrue(ongoing["ok"], ongoing)
+                self.assertFalse(ongoing["result"]["cancelled"])
+                self.assertEqual(ongoing["library_pending"]["request_id"], command)
 
         floor = self.temp / "cancel-checkpoint.json"
         floor.write_bytes(dots.encoded(restored["library_checkpoint"]))
@@ -869,16 +883,18 @@ class LibraryTests(unittest.TestCase):
                     recover(request, str(uuid.uuid4()))
             self.assertEqual(recover({"operation": "orders", "action": "get", "order_id": confirm["order_id"]},
                                      str(uuid.uuid4()))["result"]["tracking"]["status"], "paid_and_modifiable")
-            active = recover(reconcile, str(uuid.uuid4()))
+            active = recover({**reconcile, "response_view": "full"}, str(uuid.uuid4()))
             self.assertTrue(active["ok"], active)
             self.assertFalse(active["result"]["cancelled"])
             self.assertFalse(active["result"]["retry_allowed"])
+            self.assertIn("directly with Mathem", active["result"]["next"])
+            self.assertEqual(active["result"]["confirmation_id"], confirm["confirmation_id"])
             self.assertEqual(active["library_pending"]["request_id"], command)
             with self.assertRaisesRegex(ValueError, "original build"):
                 self.run_at(replacement, "library-upgrade", registration)
             fixture.shop.tracking = "cancelled"
             receipt_id = str(uuid.uuid4())
-            settled = recover(reconcile, receipt_id)
+            settled = recover({**reconcile, "response_view": "agent"}, receipt_id)
             terminal = settled["result"]
             self.assertTrue(terminal["cancelled"], terminal)
             self.assertEqual(terminal["order_id"], confirm["order_id"])

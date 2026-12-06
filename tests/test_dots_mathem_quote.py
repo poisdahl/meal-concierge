@@ -1,4 +1,5 @@
 """Selected Mathem catalog quotes use saved amounts and cannot change the cart."""
+import time
 import unittest
 from unittest.mock import patch
 import uuid
@@ -50,6 +51,38 @@ class MathemQuoteTests(unittest.TestCase):
                          [("get_delivery_addresses", "read"), ("product_search", "read")])
         self.assertEqual(self.dot.host.frames[-1]["arguments"]["queries"], ["ägg"])
         self.assertIn("shopping_list quote", dots_mathem.discovery(self.dot.home)["shopping_list_quote"])
+
+    def test_recorded_stock_changes_the_required_amount_and_package_price(self):
+        listed = self.result({"operation": "shopping_list", "action": "get"})
+        stock = listed["stock_check"]
+        egg = next(row for row in stock["items"] if row["item"] == "ägg")
+        adjusted = self.result({"operation": "shopping_list", "action": "record_stock", "stock_ref": stock["stock_ref"],
+                                "stock_answers": [{"requirement_id": egg["requirement_id"], "action": "have_quantity",
+                                                   "quantity": 3, "unit": "count"}]})
+        self.assertEqual(adjusted["menu_ref"], self.request["menu_ref"])
+        self.assertNotEqual(adjusted["list_ref"], self.request["list_ref"])
+        self.assertFalse(self.dot.call(self.request)["ok"])
+        current = next(row for row in adjusted["items"] if row["item"] == "ägg")
+        self.assertEqual(current["confirmed_pantry_quantity"], {"numerator": 3, "denominator": 1})
+        before = self.state.read_bytes()
+        quoted = self.result({**self.request, "list_ref": adjusted["list_ref"], "selected_requirement_ids": [current["id"]]})
+        row, = quoted["items"]
+        self.assertEqual(row["required"], {"numerator": 5, "denominator": 1})
+        self.assertEqual((row["package_count"], quoted["merchandise_ore"]), (1, 3000))
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertTrue(all(frame["effect"] == "read" for frame in self.dot.host.frames))
+
+    def test_expired_or_missing_search_returns_unresolved_without_prices(self):
+        with patch("planning_operations.time", wraps=time) as clock:
+            clock.monotonic.return_value = float("inf")
+            expired = self.result(self.request)
+        with patch.object(dots_mathem.MathemApplication, "_product_observations", return_value={}):
+            missing = self.result(self.request)
+        for quote, reason in ((expired, "provider_search_deadline"), (missing, "provider_search_unavailable")):
+            row, = quote["items"]
+            self.assertEqual((row["status"], row["reasons"], row["candidates"]), ("unresolved", [reason], []))
+            self.assertIsNone(quote["merchandise_ore"])
+        self.assertFalse(any(frame["tool"] == "product_search" for frame in self.dot.host.frames))
 
     def test_ambiguous_ingredient_needs_current_candidate_and_unavailable_price_stays_unresolved(self):
         def result_rows(frame, reply):

@@ -79,7 +79,7 @@ def selected_quote(app, request):
     for row in plan["requirements"]:
         if row.get("candidate_approval"):
             continue
-        observed = observations[row["requirement_id"]]
+        observed = observations.get(row["requirement_id"], {})
         hints = {hint["product_ref"] for hint in row.get("product_hints", []) if hint.get("provider") == "mathem"}
         query = ingredient_search(row["identity"], "mathem")
         matches = [product["product_ref"] for product in observed.get("products", [])
@@ -101,7 +101,7 @@ def selected_quote(app, request):
     foods = {row["requirement_id"]: ingredient_search(row["identity"], "mathem") for row in plan["requirements"]}
     for row in plan["requirements"]:
         key = row["requirement_id"]
-        observed = observations[key]
+        observed = observations.get(key, {})
         item = {"requirement_id": key, "ingredient": row["item"], "required": row["quantity"], "unit": row["unit"]}
         selection = row.get("selection")
         priced = _priced_packages(selection, observed) if selection else None

@@ -90,11 +90,14 @@ you**. On return, resume immediately. Use a fresh command UUID for
 `checkout.reconcile` with the original `confirmation_id` and verify paid tracking
 and the matching signed-in receipt. Reopening the old command UUID only shows
 its historical result. If a lost submission returns `original_write_pending`,
-resume the same reconciliation after `pending.expires_at`. Before a planned
-cancellation, record the purchase evidence when time permits. Use
+resume the same reconciliation after `pending.expires_at`. Reconcile the original checkout before starting a Dot cancellation. If the
+deadline is close and checkout is still unresolved, direct the owner to the
+exact order in Mathem and reconcile checkout afterward. For a settled order use
 `orders.cancel_prepare`, show the specific order and consequence, and obtain
 confirmation before `orders.cancel_confirm`. After an interrupted cancellation,
 check the original receipt and use `orders.cancel_reconcile` on the same
+confirmation. If the order still appears active and the deadline is close,
+direct the owner to Mathem for the exact order, then reconcile the same
 confirmation. Report the observed merchant status and keep bank settlement separate.
 On scratch, bind its
 private Library file before the first native command following enrollment.

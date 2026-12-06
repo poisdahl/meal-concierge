@@ -413,7 +413,14 @@ class MathemApplication(Application):
                 return {"cancelled": False, "retry_allowed": False, "confirmation_id": confirmation,
                         "pending_until": frame["expires_at"],
                         "next": "Reconcile this same order cancellation after the original permit expires."}
-        return super()._orders(request)
+        result = super()._orders(request)
+        if (action == "cancel_reconcile" and result.get("cancelled") is False and not result.get("status")
+                and result.get("retry_allowed") is False and result.get("tracking")):
+            return {**result, "confirmation_id": confirmation, "order_id": target,
+                    "next": "Mathem has not confirmed cancellation. Check this same confirmation again. "
+                            "If the deadline is close, ask the owner to check the exact order directly with Mathem, "
+                            "then reconcile the original confirmation."}
+        return result
 
     def _checkout_authentication_wait(self, pending, deadline):
         from dots_mathem_checkout import HANDOFF_RETURN

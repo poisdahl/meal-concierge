@@ -365,8 +365,10 @@ Local Chrome and the store app have separate sessions.
    A recorded bank handoff can be reconciled immediately, including after reopening
    the private register. If the submission was interrupted and the register returns
    `original_write_pending`, resume that reconciliation after `pending.expires_at`.
-   If the owner plans to cancel, capture the purchase evidence first when time
-   allows. For an eligible order, follow the Mathem cancellation steps below.
+   Reconcile the original checkout before starting a Dot cancellation. If the
+   cancellation deadline is near and checkout remains unresolved, the owner
+   can use the exact order in Mathem directly. Reconcile the original checkout
+   afterward. For a settled checkout, follow the cancellation steps below.
    Report the cancellation and any refund separately. If the owner
    already cancelled before the original purchase was verified, report the
    observed order status and keep the checkout unresolved if Mathem can no
@@ -394,15 +396,19 @@ again and verify the selection. A quote leaves the cart as it was.
 
 **Cancel an existing order.** Identify the intended order with `orders.list` or
 `orders.get`. Use `orders.cancel_prepare` with that `order_id` in the signed-in
-Mathem tab. Show the order, delivery, SEK total and the consequence Mathem
-displays. Ask for confirmation of that exact cancellation. Use
+Mathem tab. Show the order, delivery and SEK total. Explain that cancelling the order is
+irreversible and ask for confirmation of that exact order. The Dot checks
+Mathem’s actual warning and buttons before submitting. Use
 `orders.cancel_confirm` with the reviewed order ID and returned
 `confirmation_id`. If the reply is lost, reopen the original command receipt.
 Use a fresh command UUID for `orders.cancel_reconcile` with the original
 confirmation ID to check the same order. If the original click may still be
 in flight, wait for its permit to expire before reconciling. A fresh check
 must match the signed-in receipt and Mathem's order status before reporting
-cancellation. A cancelled order alone supplies no evidence of a bank refund.
+cancellation. If Mathem still shows an active order, keep the original
+confirmation for later checks. If the deadline is close, the owner can check
+the exact order directly with Mathem and ask Mathem to resolve it. Reconcile
+the same confirmation afterward. Track any bank refund separately.
 
 For Mathem recipes, use retailer discovery in the enrolled Mathem household.
 The attached app supplies the catalog cards. Ask `recipes.detail` for the

@@ -488,7 +488,8 @@ def recovery_allowed(pending, request):
         if (operation == "orders" and action == "cancel_reconcile" and pending.get("confirmation_id")
                 and request.get("confirmation_id") == pending["confirmation_id"]
                 and request.get("order_id", pending["order_id"]) == pending["order_id"]
-                and request.keys() <= {"operation", "action", "confirmation_id", "order_id"}):
+                and request.get("response_view", "full") in ("full", "agent")
+                and request.keys() <= {"operation", "action", "confirmation_id", "order_id", "response_view"}):
             return "reconcile"
         return None
     actions = {"manipulate_cart": {("cart", "reconcile_change"), ("cart", "accept_current"), ("cart", "reconcile")},

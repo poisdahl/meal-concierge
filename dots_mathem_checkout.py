@@ -58,28 +58,32 @@ RECEIPT_GUIDE = (
 
 CANCEL_OPENER = {"label": "Avbryt beställningen", "haspopup": "dialog", "expanded": "false"}
 CANCEL_BUTTONS = ["Nej, avboka inte", "Avboka min beställning"]
-CANCEL_CONSEQUENCE = "Är du säker på att du vill avbryta din beställning? Du kan inte ångra detta " + " ".join(CANCEL_BUTTONS)
+CANCEL_WARNING = "Är du säker på att du vill avbryta din beställning? Du kan inte ångra detta"
+CANCEL_DIALOG = {"text": CANCEL_WARNING + " " + " ".join(CANCEL_BUTTONS), "buttons": CANCEL_BUTTONS}
 CANCEL_REVIEW_GUIDE = (
-    "Open only this signed-in Swedish order receipt on the registered tab. Return {receipt,delivery_lines,"
-    "openers,dialog,buttons}. For receipt observe {url,order_number,signed_in,address,total_label,total,"
-    "account_url,address_edit_urls} using the unique delivery address, exact Totalt inkl. moms row and the "
-    "account's actual delivery address edit links. Read every delivery window line. List all visible enabled "
-    "Avbryt beställningen controls as {label,haspopup,expanded} from their text and aria attributes. "
-    "Only open a unique closed control explicitly declaring a dialog. Read the unique dialog's full text "
-    "and all visible enabled button labels in order. Dismiss only via Nej, avboka inte. Never confirm "
-    "cancellation in this read. If the opener is absent return openers:[], dialog:null, buttons:[]."
+    "Read only the original signed-in Swedish order receipt on the registered tab. Return "
+    "{receipt,delivery_lines,openers}. For receipt observe {url,order_number,signed_in,address,total_label,"
+    "total,account_url,address_edit_urls} using the unique delivery address, exact Totalt inkl. moms row "
+    "and the account's actual delivery address edit links. Read every delivery window line. List every "
+    "visible enabled Avbryt beställningen control as {label,haspopup,expanded} from its text and aria "
+    "attributes. Leave the opener closed. Never open, dismiss or interact with a cancellation dialog "
+    "in this read. If the opener is absent return openers:[]."
 )
 CANCEL_SUBMIT_GUIDE = (
-    "On this exact original signed-in order tab recheck every receipt field, the account, delivery window, "
-    "closed dialog opener, consequence and both enabled buttons against approved_observation. Open only the "
-    "unique Avbryt beställningen dialog opener. Immediately before the final click verify the complete "
-    "observation and the same dialog. Only if all match within this permit click Avboka min beställning "
-    "once or hand that one click to the owner privately when required. " + HANDOFF_RETURN +
-    " Never repeat a click or initiate a refund. Return {clicked:true,before_click:<complete fresh observation>} "
-    "only when that single click is known. Only if the host definitively blocks before dispatch with no click "
-    "and no owner takeover, return {clicked:false,before_click:<fresh observation>,url:<unchanged receipt URL>,"
-    "host_result:'blocked_before_dispatch',owner_handoff_started:false}. For a timeout, live handoff or other "
-    "unknown outcome stop and reconcile this cancellation."
+    "Within this permit, capture before_open from the original signed-in tab BEFORE opening the dialog. "
+    "Check every receipt, account, delivery and closed-opener field against approved_observation. Only on "
+    "an exact match open the one Avbryt beställningen dialog opener. In the single visible dialog read "
+    "its full text and all visible enabled button labels in order as {text,buttons}. Check this actual "
+    "dialog against expected_dialog. Immediately before the final click verify the same order URL, account, "
+    "receipt, delivery, dialog and buttons; the opener may now be expanded. Only on an exact match click "
+    "Avboka min beställning once or hand that one click to the owner privately when required. " + HANDOFF_RETURN +
+    " Return {clicked:true,before_open,dialog} only when that final click is known. Never repeat it or initiate "
+    "a refund. If the observed dialog differs, stop before any final click or handoff and return "
+    "{clicked:false,before_open,dialog,url,host_result:'dialog_mismatch_before_dispatch',owner_handoff_started:false}. "
+    "If the host definitively blocks the final action before dispatch and no owner handoff began, return "
+    "{clicked:false,before_open,url,host_result:'blocked_before_dispatch',owner_handoff_started:false}. In both "
+    "cases url must be the unchanged receipt URL. A lost reply, live handoff or uncertain click requires "
+    "reconciliation; never report a definite stop for these cases."
 )
 
 
@@ -290,19 +294,18 @@ class DotsMathemBrowser:
         observation = self.exchange("mathem_cancel_review", {
             "order_id": order_id, "url": MathemBrowser._order_url(order_id), "instructions": CANCEL_REVIEW_GUIDE,
         }, deadline=deadline)
-        fields(observation, "receipt delivery_lines openers dialog buttons")
+        fields(observation, "receipt delivery_lines openers")
         binding = self._receipt_binding(order_id, order, rows, observation["receipt"])
         address = order.get("deliveryAddress", order.get("delivery_address"))
         if address is not None and literal(address).casefold() != binding["receipt_address"].casefold():
             raise HouseholdError("Mathem cancellation receipt address differs from the original order")
         if not cancellation_delivery_matches(expected["delivery_text"], observation["delivery_lines"], provider="mathem"):
             raise HouseholdError("Mathem cancellation delivery differs from the original order")
-        if observation["openers"] == [] and observation["dialog"] is None and observation["buttons"] == []:
+        if observation["openers"] == []:
             return {"available": False, "reason": "Mathem does not offer cancellation on this order receipt"}
-        if (observation["openers"] != [CANCEL_OPENER] or observation["buttons"] != CANCEL_BUTTONS
-                or literal(observation["dialog"]) != CANCEL_CONSEQUENCE):
-            raise HouseholdError("The Mathem cancellation controls or consequence changed")
-        return {"available": True, "binding": binding, "consequence": CANCEL_CONSEQUENCE,
+        if observation["openers"] != [CANCEL_OPENER]:
+            raise HouseholdError("The closed Mathem cancellation opener changed")
+        return {"available": True, "binding": binding, "consequence": "Expected Mathem warning: " + CANCEL_WARNING,
                 "native_observation": deepcopy(observation)}
 
     def submit_cancellation(self, order_id, order, review, before_click=None, *, deadline=None):
@@ -315,6 +318,11 @@ class DotsMathemBrowser:
             require_provider_identity(tracking, order_id, tracking=True)
             if fresh != order or tracking.get("status") != "paid_and_modifiable":
                 raise HouseholdError("Mathem order is no longer the same paid and modifiable order")
+            # This is a fresh get_delivery_addresses call even if other app reads used a cached account check.
+            receipt = current["native_observation"]["receipt"]
+            reference = bound_address(self.addresses(deadline), receipt["address"], receipt, selected=False)
+            if reference != review["binding"]["account_reference_digest"]:
+                raise HouseholdError("The Mathem account changed before cancellation")
             if deadline is not None and time.monotonic() >= deadline:
                 raise HouseholdError("The Mathem cancellation approval expired")
             before_click()
@@ -323,19 +331,35 @@ class DotsMathemBrowser:
         observation = current["native_observation"]
         try:
             result = self.exchange("mathem_cancel_submit", {"order_id": order_id,
-                "approved_observation": observation, "instructions": CANCEL_SUBMIT_GUIDE}, deadline=deadline, write=True)
+                "approved_observation": observation, "expected_dialog": deepcopy(CANCEL_DIALOG),
+                "instructions": CANCEL_SUBMIT_GUIDE}, deadline=deadline, write=True)
         except RetailPreDispatchError as exc:
             raise CancellationPreconditionError(str(exc)) from exc
-        if (isinstance(result, dict) and set(result) == {"clicked", "before_click", "url", "host_result", "owner_handoff_started"}
-                and result["clicked"] is False and result["owner_handoff_started"] is False
-                and result["host_result"] == "blocked_before_dispatch" and result["url"] == MathemBrowser._order_url(order_id)
-                and canonical(result["before_click"]) == canonical(observation)):
-            self.provider_client.finish_browser_frame()
-            raise CancellationPreconditionError("Mathem blocked cancellation before dispatch; prepare a fresh cancellation")
-        fields(result, "clicked before_click")
-        if result["clicked"] is not True or canonical(result["before_click"]) != canonical(observation):
+        if not isinstance(result, dict) or canonical(result.get("before_open")) != canonical(observation):
+            raise HouseholdError("The original Mathem cancellation click is uncertain; reconcile it")
+        if result.get("clicked") is False:
+            reason = result.get("host_result")
+            expected_fields = "clicked before_open url host_result owner_handoff_started"
+            if reason == "dialog_mismatch_before_dispatch":
+                fields(result, expected_fields + " dialog")
+                changed = not self._matches_cancel_dialog(result["dialog"])
+            else:
+                fields(result, expected_fields)
+                changed = reason == "blocked_before_dispatch"
+            if changed and result["owner_handoff_started"] is False and result["url"] == MathemBrowser._order_url(order_id):
+                self.provider_client.finish_browser_frame()
+                raise CancellationPreconditionError("Mathem cancellation stopped before dispatch; prepare a fresh cancellation")
+        fields(result, "clicked before_open dialog")
+        if result["clicked"] is not True or not self._matches_cancel_dialog(result["dialog"]):
             raise HouseholdError("Mathem cancellation has an uncertain outcome; reconcile the original request")
         self.provider_client.finish_browser_frame()
+
+    @staticmethod
+    def _matches_cancel_dialog(dialog):
+        fields(dialog, "text buttons")
+        if not isinstance(dialog["buttons"], list) or any(not isinstance(label, str) for label in dialog["buttons"]):
+            raise HouseholdError("Mathem cancellation button evidence is incomplete")
+        return literal(dialog["text"]) == CANCEL_DIALOG["text"] and dialog["buttons"] == CANCEL_BUTTONS
 
     def order_followup(self, order_id, order, *, deadline=None):
         # A confirmed checkout notice may ask the browser about available corrections.
