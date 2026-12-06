@@ -199,7 +199,7 @@ portions and significant substitutions.
 |---|---|---|
 | Oda (Norway) | Keep menus in the planning home. In the separate hosted Oda home, use the attached app to compare or add all or selected measured ingredients from a saved menu. | Saved card or Vipps in the signed-in shop, in NOK. Eligible orders support additions, reductions and delivery moves. Use the signed-in receipt for cancellation. |
 | MENY (Norway) | Browse the public catalog from the planning home. For signed-in shopping, save the recipes and menu in the separate native MENY household and use its bound browser tab. | Vipps for home delivery, in NOK. Read the exact order for eligible edits or cancellation. |
-| Mathem (Sweden) | Enrollment copies the planning home's recipes, current menu, list and preferences once. Continue planning and shopping in the Mathem household with the attached app and signed-in Swedish tab. | Saved card for a new purchase, in SEK. Existing-order tools read the order list and individual receipts. |
+| Mathem (Sweden) | Enrollment copies the planning home's recipes, current menu, list and preferences once. Continue planning and shopping in the Mathem household with the attached app and signed-in Swedish tab. | Saved card for a new purchase, in SEK. Price selected ingredients on a saved list and review or cancel an eligible order in the signed-in tab. |
 
 On hosted Oda, the one-package cart test adds and removes its unit. For a request
 to keep groceries in the cart, use the saved-menu workflow with the owner's
@@ -365,9 +365,11 @@ Local Chrome and the store app have separate sessions.
    A recorded bank handoff can be reconciled immediately, including after reopening
    the private register. If the submission was interrupted and the register returns
    `original_write_pending`, resume that reconciliation after `pending.expires_at`.
-   If the owner plans to cancel, capture the purchase evidence first when time
-   allows. For cancellation use Mathem directly, then check the same order
-   with `orders.get`. Report cancellation and any refund separately. If the owner
+   Reconcile the original checkout before starting a Dot cancellation. If the
+   cancellation deadline is near and checkout remains unresolved, the owner
+   can use the exact order in Mathem directly. Reconcile the original checkout
+   afterward. For a settled checkout, follow the cancellation steps below.
+   Report the cancellation and any refund separately. If the owner
    already cancelled before the original purchase was verified, report the
    observed order status and keep the checkout unresolved if Mathem can no
    longer establish the link. Keep using the original attempt.
@@ -379,6 +381,34 @@ Local Chrome and the store app have separate sessions.
    fields in `result`, echoing `browser_binding` and `operation` instead of the
    plugin and tool. Use the exact command ID for its `receipt`. If the original
    purchase outcome is uncertain, reconcile that checkout before another write.
+
+**Price selected ingredients.** From the enrolled Mathem home, read
+`shopping_list.get` and match the owner's selection to the current measured
+rows. Call `shopping_list.quote` with the returned `menu_ref`, `list_ref` and
+`selected_requirement_ids`. Show the required amount, matched product,
+package count and price in SEK for each selected row. Label estimated weights
+and any partial subtotal. The merchandise estimate excludes deposits, bags,
+delivery and checkout fees. If a match needs a choice, show the observed
+products. To reprice the user's choice, repeat the quote with a fresh command
+UUID and `candidate_approvals` entries containing `requirement_id` and
+`candidate_refs: [product_ref]`. If the menu or list has changed, read it
+again and verify the selection. A quote leaves the cart as it was.
+
+**Cancel an existing order.** Identify the intended order with `orders.list` or
+`orders.get`. Use `orders.cancel_prepare` with that `order_id` in the signed-in
+Mathem tab. Show the order, delivery and SEK total. Explain that cancelling the order is
+irreversible and ask for confirmation of that exact order. The Dot checks
+Mathem’s actual warning and buttons before submitting. Use
+`orders.cancel_confirm` with the reviewed order ID and returned
+`confirmation_id`. If the reply is lost, reopen the original command receipt.
+Use a fresh command UUID for `orders.cancel_reconcile` with the original
+confirmation ID to check the same order. If the original click may still be
+in flight, wait for its permit to expire before reconciling. A fresh check
+must match the signed-in receipt and Mathem's order status before reporting
+cancellation. If Mathem still shows an active order, keep the original
+confirmation for later checks. If the deadline is close, the owner can check
+the exact order directly with Mathem and ask Mathem to resolve it. Reconcile
+the same confirmation afterward. Track any bank refund separately.
 
 For Mathem recipes, use retailer discovery in the enrolled Mathem household.
 The attached app supplies the catalog cards. Ask `recipes.detail` for the
@@ -431,7 +461,9 @@ build. Supply `library_file_id`, the absolute private `registration_file` and
 `checkpoint_file`. This restores the saved Mathem plan and command history
 without starting another purchase. If a write is pending, inspect its original
 receipt, cart or delivery and reconcile that exact attempt. For an interrupted
-payment use `checkout.reconcile` with the original confirmation ID. Keep the
+payment use `checkout.reconcile` with the original confirmation ID. For an
+interrupted cancellation use `orders.cancel_reconcile` with its original
+cancellation confirmation ID. Keep the
 original account and browser tab available for card authentication.
 
 For a planned program update, reconcile outstanding shopping on the original

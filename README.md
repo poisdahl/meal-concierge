@@ -195,8 +195,12 @@ the itemized changes and accept the exact revised cart total before checkout.
 **Planning and preparing checkout do not place an order.** By default, you
 confirm the final summary before ordering or cancelling where the store supports it.
 Managed households can opt into standing authorization and automatic ordering
-separately. A Dot can schedule planning only. A Mathem Dot can check out and
-read an existing order. For changes or cancellation, use Mathem directly.
+separately. A Dot can schedule planning only. On a Mathem Dot, ask “Price just
+the rice and carrots on my saved list.” The Dot looks up the packages you need,
+shows the estimate in SEK and flags anything it could not price. To cancel an
+existing Mathem order, ask the Dot to review it. It shows the order and the
+consequence, asks for confirmation, and checks the outcome with Mathem.
+For other changes to an existing order, use Mathem directly.
 Bank and phone approvals stay private.
 If an order, payment or cancellation result is unclear, check the original attempt
 before trying again.

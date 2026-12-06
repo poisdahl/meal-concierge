@@ -168,6 +168,8 @@ def _page(value, request):
 
 def handle_shopping_list(app, request):
     action = request.get('action', 'get')
+    if action == 'quote' and hasattr(app, '_quote_selected_ingredients'):
+        return app._quote_selected_ingredients(request)
     if action not in {'get', 'update', 'refresh', 'match', 'record_stock'}:
         raise HouseholdError('unknown shopping_list action')
     current = build_list(app.store.read())

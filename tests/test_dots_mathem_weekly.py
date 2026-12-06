@@ -336,6 +336,14 @@ class InstalledMathemWeekTests(unittest.TestCase):
         reopened = self.shop(operation="mathem_browser", action="replace_tab", previous_tab_id=original, tab_id="next-visit")
         self.assertEqual(reopened["status"], "browser_rebound")
         self.shop(operation="setup", action="apply", keep_current=True)
+        shopping_list = self.shop(operation="shopping_list", action="get")
+        rice = next(row for row in shopping_list["items"] if row["item"] == "ris")
+        rice_quote = self.shop(operation="shopping_list", action="quote", menu_ref=ref,
+                               list_ref=shopping_list["list_ref"], selected_requirement_ids=[rice["id"]])
+        self.assertEqual((rice_quote["status"], rice_quote["currency"], rice_quote["merchandise_ore"]),
+                         ("quoted", "SEK", 3000))
+        self.assertEqual(self.searched, {"ris"})
+        self.assertEqual(self.writes, [])
         base = {"operation": "products", "action": "prepare", "menu_ref": ref}
         first = self.shop(**base)["product_plan"]
         choices = [

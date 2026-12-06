@@ -144,7 +144,7 @@ def ingredient_search(identity, provider):
 
 def nonfood_candidate(product):
     name = str(product.get('name') or '').casefold()
-    return bool(re.search(r'\b(?:cat food|dog food|pet food|kattemat|hundemat|våtfôr|tørrfôr|whiskas|ansiktsservietter|lommetørklær|lommetørkler|tørkepapir|toalettpapir|body butter|hair butter)\b', name))
+    return bool(re.search(r'\b(?:cat food|dog food|pet food|kattemat|hundemat|kattmat|hundmat|kattfoder|hundfoder|våtfôr|tørrfôr|whiskas|ansiktsservietter|lommetørklær|lommetørkler|tørkepapir|toalettpapir|body butter|hair butter)\b', name))
 
 
 def _positive_fraction(value: Any) -> Fraction | None:

@@ -603,7 +603,7 @@ class LibraryTests(unittest.TestCase):
         self.assertIsNone(ending["library_pending"])
         self.assertFalse(any(frame.get("tool") == "select_delivery_slot" for frame in self.host.frames))
 
-    def prepare_checkout(self):
+    def commerce_household(self):
         from core import StateStore
         from dots_mathem_checkout import DotsMathemBrowser, SITE
         from test_dots_mathem_checkout import CheckoutTests
@@ -636,16 +636,26 @@ class LibraryTests(unittest.TestCase):
                 frame = self.frames[-1]
                 if frame["kind"] != "mathem_browser_request":
                     return super().line(deadline)
-                if frame["effect"] == "write":
+                if frame["operation"] == "mathem_cancel_review":
+                    from test_dots_mathem_cancellation import cancellation_observation
+                    value = cancellation_observation(page.receipt, fixture.order()["deliverySlotDisplay"])
+                elif frame["effect"] == "write":
                     if self.disposition == "lost":
                         raise TaskLost()
-                    if self.disposition in {"bank_challenge", "unknown_redirect"}:
+                    if frame["operation"] == "mathem_cancel_submit" and self.disposition == "cancelled":
+                        fixture.shop.tracking = "cancelled"
+                        from test_dots_mathem_cancellation import cancellation_dialog
+                        value = {"clicked": True, "before_open": deepcopy(frame["arguments"]["approved_observation"]),
+                                 "dialog": cancellation_dialog()}
+                    elif self.disposition in {"bank_challenge", "unknown_redirect"}:
                         value = page.exchange(frame["operation"], frame["arguments"], write=True)
                         if self.disposition == "unknown_redirect":
                             value["url"] = None
                     else:
-                        value = {"clicked": False, "before_click": frame["arguments"]["approved_observation"],
-                                 "url": page.observation["url"], "host_result": "blocked_before_dispatch",
+                        original = page.receipt if frame["operation"] == "mathem_cancel_submit" else page.observation
+                        observation_key = "before_open" if frame["operation"] == "mathem_cancel_submit" else "before_click"
+                        value = {"clicked": False, observation_key: frame["arguments"]["approved_observation"],
+                                 "url": original["url"], "host_result": "blocked_before_dispatch",
                                  "owner_handoff_started": self.disposition != "definite_stop"}
                 else:
                     value = page.exchange(frame["operation"], frame["arguments"])
@@ -655,6 +665,10 @@ class LibraryTests(unittest.TestCase):
         host = BrowserHost()
         bound = self.enroll()
         self.call(self.home, {"operation": "setup", "action": "apply", "keep_current": True}, host=host)
+        return fixture, host, bound
+
+    def prepare_checkout(self):
+        fixture, host, bound = self.commerce_household()
         prepared = self.call(self.home, {"operation": "checkout", "action": "prepare"}, host=host)
         self.assertTrue(prepared["ok"], prepared)
         confirm = {"operation": "checkout", "action": "confirm", "confirmation_id": prepared["result"]["confirmation_id"]}
@@ -809,6 +823,131 @@ class LibraryTests(unittest.TestCase):
                 recover(confirm)
             self.assertEqual(self.run_at(fresh, "library-upgrade", bind)["status"], "library_upgraded")
         self.assertEqual(sum(f["effect"] == "write" for f in host.frames), 1)
+
+    def prepare_cancellation(self):
+        fixture, host, bound = self.commerce_household()
+        order = fixture.order()
+        fixture.shop.orders.append(order)
+        fixture.shop.tracking = "paid_and_modifiable"
+        target = {"operation": "orders", "order_id": order["orderNumber"]}
+        prepared = self.call(self.home, {**target, "action": "cancel_prepare"}, host=host)
+        self.assertTrue(prepared["ok"] and prepared["result"]["available"], prepared)
+        confirm = {**target, "action": "cancel_confirm", "confirmation_id": prepared["result"]["confirmation_id"]}
+        self.assertFalse(any(frame["effect"] == "write" for frame in host.frames))
+        return fixture, host, bound, confirm
+
+    def test_lost_cancellation_is_fenced_until_exact_order_proof_and_survives_upgrade(self):
+        fixture, host, bound, confirm = self.prepare_cancellation()
+        command = str(uuid.uuid4())
+        with self.assertRaises(TaskLost):
+            self.call(self.home, confirm, command, host=host)
+        cold = self.fresh("cancel-recovery")
+        restored = self.reopen(cold, bound)
+        pending = restored["pending"]
+        self.assertEqual((pending["operation"], pending["request_id"], pending["confirmation_id"], pending["order_id"]),
+                         ("mathem_cancel_submit", command, confirm["confirmation_id"], confirm["order_id"]))
+        self.assertEqual(self.run_at(cold, "library-receipt", {"request_id": command})["status"], "incomplete")
+        reconcile = {**confirm, "action": "cancel_reconcile"}
+        blocked = (confirm, {**reconcile, "confirmation_id": "different"}, {**reconcile, "order_id": "123457"},
+                   {**reconcile, "response_view": "agent", "force": True},
+                   {**reconcile, "response_view": "other"}, {**reconcile, "response_view": []},
+                   {"operation": "checkout", "action": "reconcile", "confirmation_id": confirm["confirmation_id"]})
+        for request in (reconcile, {**reconcile, "response_view": "agent"}, *blocked):
+            stopped = self.call(cold, request, host=host)
+            self.assertEqual(stopped["status"], "original_write_pending", stopped)
+            self.assertFalse(stopped["dispatch"])
+
+        with patch.object(portable, "wall_time", return_value=10**11), \
+                patch.object(native, "wall_now", return_value=datetime.now(timezone.utc) + timedelta(hours=1)):
+            for request in blocked:
+                self.assertEqual(self.call(cold, request, host=host)["status"], "original_write_pending")
+            for view in ("full", "agent"):
+                ongoing = self.call(cold, {**reconcile, "response_view": view}, host=host)
+                self.assertTrue(ongoing["ok"], ongoing)
+                self.assertFalse(ongoing["result"]["cancelled"])
+                self.assertEqual(ongoing["library_pending"]["request_id"], command)
+
+        floor = self.temp / "cancel-checkpoint.json"
+        floor.write_bytes(dots.encoded(restored["library_checkpoint"]))
+        registration = {"library_file_id": self.file, "registration_file": bound["registration_file"],
+                        "checkpoint_file": str(floor)}
+        replacement = self.fresh("compatible-cancel-build")
+        def recover(request, identifier):
+            return self.run_at(replacement, "library-recover", {**registration, "request_id": identifier,
+                               "request": request}, host=host)
+
+        with patch.dict(self.build, source_commit="5" * 40), patch.object(portable, "wall_time", return_value=10**11), \
+                patch.object(native, "wall_now", return_value=datetime.now(timezone.utc) + timedelta(hours=1)):
+            for request in blocked:
+                with self.assertRaisesRegex(ValueError, "original"):
+                    recover(request, str(uuid.uuid4()))
+            self.assertEqual(recover({"operation": "orders", "action": "get", "order_id": confirm["order_id"]},
+                                     str(uuid.uuid4()))["result"]["tracking"]["status"], "paid_and_modifiable")
+            active = recover({**reconcile, "response_view": "full"}, str(uuid.uuid4()))
+            self.assertTrue(active["ok"], active)
+            self.assertFalse(active["result"]["cancelled"])
+            self.assertFalse(active["result"]["retry_allowed"])
+            self.assertIn("directly with Mathem", active["result"]["next"])
+            self.assertEqual(active["result"]["confirmation_id"], confirm["confirmation_id"])
+            self.assertEqual(active["library_pending"]["request_id"], command)
+            with self.assertRaisesRegex(ValueError, "original build"):
+                self.run_at(replacement, "library-upgrade", registration)
+            fixture.shop.tracking = "cancelled"
+            receipt_id = str(uuid.uuid4())
+            settled = recover({**reconcile, "response_view": "agent"}, receipt_id)
+            terminal = settled["result"]
+            self.assertTrue(terminal["cancelled"], terminal)
+            self.assertEqual(terminal["order_id"], confirm["order_id"])
+            self.assertEqual(terminal["payment_resolution"], {"authorization_release": "unknown", "refund": "unknown"})
+            self.assertIsNone(settled["library_pending"])
+            self.assertEqual(portable._json(self.data)["program"]["source_commit"], "a" * 40)
+            self.assertEqual(self.run_at(replacement, "library-upgrade", registration)["status"], "library_upgraded")
+            replay = self.run_at(replacement, "library-receipt", {"request_id": receipt_id}, host=host)
+            self.assertTrue(replay["historical"])
+            self.assertEqual(replay["result"], terminal)
+        self.assertEqual([f.get("operation") for f in host.frames if f["effect"] == "write"], ["mathem_cancel_submit"])
+
+    def test_native_host_stop_then_freshly_reviewed_cancellation_has_a_durable_receipt(self):
+        _, host, bound, confirm = self.prepare_cancellation()
+        host.disposition = "definite_stop"
+        rejected = self.call(self.home, confirm, host=host)
+        self.assertFalse(rejected["ok"], rejected)
+        self.assertIsNone(rejected["library_pending"], rejected)
+        duplicate = self.call(self.home, confirm, host=host)
+        self.assertEqual(duplicate["result"]["status"], "not_dispatched")
+        self.assertFalse(duplicate["result"]["cancelled"])
+
+        cold = self.fresh("cancel-fresh-review")
+        self.reopen(cold, bound)
+        prepared = self.call(cold, {"operation": "orders", "action": "cancel_prepare",
+                                    "order_id": confirm["order_id"]}, host=host)
+        self.assertTrue(prepared["result"]["available"], prepared)
+        confirmation = prepared["result"]["confirmation_id"]
+        self.assertNotEqual(confirmation, confirm["confirmation_id"])
+        host.disposition = "cancelled"
+        identifier = str(uuid.uuid4())
+        terminal = self.call(cold, {**confirm, "confirmation_id": confirmation}, identifier, host=host)
+        self.assertTrue(terminal["result"]["cancelled"], terminal)
+        self.assertIsNone(terminal["library_pending"])
+        self.assertEqual(terminal["result"]["payment_resolution"]["refund"], "unknown")
+        self.assertEqual(self.run_at(cold, "library-receipt", {"request_id": identifier})["result"], terminal["result"])
+        self.assertEqual([f.get("operation") for f in host.frames if f["effect"] == "write"],
+                         ["mathem_cancel_submit", "mathem_cancel_submit"])
+
+    def test_expired_before_emitting_cancellation_releases_only_original_attempt(self):
+        _, host, bound, confirm = self.prepare_cancellation()
+        with patch.object(portable, "wall_time", return_value=10**11):
+            stopped = self.call(self.home, confirm, host=host)
+        self.assertFalse(stopped["ok"], stopped)
+        self.assertIsNone(stopped["library_pending"], stopped)
+        cold = self.fresh("cancel-never-sent")
+        self.reopen(cold, bound)
+        history = self.call(cold, {**confirm, "action": "cancel_reconcile"}, host=host)
+        self.assertTrue(history["ok"], history)
+        self.assertEqual(history["result"]["status"], "not_dispatched")
+        self.assertEqual(history["result"]["order_id"], confirm["order_id"])
+        self.assertFalse(history["result"]["retry_allowed"])
+        self.assertFalse(any(f["effect"] == "write" for f in host.frames))
 
     def test_nonvirgin_unauthenticated_or_wrong_build_fails_closed(self):
         native_call = {"request_id": str(uuid.uuid4()), "request": {"operation": "cart", "action": "get"}}

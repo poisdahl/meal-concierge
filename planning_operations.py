@@ -26,7 +26,7 @@ from recipes import recipe_provider_problem, RECIPE_CATEGORIES
 from recipe_selection import history_source_index, family_history_usage, compact_candidate, source_group
 from planner import _validate_request, normalize_candidate_facts
 from planner import MAX_CANDIDATES, MAX_HISTORY_RECORDS, PLANNER_VERSION, PlannerError, plan_week, saved_menu_minimum_evaluation
-from product_planner import normalize_available_ingredients
+from product_planner import normalize_available_ingredients, selected_measured_requirements
 from product_planner import MAX_ALTERNATIVE_REQUIREMENTS, MAX_CANDIDATES_PER_REQUIREMENT, MAX_REQUIREMENTS, normalize_approvals, ingredient_search, build_product_plan, cart_requirements as prepared_cart_requirements, partial_cart_requirements, partial_product_plan_digest, menu_requirements as exact_menu_requirements, validate_product_plan, product_plan_digest
 from product_observations import MAX_PRODUCTS
 import menu_planning as mp
@@ -2659,8 +2659,11 @@ class PlanningOperations:
         search_cache: dict[str, dict[str, Any]] | None = None,
         ingredient_decisions: Any = None, candidate_approvals: Any = None,
         approved_only: bool = False, work: dict[str, Any] | None = None,
+        selected_requirement_ids: list[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
         requirements, _unresolved = exact_menu_requirements(mp.shopping_menu(menu), ingredient_decisions=ingredient_decisions)
+        if selected_requirement_ids is not None:
+            requirements = selected_measured_requirements(requirements, selected_requirement_ids)
         approvals = normalize_approvals(candidate_approvals, {r["requirement_id"] for r in requirements})
         cache = work.setdefault("searches", {}) if work is not None else (search_cache if search_cache is not None else {})
         attempted = work.setdefault("attempted_searches", []) if work is not None else []
@@ -3706,6 +3709,53 @@ class PlanningOperations:
         return mp.digest({key: state.get(key) for key in
             ("provider", "profile", "menu_ingredient_decisions", "product_selection_generation", "menu_recurring_decisions", "recurring_items", "recurring_substitutions", "recurring_fulfilled")})
 
+    def _observe_selected_product_diet(self, profile, observations, approvals, read_deadline, work):
+        """Enrich selected catalog products with bounded retailer dietary details."""
+        from dietary_assessment import rules
+        reader = getattr(self.provider_client, 'product_dietary_evidence', None)
+        details = work.setdefault("details", {}) if work is not None else {}
+        pending_details = set()
+        if reader is not None and rules(profile) and approvals:
+            approved_refs = {str(ref) for approval in approvals for ref in approval.get('candidate_refs', [])}
+            occurrences = {}
+            for observation in observations.values():
+                for product in observation.get('products', []):
+                    if str(product['product_ref']) in approved_refs:
+                        occurrences.setdefault(str(product['product_ref']), []).append(product)
+            attempted = work.setdefault("attempted_details", []) if work is not None else []
+            for ref in sorted(occurrences, key=lambda ref: attempted.index(ref) if ref in attempted else -1):
+                if ref not in details:
+                    if ((work is not None and work["reads"] >= MAX_REQUIREMENTS)
+                            or read_deadline is not None and time.monotonic() + 20 > read_deadline):
+                        pending_details.add(ref)
+                        continue
+                    if work is not None:
+                        work["reads"] += 1
+                    if ref in attempted:
+                        attempted.remove(ref)
+                    attempted.append(ref)
+                    try:
+                        observed = reader(ref, deadline=read_deadline)
+                    except HouseholdError:
+                        observed = {"unavailable": "exact_public_product_detail_unavailable"}
+                    if not isinstance(observed, Mapping):
+                        raise HouseholdError("product dietary evidence returned an invalid result")
+                    if observed.get("unavailable") == "detail_time_budget_exhausted":
+                        pending_details.add(ref)
+                        continue
+                    # A completed unavailable/empty public detail is unknown
+                    # evidence under the existing dietary policy. Only a read
+                    # that did not fit the budget remains pending work.
+                    details[ref] = deepcopy(dict(observed))
+                for product in occurrences[ref]:
+                    product['dietary_evidence'] = {**product.get('dietary_evidence', {}), **details[ref]}
+            if work is not None:
+                for requirement_id, observation in observations.items():
+                    if any(str(p['product_ref']) in pending_details for p in observation.get('products', [])):
+                        observation['unavailable_reason'] = 'product_detail_pending'
+        if work is not None:
+            work["pending_detail_count"] = len(pending_details)
+
     def _prepare_products(
         self, *, binding: Mapping[str, Any], menu: Mapping[str, Any],
         candidate_approvals: Any, deadline: float | None,
@@ -3794,50 +3844,7 @@ class PlanningOperations:
             for key in ("allergies_or_sensitivities", "avoid")
             if isinstance(diet, Mapping) and diet.get(key)
         }
-        from dietary_assessment import rules
-        reader = getattr(self.provider_client, 'product_dietary_evidence', None)
-        details = work.setdefault("details", {}) if work is not None else {}
-        pending_details = set()
-        if reader is not None and rules(profile) and stable_approvals:
-            approved_refs = {str(ref) for approval in stable_approvals for ref in approval.get('candidate_refs', [])}
-            occurrences = {}
-            for observation in observations.values():
-                for product in observation.get('products', []):
-                    if str(product['product_ref']) in approved_refs:
-                        occurrences.setdefault(str(product['product_ref']), []).append(product)
-            attempted = work.setdefault("attempted_details", []) if work is not None else []
-            for ref in sorted(occurrences, key=lambda ref: attempted.index(ref) if ref in attempted else -1):
-                if ref not in details:
-                    if ((work is not None and work["reads"] >= MAX_REQUIREMENTS)
-                            or read_deadline is not None and time.monotonic() + 20 > read_deadline):
-                        pending_details.add(ref)
-                        continue
-                    if work is not None:
-                        work["reads"] += 1
-                    if ref in attempted:
-                        attempted.remove(ref)
-                    attempted.append(ref)
-                    try:
-                        observed = reader(ref, deadline=read_deadline)
-                    except HouseholdError:
-                        observed = {"unavailable": "exact_public_product_detail_unavailable"}
-                    if not isinstance(observed, Mapping):
-                        raise HouseholdError("product dietary evidence returned an invalid result")
-                    if observed.get("unavailable") == "detail_time_budget_exhausted":
-                        pending_details.add(ref)
-                        continue
-                    # A completed unavailable/empty public detail is unknown
-                    # evidence under the existing dietary policy. Only a read
-                    # that did not fit the budget remains pending work.
-                    details[ref] = deepcopy(dict(observed))
-                for product in occurrences[ref]:
-                    product['dietary_evidence'] = {**product.get('dietary_evidence', {}), **details[ref]}
-            if work is not None:
-                for requirement_id, observation in observations.items():
-                    if any(str(p['product_ref']) in pending_details for p in observation.get('products', [])):
-                        observation['unavailable_reason'] = 'product_detail_pending'
-        if work is not None:
-            work["pending_detail_count"] = len(pending_details)
+        self._observe_selected_product_diet(profile, observations, stable_approvals, read_deadline, work)
         plan = build_product_plan(
             provider=self.provider,
             binding=binding,
