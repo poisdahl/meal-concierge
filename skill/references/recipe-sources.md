@@ -151,16 +151,17 @@ search provider. Read the complete selected recipe, including the displayed
 portions, ingredients, method, times and attribution. A search snippet, title or
 remembered recipe cannot supply this evidence.
 
-For a paired Dot's Oda catalog card, start with `recipes detail` and its
+For an Oda card in the paired planning home, or a Mathem card in the enrolled
+Mathem home, start with `recipes detail` and its
 `discovery_ref`. If it returns `host_page_required`, first open the exact returned URL
 with the Dot's permitted public page reader. Verify the title and read every
 ingredient, every step and the displayed serving count. Use the Dot's browser
 only if the reader is unavailable or the recipe is incomplete. If access is
 denied, try another enabled source. After a complete read, repeat
 **`recipes detail` on the same card** with a new foreground request UUID. Supply the transcript
-fields below, using publisher `Oda`, the
-exact returned URL and title, and a quoted yield including the person label
-(e.g. `Porsjoner: 4` if that is what the page displays). Include the full private
+fields below, using the matching publisher (`Oda` or `Mathem`), the exact
+returned URL and title, and the displayed serving count with its label
+(for example, `Porsjoner: 4` or `4 portioner`). Include the full private
 storage assessment. Use the **new** returned `discovery_ref` for planning or
 conversion. Its source records the host read and its shopping list uses ordinary
 product matching. If the host cannot read the page, try another enabled source.

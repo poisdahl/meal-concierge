@@ -29,11 +29,17 @@ REVIEW_GUIDE = (
     "Return {account_url,address_edit_urls,url,signed_in,new_order,available,address,delivery,items,masked_card,"
     "amount_rows,pay_controls}. If private sign-in or card setup is needed, hand it to the owner."
 )
+HANDOFF_RETURN = (
+    "Tell the owner to select Return control after the private step. "
+    "Only if the chat still shows Waiting for you, ask them to send Klar (Ferdig/Done). "
+    "Resume immediately when control returns."
+)
 SUBMIT_GUIDE = (
     "Use the original checkout tab within this single permit. Recheck every field of approved_observation "
     "against the currently visible page and same verified account, including every item, delivery, card, "
     "complete SEK summary and unique enabled payment button. Only if identical, click that exact button once "
     "or let the owner do so in an exclusive private takeover when the host requires it. Never replay a click. "
+    f"For a private takeover: {HANDOFF_RETURN} "
     "Return {clicked:true,before_click:<fresh complete observation>,url:<original tab's resulting URL>}; "
     "return null for url if unavailable or external. If the host definitively rejected the protected action before "
     "dispatch, no click was sent and no private handoff started, return {clicked:false,before_click:<fresh complete "
@@ -211,7 +217,7 @@ class DotsMathemBrowser:
             return None
         result = self.exchange("mathem_card_status", {
             "instructions": "Read the original tab in place. Return {url,challenge_visible}. Use null for an external URL. "
-                            "For a visible bank challenge, request private takeover. Never enter or return bank details."},
+                            "Observe only the URL and whether the challenge is visible. Keep bank details private."},
             deadline=deadline)
         fields(result, "url challenge_visible")
         if (result["url"] != SITE + "checkout/threeDS/?paymentId=" + context["payment_id"]

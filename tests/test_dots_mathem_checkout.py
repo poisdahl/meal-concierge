@@ -98,9 +98,7 @@ class CheckoutTests(unittest.TestCase):
                 callback.assert_not_called()
                 self.assertFalse(self.writes)
 
-    def test_application_journals_a_lost_click_then_reconciles_only_the_paid_original_order(self):
-        from service import Application
-        from core import StateStore
+    def checkout_household(self):
         from test_meal_concierge_mathem import MathemGuardedCheckoutTests
 
         fixture = MathemGuardedCheckoutTests()
@@ -117,6 +115,45 @@ class CheckoutTests(unittest.TestCase):
             return original_call(tool, arguments, **kwargs)
 
         fixture.shop.call = app_call
+        return fixture
+
+    def test_private_bank_handoff_resumes_original_confirmation_after_restart(self):
+        from core import StateStore
+        from dots_mathem import MathemApplication
+
+        fixture = self.checkout_household()
+        fixture.shop.finish_browser_frame = Mock()
+        browser = DotsMathemBrowser(fixture.shop, self.exchange, tab_id="original")
+        app = MathemApplication(fixture.store, fixture.shop, browser)
+        prepared = app.handle({"operation": "checkout", "action": "prepare"})
+        confirmation = {"operation": "checkout", "confirmation_id": prepared["confirmation_id"]}
+        challenge = app.handle({**confirmation, "action": "confirm"})
+        self.assertTrue(challenge["authentication_required"])
+        self.assertFalse(challenge["retry_allowed"])
+        for text in ("Return control", "Waiting for you", "Klar", "checkout.reconcile", "original confirmation_id"):
+            self.assertIn(text, challenge["next"])
+        self.assertNotIn("Use authenticate", challenge["next"])
+        self.assertIn("Return control", self.writes[0]["instructions"])
+
+        restarted = MathemApplication(StateStore(fixture.root / "state", fixture.store.config), fixture.shop, browser)
+        reconcile = {**confirmation, "action": "reconcile"}
+        self.auth["url"] = CHECKOUT
+        unknown = restarted.handle(reconcile)
+        self.assertFalse(unknown["confirmed"])
+        self.assertFalse(unknown["authentication_required"])
+        self.assertNotIn("Return control", unknown["next"])
+        fixture.shop.orders.append(fixture.order())
+        fixture.shop.tracking = "paid_and_modifiable"
+        fixture.shop.cart = {"items": [], "subtotal": 0, "delivery": None}
+        self.assertTrue(restarted.handle(reconcile)["confirmed"])
+        self.assertIsNone(fixture.store.read()["pending_checkout"])
+        self.assertEqual(len(self.writes), 1)
+
+    def test_application_journals_a_lost_click_then_reconciles_only_the_paid_original_order(self):
+        from service import Application
+        from core import StateStore
+
+        fixture = self.checkout_household()
 
         def interrupted_exchange(operation, arguments, *, deadline=None, write=False):
             if write:

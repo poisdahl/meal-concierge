@@ -371,9 +371,24 @@ def settings_for(config):
 
 
 class MathemApplication(Application):
+    host_recipe_page_provider = "mathem"
     connection_guidance = ("Use this Dot's connected official Mathem app in ChatGPT. If authorization is required, "
                            "sign in to Mathem privately through the app using OAuth and enable it for this Dot. "
                            "Use the same account in the registered Mathem cloud browser tab.")
+
+    def _checkout_authentication_wait(self, pending, deadline):
+        from dots_mathem_checkout import HANDOFF_RETURN
+
+        result = super()._checkout_authentication_wait(pending, deadline)
+        if result.get("authentication_required"):
+            result["next"] = (
+                "Hand over the matching bank challenge privately on the original Mathem tab. "
+                f"{HANDOFF_RETURN} With a fresh command UUID, call checkout.reconcile using the original "
+                "confirmation_id. Keep the tab open and never submit again. Verify the paid order "
+                "and matching signed-in receipt before reporting payment. Record this evidence before "
+                "a planned cancellation when time permits."
+            )
+        return result
 
     def _store_readiness(self, checkout_payment=None):
         result = super()._store_readiness(checkout_payment)
