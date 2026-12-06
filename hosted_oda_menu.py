@@ -126,6 +126,52 @@ def bind_registered_source(home):
         return planning_identity(meta, settings)
 
 
+@contextmanager
+def upgraded_planning_source(journal):
+    """Keep the enrolled planning household locked through the shopping file replacement."""
+    source = journal["planning_source"]
+    if source is None:
+        yield None, None
+        return
+    proof = journal.get("planning_checkpoint")
+    with ExitStack() as locks:
+        try:
+            meta, settings, state = locks.enter_context(planning_household(source["home"], None))
+        except FileNotFoundError as exc:
+            if proof and not journal.get("planning_checkpoint_stale"):
+                raise ValueError("the enrolled planning home is unavailable; reopen this Oda file with library-shopping-bind "
+                                 "on its last active shopping build using the original key and Library checkpoint. Restore "
+                                 "the verified planning backup on its enrolled planning build, run restore_planning, "
+                                 "then retry the upgrade") from exc
+            raise ValueError("the enrolled planning home is unavailable and has no current portable checkpoint; "
+                             "recover the original planning installation and its receipts at the enrolled path, then "
+                             "retry the upgrade with the same Oda file and key") from exc
+        identity = planning_identity(meta, settings)
+        verify_planning_lineage(meta, state, proof)
+        if identity["household_sha256"] != source["household_sha256"]:
+            raise ValueError("recover the original enrolled planning household before upgrading Oda")
+        refreshed = None
+        if (proof and not journal.get("planning_checkpoint_stale")
+                and proof["portable_program_sha256"] == source["portable_program_sha256"]
+                and proof["menu_sha256"] == mp.digest(state.get("menu"))):
+            try:
+                candidate = portable_planning_evidence(meta, settings, state, identity,
+                                                      proof["save"]["request_id"], proof["read"]["request_id"])
+            except ValueError:
+                # An updated planner can reject this menu under current dietary
+                # settings. Its old receipts still establish lineage, not approval.
+                candidate = None
+            if candidate == {**proof, "portable_program_sha256": identity["portable_program_sha256"]}:
+                refreshed = candidate
+        if (identity != source and refreshed is None
+                and not install.has_dots_planning_lineage(meta, source["installation_sha256"])
+                and install.prior_dots_rollback_baseline(meta) != source["installation_sha256"]):
+            raise ValueError("the original enrolled planning update history could not be verified; recover its installer "
+                             "records or reopen its original planning installation and menu receipts before retrying "
+                             "the upgrade with the same Oda file and key")
+        yield identity, refreshed
+
+
 def menu_receipt_digest(directory, identifier, action, reference):
     from foreground import read_receipt, request_id
 

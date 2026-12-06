@@ -154,6 +154,88 @@ class ProgramPreparationTests(unittest.TestCase):
             install.read_program_preparation(self.home, self.meta, prepared)
         self.assertEqual(json.loads((self.home / 'runtime.json').read_text()), self.meta)
 
+    def test_pending_first_oda_enrollment_must_finish_before_program_upgrade(self):
+        from hosted_oda_cart import LIBRARY_BINDING
+        from hosted_oda_library_cart import FORMAT
+
+        self.meta['hosted_oda_plugin'] = 'plugin_synthetic'
+        install.write_json(self.home / 'runtime.json', self.meta)
+        install.write_json(self.state.directory / LIBRARY_BINDING, {'format': FORMAT, 'version': 0, 'retired': False})
+        result = self.prepare()
+        self.assertNotIn('library_shopping_upgrade_argv', result)
+        self.assertIn('library-shopping-bind', result['next'])
+        self.assertIn('original selected hosted home', result['next'])
+
+    def test_foreground_program_history_survives_interruption_no_rollback_and_branch_after_rollback(self):
+        import foreground
+        import runtime_rollback
+
+        home, root, original = self.home.resolve(), self.code.resolve(), self.release.resolve()
+        home.chmod(0o700)
+        meta = {**self.meta, 'home': str(home), 'code_root': str(root), 'release': str(original),
+                'paths': {k: str(Path(v).resolve()) for k, v in self.meta['paths'].items()},
+                'runtime_identity': install.candidate_identity(original)}
+        meta['paths']['maintenance'] = str(home / 'maintenance.json')
+        install.write_json(home / 'runtime.json', meta)
+        install.write_json(root / 'owner.json', {'home': str(home)})
+        (root / 'current').symlink_to(original.name)
+        self.assertIsNone(install.previous_dots_planning_ledger(meta))
+        self.assertFalse(list(home.glob('.dots-planning-programs-*')))
+        state = Path(meta['paths']['state'])
+        foreground.receipt_directory(state, create=True)
+        initial = install.program_baseline(meta)
+
+        def candidate(letter):
+            path = root / ('release-' + letter * 32)
+            shutil.copytree(original, path, symlinks=True)
+            return path
+
+        def update(target):
+            with patch.object(sys, 'argv', ['install.py', 'update', '--home', str(home)]), \
+                 patch.object(install, 'stage_release', return_value=target), patch('sys.stdout', new_callable=io.StringIO):
+                install.main()
+            return install.completed_manifest(home)
+
+        second = candidate('b')
+        record_update = install.record_dots_planning_update
+
+        def interrupted(*args):
+            record_update(*args)
+            raise OSError('lost publication acknowledgement')
+
+        with patch.object(runtime_rollback, 'old_identity', return_value=None), \
+             patch.object(install, 'record_dots_planning_update', side_effect=interrupted), \
+             self.assertRaisesRegex(OSError, 'lost publication'):
+            update(second)
+        self.assertTrue((home / 'pending-install.json').exists())
+        self.assertFalse((home / 'rollback.json').exists())
+        second_meta = update(second)
+        self.assertTrue(install.has_dots_planning_lineage(second_meta, initial))
+
+        third_meta = update(candidate('c'))
+        third = install.program_baseline(third_meta)
+        self.assertTrue(install.has_dots_planning_lineage(third_meta, initial))
+        self.assertEqual(runtime_rollback.rollback(home, third_meta)['status'], 'rolled_back')
+        self.assertEqual(install.completed_manifest(home), second_meta)
+        branch = update(candidate('d'))
+        for baseline in (initial, install.program_baseline(second_meta), third):
+            self.assertTrue(install.has_dots_planning_lineage(branch, baseline))
+        self.assertFalse(install.has_dots_planning_lineage(branch, '0' * 64))
+        # A legacy installer has only its immediately preceding rollback receipt.
+        # Preserve that proven edge when the new installer displaces that receipt.
+        history, = home.glob('.dots-planning-programs-*')
+        history.unlink()
+        adopted = update(candidate('e'))
+        self.assertTrue(install.has_dots_planning_lineage(adopted, install.program_baseline(second_meta)))
+        self.assertFalse(install.has_dots_planning_lineage(adopted, initial))
+        # A different foreground ledger, even at the same paths, cannot reuse the
+        # original household's program history.
+        import uuid
+        other = str(uuid.uuid4())
+        install.write_json(state / '.foreground-receipts.json', {'phase': 'ready', 'ledger_id': other})
+        install.write_json(state / 'foreground-calls/ledger.json', {'ledger_id': other})
+        self.assertFalse(install.has_dots_planning_lineage(adopted, install.program_baseline(second_meta)))
+
     def test_cli_applies_the_exact_prepared_program(self):
         prepared = self.prepare()['prepared_program']
         argv = ['install.py', 'update', '--home', str(self.home), '--prepared-program', prepared]

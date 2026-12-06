@@ -554,7 +554,14 @@ is preserved.
 For each Oda recipe search, pass the completed hosted search UUID as
 `receipt` and its complete original `result` object as `catalog` in a
 planning `recipes.oda_candidates` call. Use the returned `discovery_ref`
-with `recipes.detail`, inspect the published quantities and method, then save
+with `recipes.detail`. If it returns `host_page_required`, use the Dot's
+authorized browser or host reader to open the exact public Oda recipe URL in
+the response. Use a new foreground request UUID to repeat `recipes.detail`
+on the original catalog reference with the attributed `host_web_transcript` and the storage decision supported by
+the page and available permissions. See the
+[recipe source instructions](../skill/references/recipe-sources.md) for the
+input fields. Inspect the resulting servings, quantities and method. Use the
+reference returned by this detail response to save
 the selected recipe. Combine these saved recipes with enabled independent
 sources in the normal menu. Read back `menu.get` and `shopping_list.get`
 before comparing packages in the shopping home. Unresolved units need
@@ -1253,7 +1260,7 @@ pending records are missing or a later publication was witnessed, pause
 shopping until the original records are recovered.
 
 For a confirmed published v2 register with missing or conflicting local
-records, complete step 1 with the original v2 build and connection,
+records, complete step 1 with the register's last active build and connection,
 verify the matching browser account and cart, then use step 5. Keep the
 original cart and file if the private key still needs recovery. A registered one-product file has its own
 [recovery and transfer procedure](#one-product-cart-in-chatgpt-library).
@@ -1294,7 +1301,7 @@ original cart and file if the private key still needs recovery. A registered one
    required. A published payment or handoff stage stays guarded and must
    be reconciled.
 5. To recover a published v2 register after scratch loss or conflicting
-   local records, install the build that published the v2 register in a
+   local records, install the build that last enrolled or upgraded this file in a
    **clean hosted Oda home on writable scratch**. Use the same official
    Oda connection and original private file. Run `library-shopping-bind FILE_ID
    --registration-file PRIVATE_KEY_FILE`. Supply `--checkpoint-file CHECKPOINT_JSON`
@@ -1327,10 +1334,12 @@ for the current menu. Keep the returned `checkpoint_sha256` with the private
 planning backup and the two command IDs. After restoring the backup to a
 verified installation of the same program, use `restore_planning` with a
 fresh shopping UUID, the new `planning_home`, both original request IDs,
-the witnessed `checkpoint_sha256`, the exact `original_planning_home` and
+the current `checkpoint_sha256`, the exact `original_planning_home` and
 `original_planning_retired:true` after its old operator has ended. The
 runner checks the original command ledger, receipts, menu, list, stock
-and profile before it publishes the new binding. Settle any active shopping
+and profile before it publishes the new binding. After an upgrade, use the
+current planning digest returned by the upgrade or by a verified rebind. The
+older checkpoint receipt still shows the digest from when it was issued. Settle any active shopping
 operation before moving its planning source.
 
 If an older profile or stock decision for the same saved menu is
@@ -1651,29 +1660,56 @@ through the Dot’s Scheduled view. Shell background execution is not a schedule
 
 > Update Meal Concierge on this Dot to the latest compatible stable program release.
 > Check the original household and any active shopping before switching builds.
-> Preserve my menus, keys and receipts. If a private shopping register needs to
-> change, explain the effect and ask before retiring it. Verify the updated
-> household and reopen a previous receipt.
+> Preserve my menus, keys and receipts. Reopen a previous receipt and verify the store connection.
 
-Before updating a hosted Oda home whose `tools.cart_write_command` is
-`library-shopping`, retain its original release and home. The private v2
-register is bound to that build and Oda connection. Preserve the private
-file ID, recovery-key file, latest verified `library_checkpoint` and any
-paired planning home. Keep keys in the owner's approved private storage.
-If shopping has started, reopen the original shopping UUID on the issuing
-build with `{"action":"status"}`. For a never-used register, verify its
-enrollment receipt and checkpoint.
+For a hosted Oda home using `library-shopping`, a compatible update keeps the
+original private Library file, recovery key and receipt history. Keep the latest
+verified `library_checkpoint` and the register's last active build in
+approved private storage. Before switching either home, check the issuing build for an open
+shopping operation. Reopen it by its original UUID and resolve it there.
+For a never-used register, verify its enrollment and checkpoint.
 
-To move ordinary shopping to a new build, first settle the original operation
-and confirm the replacement file and exclusive cart with the owner. On the old
-build, issue `{"action":"retire"}` against the settled register and retain its
-returned checkpoint. Verify `library_retired:true` on the original shopping
-receipt. A never-used register can be retired under a fresh UUID. In that
-case reopen the original file on the old build and check the enrollment
-receipt for `status:"library_retired"`. Enroll the designated new private v2
-file from a separate hosted home on the new build. Preserve its new key separately. Use the **old key,
-old file, original build and connection** to reopen historical receipts as
-described in [ordinary Oda shopping with a private Library file](#ordinary-oda-shopping-with-a-private-library-file).
+1. Use the **target checkout's installer**. If the register uses a separate
+   planning household, update that planning home in place first. Keep the
+   original home, household and planning records. The installer records
+   continuity across in-place updates of this planning home. It can also
+   verify an unchanged planning checkpoint against the saved menu and its
+   original receipts, or verify a direct update from the previous installation
+   recorded for rollback. If the original household cannot be verified,
+   recover its private planning records before switching the register.
+2. Run `prepare-program` for the original hosted Oda home. Run the
+   `library-shopping-upgrade` command returned by that preparation with the
+   Dot's private Library transport. The retained home can supply its own
+   original registration and checkpoint. In scratch recovery, use the
+   original file ID, the private key file and the confirmed checkpoint. If
+   the enrolled planning home was also lost, first bind the register on its
+   last active build, restore the private planning backup and use
+   `restore_planning` there. Then update the recovered homes in place.
+3. After the same-file upgrade is confirmed, apply `update` to the hosted
+   home with the same `--prepared-program` ID. If interrupted, keep the
+   same file and preparation. After the Library has accepted the new version,
+   finish the update on that prepared build. If the hosted installer already
+   wrote `pending-install.json`, resume with plain `update --home ODA_HOME` to use
+   the candidate in that record. Restoring a local installer
+   backup cannot undo the Library write. Preserve the returned checkpoint
+   privately.
+4. For a planning household on scratch, refresh its
+   [private backup](#recover-a-store-free-planning-household) on the updated
+   build. Keep the returned `planning_checkpoint_sha256`, when present,
+   with that backup and its original menu save/read IDs. Use that digest as `checkpoint_sha256` for a future
+   `restore_planning`. If `planning_checkpoint_next` is returned and a
+   menu is saved, follow its `checkpoint_planning` action with the current
+   menu's verified save/read receipts and retain the returned digest.
+5. From the updated default home, reopen an earlier shopping receipt by UUID
+   and make a fresh read through the same Oda app. If paired with planning,
+   reopen the saved menu and verify Oda recipe discovery there.
+
+If the file, key or checkpoint cannot be verified, recover the missing
+original before continuing. Retirement permanently closes a register for
+writes. If the owner explicitly chooses to replace the file, settle and
+retire the original on its issuing build and retain its key, checkpoint and
+build for historical reads. Enroll the new file separately.
+[Private Oda shopping and recovery](#ordinary-oda-shopping-with-a-private-library-file)
 
 For a same-home update, select a published stable program tag and resolve it to its full commit.
 From that checkout, use the same home in `prepare-program` and `update` with the

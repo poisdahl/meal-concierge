@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hosted_oda_cart as cart
 import hosted_oda_library as legacy
 import hosted_oda_library_cart as shopping
-from foreground import library_shopping_discovery
+from foreground import library_shopping_discovery, receipt_directory
 import test_hosted_oda_delivery as delivery
 import test_hosted_oda_library as single
 import test_hosted_oda_menu as menu_fixture
@@ -60,6 +60,179 @@ class OrdinaryLibraryTests(unittest.TestCase):
     def step(self, action, *, state=None, operation=None, **fields):
         return shopping.run(state or self.state, operation or self.operation, {"action": action, **fields},
                             self.plugin, self.build, io.BytesIO(), io.StringIO())
+
+    def upgrade(self, *, state=None, build=None, file_id=None, registration=None, checkpoint_file=None):
+        return shopping.upgrade(state or self.state, file_id, registration, self.plugin,
+                                build or self.next_build(), io.BytesIO(), io.StringIO(), checkpoint_file=checkpoint_file)
+
+    def next_build(self):
+        return {**self.build, "source_commit": "f" * 40, "source_sha256": "e" * 64}
+
+    def test_upgrade_preserves_receipt_account_file_and_key_and_fences_old_client(self):
+        self.shop.begin()
+        receipt = self.step("abort")
+        old_home = self.home("old-client")
+        self.bind(registration=self.secret, state=old_home)
+        original = cart.read_private(self.state / cart.LIBRARY_BINDING)
+        journal = shopping.decrypt(original, original["version"], self.current["text"].encode())
+        result = self.upgrade()
+        self.assertFalse(result["dispatch"])
+        self.assertEqual(result["library_version"], receipt["library_version"] + 1)
+        self.assertEqual(result["registration_file"], self.bound["registration_file"])
+        self.assertEqual(Path(result["registration_file"]).read_text().strip(), self.secret)
+        latest = cart.read_private(self.state / cart.LIBRARY_BINDING)
+        after = shopping.decrypt(latest, latest["version"], self.current["text"].encode())
+        self.assertTrue(after.pop("previous_programs"))
+        self.assertEqual(after, journal)
+        self.assertEqual(self.upgrade(), result)
+        with self.assertRaisesRegex(ValueError, "original Oda shopping file"):
+            self.step("status", state=old_home)
+        with self.assertRaisesRegex(ValueError, "superseded program"):
+            self.upgrade(build=self.build)
+        self.build = self.next_build()
+        self.assertEqual(self.step("status")["status"], receipt["status"])
+        self.assertEqual(self.step("begin_delivery", operation=str(uuid.uuid4()), slot_ref=delivery.SLOT,
+                                   authorized_addresses=delivery.ADDRESS)["dispatch"], False)
+
+    def test_upgrade_refuses_unreadable_historical_receipt_before_publication(self):
+        self.shop.begin()
+        self.step("abort")
+        binding = cart.read_private(self.state / cart.LIBRARY_BINDING)
+        journal = shopping.decrypt(binding, binding["version"], self.current["text"].encode())
+        del journal["history"][self.operation]["delivery"]["slot_id"]
+        shopping.publish(self.state, binding, journal, binding["version"], io.BytesIO(), io.StringIO())
+        original = self.current.copy()
+        with self.assertRaisesRegex(ValueError, "cannot reopen an original Oda shopping receipt"):
+            self.upgrade()
+        self.assertEqual(self.current, original)
+        self.assertEqual(binding, cart.read_private(self.state / cart.LIBRARY_BINDING))
+
+    def test_upgrade_recovers_lost_confirmation_without_another_replacement(self):
+        original = cart.read_private(self.state / cart.LIBRARY_BINDING)
+        with patch.object(shopping, "remember", side_effect=OSError("lost local confirmation")), self.assertRaises(OSError):
+            self.upgrade()
+        self.assertEqual(cart.read_private(self.state / cart.LIBRARY_BINDING), original)
+        committed = self.current.copy()
+        self.assertEqual(self.upgrade()["library_version"], int(committed["version_id"]))
+        proof = self.root / "prior-checkpoint"
+        shopping.write_json(proof, self.bound["library_checkpoint"])
+        recovered = self.upgrade(state=self.home("fresh"), file_id=self.file, registration=self.secret, checkpoint_file=proof)
+        self.assertEqual(recovered["library_checkpoint"], self.upgrade()["library_checkpoint"])
+        self.assertEqual(self.current, committed)
+
+    def test_upgrade_refuses_active_retired_mismatched_or_unwitnessed_registrations(self):
+        fresh = self.home("fresh")
+        with self.assertRaisesRegex(ValueError, "confirmed checkpoint"):
+            self.upgrade(state=fresh, file_id=self.file, registration=self.secret)
+        proof = self.root / "checkpoint"
+        shopping.write_json(proof, self.bound["library_checkpoint"])
+        with self.assertRaises(ValueError):
+            self.upgrade(state=fresh, file_id=self.file, registration="2" * 64, checkpoint_file=proof)
+        with patch.object(self, "plugin", "unrelated"), self.assertRaises(ValueError):
+            self.upgrade(state=fresh, file_id=self.file, registration=self.secret, checkpoint_file=proof)
+        active = self.shop.begin()
+        with self.assertRaisesRegex(ValueError, "settle the original"):
+            self.upgrade()
+        self.assertEqual(int(self.current["version_id"]), active["library_version"])
+        self.step("abort")
+        with self.assertRaisesRegex(ValueError, "latest confirmed"):
+            self.upgrade(state=fresh, file_id=self.file, registration=self.secret, checkpoint_file=proof)
+        end = self.step("retire")
+        shopping.write_json(proof, end["library_checkpoint"])
+        with self.assertRaisesRegex(ValueError, "retired"):
+            self.upgrade(state=fresh, file_id=self.file, registration=self.secret, checkpoint_file=proof)
+        self.assertEqual(list(fresh.iterdir()), [])
+        self.assertEqual(int(self.current["version_id"]), end["library_version"])
+
+    def test_concurrent_old_begin_or_upgrade_wins_exclusively(self):
+        old_home = self.home("competing-build")
+        self.bind(registration=self.secret, state=old_home)
+        barrier = Barrier(2)
+
+        def racing(frame, stdin, stdout):
+            if frame["kind"] == "replace_library_file":
+                barrier.wait(timeout=5)
+            return self.exchange(frame, stdin, stdout)
+
+        with patch.object(legacy, "exchange", racing), ThreadPoolExecutor(2) as pool:
+            begin = pool.submit(self.step, "begin_delivery", state=old_home, slot_ref=delivery.SLOT,
+                                authorized_addresses=delivery.ADDRESS)
+            upgrade = pool.submit(self.upgrade)
+            self.assertEqual(sum(call.exception() is None for call in (begin, upgrade)), 1)
+            self.assertEqual(int(self.current["version_id"]), 2)
+        if begin.exception() is None:
+            with self.assertRaisesRegex(ValueError, "settle the original"):
+                self.upgrade()
+        else:
+            with self.assertRaisesRegex(ValueError, "original Oda shopping file"):
+                self.step("status", state=old_home)
+
+    def test_missing_enrolled_planning_home_reports_the_available_recovery_path(self):
+        binding = cart.read_private(self.state / cart.LIBRARY_BINDING)
+        journal = shopping.decrypt(binding, binding["version"], self.current["text"].encode())
+        journal["planning_source"] = {"home": str(self.root / "missing-planner")}
+        for proof, stale, recovery in ((None, False, "recover the original planning installation"),
+                                       ({"format": 1}, False, "run restore_planning"),
+                                       ({"format": 1}, True, "recover the original planning installation")):
+            with self.subTest(proof=proof, stale=stale):
+                journal.update(planning_checkpoint=proof, planning_checkpoint_stale=stale)
+                shopping.publish(self.state, binding, journal, binding["version"], io.BytesIO(), io.StringIO())
+                before = self.current.copy()
+                with self.assertRaisesRegex(ValueError, recovery):
+                    self.upgrade()
+                self.assertEqual(self.current, before)
+
+    def test_upgrade_enrolled_pre_checkpoint_menu_after_proven_in_place_planner_update(self):
+        menu = menu_fixture.HostedOdaMenuTests()
+        self.addCleanup(menu.doCleanups)
+        menu.setUp()
+        planner = shopping.hosted_oda_menu
+        previous = cart.read_private(menu.home / "runtime.json")
+        previous["paths"]["socket"] = str(menu.home / "socket")
+        previous["runtime_identity"] = self.build
+        shopping.write_json(menu.home / "runtime.json", previous)
+        shopping.write_json(menu.home / "config.json", {"provider": "none", "household": "Fixture"})
+        shopping.write_json(menu.planning_file, {**menu.planning, "household": "Fixture"})
+        (menu.planning_file.parent / "recipes.sqlite3").touch(mode=0o600)
+        planning_state = menu.planning_file.parent
+        receipt_directory(planning_state, create=True)
+        published = {name: legacy.digest((planning_state / name).read_bytes())
+                     for name in (".foreground-receipts.json", "foreground-calls/ledger.json")}
+        target = self.next_build()
+        self.enterContext(patch.object(planner.install, "candidate_identity",
+                                       side_effect=lambda path: self.build if path.name == "release" else target))
+        self.file = "libfile_synthetic_enrolled_planner"
+        self.current = {"library_file_id": self.file, "version_id": "0", "text": shopping.SEED}
+        self.state = self.home("enrolled")
+        shopping.bind(self.state, self.file, None, self.plugin, self.build, io.BytesIO(), io.StringIO(),
+                      planning_home=str(menu.home))
+        self.upgrade(build=target)
+        program = Path(previous["code_root"])
+        candidate = program / "release-next"
+        candidate.mkdir()
+        (program / "current").unlink()
+        (program / "current").symlink_to(candidate)
+        meta = {**previous, "previous_release": previous["release"], "release": str(candidate), "runtime_identity": target}
+        shopping.write_json(menu.home / "runtime.json", meta)
+        receipt = {"format": 1, "status": "armed", "release": str(candidate), "previous_manifest": previous,
+                   "before": published, "after": published}
+        original = self.current.copy()
+        with self.assertRaisesRegex(ValueError, "recover its installer records"):
+            self.upgrade(build=target)
+        self.assertEqual(self.current, original)
+        shopping.write_json(menu.home / "rollback.json", {**receipt, "previous_manifest": {**previous, "name": "another"}})
+        with self.assertRaisesRegex(ValueError, "original enrolled"):
+            self.upgrade(build=target)
+        self.assertEqual(self.current, original)
+        shopping.write_json(menu.home / "rollback.json", receipt)
+        upgraded = self.upgrade(build=target)
+        self.assertTrue(upgraded["planning_source_bound"])
+        self.assertEqual(upgraded["library_version"], int(original["version_id"]) + 1)
+        self.build = target
+        quote = self.step("begin_menu", planning_home=str(menu.home), mode="compare", authorized_addresses=menu.addresses,
+                          **{key: menu.source[key] for key in ("menu_ref", "list_ref", "stock_ref")})
+        self.assertFalse(quote["dispatch"])
+        self.assertIn("product_search", {row["tool"] for row in quote["hosted_request"]["tools"]})
 
     def test_discovery_requires_the_published_register_connection_program_and_digest(self):
         path = self.state / cart.LIBRARY_BINDING
@@ -553,6 +726,30 @@ class SameFileTransferTests(unittest.TestCase):
                               slot_ref=delivery.SLOT, authorized_addresses=self.v1.addresses)
         self.assertEqual(start["status"], "delivery_read")
         self.assertFalse(start["dispatch"])
+
+    def test_upgrade_verifies_transferred_one_product_receipts_before_publication(self):
+        archived = self.v1.operation
+        self.v1.step(self.v1.begin)
+        self.v1.step({"action": "abort"})
+        self.v1.operation = str(uuid.uuid4())
+        self.restored()
+        self.transfer()
+        self.v1.build = {**self.v1.build, "source_commit": "f" * 40, "source_sha256": "e" * 64}
+        binding = cart.read_private(self.v1.state / cart.LIBRARY_BINDING)
+        journal = shopping.decrypt(binding, binding["version"], self.v1.current["text"].encode())
+        source = journal["one_product_transfer"]["journal"]
+        for record in (source["current"], source["history"][archived]):
+            product = record.pop("product_id")
+            shopping.publish(self.v1.state, binding, journal, binding["version"], io.BytesIO(), io.StringIO())
+            before = self.v1.current.copy()
+            with self.assertRaisesRegex(ValueError, "cannot reopen an original Oda shopping receipt"):
+                shopping.upgrade(self.v1.state, None, None, self.v1.plugin, self.v1.build, io.BytesIO(), io.StringIO())
+            self.assertEqual(self.v1.current, before)
+            record["product_id"] = product
+        shopping.publish(self.v1.state, binding, journal, binding["version"], io.BytesIO(), io.StringIO())
+        shopping.upgrade(self.v1.state, None, None, self.v1.plugin, self.v1.build, io.BytesIO(), io.StringIO())
+        self.assertEqual(self.shopping("status", operation=archived)["status"], "aborted")
+        self.assertEqual(self.shopping("status")["receipt_scope"], "historical_one_product")
 
     def test_lost_confirmation_and_partial_local_marker_repair_without_second_upload(self):
         self.restored()

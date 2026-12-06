@@ -90,8 +90,13 @@ and app agree on the designated account and cart. Use the actual connected
 app's details link if its ID is unavailable. Follow **Oda product and recipe
 searches** in the installed guide to link the original homes. Offer to
 include Oda recipes in the household's sources. Use the completed catalog
-response with `recipes.oda_candidates`, read each chosen `recipes.detail`,
-and save the measured menu and shopping list before shopping. On scratch, bind the saved
+response with `recipes.oda_candidates` and read each chosen `recipes.detail`.
+If the result is `host_page_required`, read its exact public Oda URL in the
+Dot's browser or an authorized host reader. Repeat detail on the original
+reference with the attributed page evidence and the assessed storage decision.
+Use the returned reference for saving. If the publisher page cannot be read,
+continue with another enabled source and tell the owner what was unavailable.
+Save the measured menu and shopping list before shopping. On scratch, bind the saved
 plan to the ordinary shopping register. Reuse the identified account, cart and
 original journal. For known first use, create the private register and retain
 its separate key in approved private storage as part of the shopping request.
@@ -104,11 +109,17 @@ eligible operations while the original planning pairing is checked. For
 an interrupted first bind, check the original file revision and resume
 its pending local registration if it still contains the seed. For a
 confirmed published v2 journal with conflicting local records, reopen
-that file in a clean hosted Oda home on its v2 build. Keep the
+that file in a clean hosted Oda home on the build that last enrolled or upgraded it. Keep the
 registration key in private storage and read any original operation before
 continuing. Use the installed shopping workflow for the ingredients the owner
 requested. Keep tool routing and search batches internal. If an item
 cannot be matched, identify the ingredient and the decision that resolves it.
+
+For an Oda program update, check for pending shopping on its issuing build.
+Follow **Updates and troubleshooting** in the target release's Dots guide to
+upgrade the paired homes and the original private register. Reuse the retained
+key, verify its checkpoint and reopen an earlier receipt. Keep this maintenance
+private. If a step was interrupted, resume the same preparation and file.
 
 For a purchase, continue past the cart link to the installed native checkout
 for the requested method. Use the required purchase review and approvals.

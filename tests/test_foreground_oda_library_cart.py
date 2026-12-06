@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -28,22 +29,27 @@ class RegisteredShoppingTests(unittest.TestCase):
     class InstalledHost(foreground_fixture.ForegroundLibraryTests):
         def install_household(self):
             super().install_household()
-            # This lightweight installer fixture normally has an empty venv. Copy the
-            # test environment's real AES-GCM implementation into the verified build.
-            import cryptography
-            import _cffi_backend
-
-            packages, = self.release.glob("venv/lib/python*/site-packages")
-            shutil.copytree(Path(cryptography.__file__).parent, packages / "cryptography",
-                            ignore=shutil.ignore_patterns("__pycache__"))
-            shutil.copy2(_cffi_backend.__file__, packages)
-            self.build = build_identity.create(self.source, self.release, install.PYTHON)
-            install.write_json(self.release / build_identity.MANIFEST, self.build)
+            self.build = self.add_crypto(self.source, self.release)
             manifest = install.bounded_json(self.home / "runtime.json")
             selected = ("source_commit", "source_sha256", "dependencies_sha256",
                         "installed_runtime_sha256", "source_modified", "release_tag")
             install.write_json(self.home / "runtime.json", {**manifest, "runtime_identity":
                                {key: self.build[key] for key in selected}})
+
+        @staticmethod
+        def add_crypto(source, release):
+            # This lightweight installer fixture normally has an empty venv. Copy the
+            # test environment's real AES-GCM implementation into the verified build.
+            import cryptography
+            import _cffi_backend
+
+            packages, = release.glob("venv/lib/python*/site-packages")
+            shutil.copytree(Path(cryptography.__file__).parent, packages / "cryptography",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copy2(_cffi_backend.__file__, packages)
+            identity = build_identity.create(source, release, install.PYTHON)
+            install.write_json(release / build_identity.MANIFEST, identity)
+            return identity
 
     @classmethod
     def setUpClass(cls):
@@ -118,6 +124,202 @@ class RegisteredShoppingTests(unittest.TestCase):
         (plan.state / "recipes.sqlite3").write_bytes(b"")
         return plan
 
+    def next_program_source(self, base=None):
+        source = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "source"
+        shutil.copytree(base or self.host.source, source)
+        with (source / "foreground.py").open("a") as stream:
+            stream.write("\n# Next synthetic release\n")
+        subprocess.run(["git", "-C", source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                        "-c", "commit.gpgsign=false", "commit", "-am", "Next synthetic release"], check=True,
+                       capture_output=True)
+        return source
+
+    def configure_managed_homes(self, plan):
+        from recipes import RecipeStore
+
+        # Set up complete managed households, including the installer's original
+        # layout. Only staging dependencies is replaced by an offline fixture.
+        for home in (plan, self.host):
+            settings = install.bounded_json(home.home / "config.json")
+            meta = install.completed_manifest(home.home)
+            meta["paths"]["maintenance"] = str(home.home / "maintenance.json")
+            meta.update(format=1, name="fixture", unit=None, runtime_path=os.defpath)
+            install.write_json(home.home / "runtime.json", meta)
+            if home is self.host:
+                (home.state / "state.json").unlink()
+                StateStore(home.state, settings)
+            (home.state / "recipes.sqlite3").unlink()
+            RecipeStore(home.state / "recipes.sqlite3", settings["household"]).search()
+
+    def prepare_update(self, home, source):
+        fixture = test_installed_dots.InstalledDotsTests()
+        fixture.code = home.release.parent
+        with patch.object(install, "SOURCE", source):
+            release, _ = fixture.stage()
+        home.add_crypto(source, release)
+        with patch.object(install, "stage_release", return_value=release):
+            return release, install.prepare_program(home.home, install.completed_manifest(home.home))
+
+    def apply_update(self, home, source, preparation):
+        return subprocess.run([sys.executable, "-I", "-B", source / "install.py", "update", "--home", home.home,
+                               "--prepared-program", preparation["prepared_program"]], capture_output=True, text=True,
+                              cwd=home.home, env={**os.environ, "HERMES_HOME": str(home.home / "hermes")}, timeout=60)
+
+    def test_one_hop_upgrade_rejects_replaced_planning_ledger_with_original_rollback_still_present(self):
+        plan = self.planning()
+        self.configure_managed_homes(plan)
+        self.bind(plan)
+        self.save_menu(plan)
+        source = self.next_program_source()
+        release, prepared = self.prepare_update(plan, source)
+        updated = self.apply_update(plan, source, prepared)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        plan.release = release
+        rollback = plan.home / "rollback.json"
+        self.assertEqual(install.bounded_json(rollback, 32 * 1024 * 1024)["status"], "armed")
+        self.host.release, prepared = self.prepare_update(self.host, source)
+        argv = prepared["library_shopping_upgrade_argv"][6:]
+        before = (self.host.version, self.host.library_file.read_bytes())
+        marker = plan.state / ".foreground-receipts.json"
+        binding = plan.state / "foreground-calls/ledger.json"
+        original = marker.read_bytes(), binding.read_bytes()
+        other = str(uuid.uuid4())
+        install.write_json(marker, {"phase": "ready", "ledger_id": other})
+        install.write_json(binding, {"ledger_id": other})
+        refused, frames = self.host.library_command(*argv, code=1)
+        self.assertIn("recover its installer records", refused["error"])
+        self.assertEqual(frames, ["read_current_library_file"])
+        self.assertEqual(before, (self.host.version, self.host.library_file.read_bytes()))
+        marker.write_bytes(original[0])
+        binding.write_bytes(original[1])
+        upgraded, _ = self.host.library_command(*argv)
+        self.assertEqual(upgraded["status"], "library_shopping_upgraded")
+
+    def test_two_planning_updates_recover_a_register_enrolled_before_portable_checkpoints(self):
+        plan = self.planning()
+        self.configure_managed_homes(plan)
+        key = self.bind(plan)
+        menu_request = self.save_menu(plan)
+        first = self.next_program_source()
+        second = self.next_program_source(first)
+        for source in (first, second):
+            release, prepared = self.prepare_update(plan, source)
+            updated = self.apply_update(plan, source, prepared)
+            self.assertEqual(updated.returncode, 0, updated.stderr)
+            plan.release = release
+        # The most recent rollback artifact cannot witness the original source,
+        # and an otherwise successful update need not arm rollback at all.
+        (plan.home / "rollback.json").unlink(missing_ok=True)
+        self.host.release, prepared = self.prepare_update(self.host, second)
+        result, _ = self.host.library_command(*prepared["library_shopping_upgrade_argv"][6:])
+        self.assertEqual(Path(result["registration_file"]), key)
+        self.assertEqual(result["planning_checkpoint_next"]["action"], "checkpoint_planning")
+        updated = self.apply_update(self.host, second, prepared)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.operation = str(uuid.uuid4())
+        quote = self.shopping("begin_menu", **menu_request)
+        self.assertEqual(quote["status"], "menu_search")
+        self.assertFalse(quote["dispatch"])
+
+    def test_prepared_upgrade_keeps_the_original_library_and_recipe_pair_across_installer_updates(self):
+        from hosted_oda import BREAKDOWN_FIELDS, CART_REQUEST
+
+        plan = self.planning()
+        self.configure_managed_homes(plan)
+        receipt = str(uuid.uuid4())
+        frame = self.host.command("call", receipt, body=CART_REQUEST)["hosted_request"]
+        reply = {key: frame[key] for key in ("read_id", "plugin_id", "tool", "arguments")}
+        reply.update(observed_at=datetime.now(timezone.utc).isoformat(),
+                     cart={"groups": [], "productQuantityCount": 0, "totalGrossAmount": "0.00",
+                           "totalBreakdown": dict.fromkeys(BREAKDOWN_FIELDS, "0.00"), "url": "https://oda.com/no/cart/"})
+        self.host.command("complete-hosted", receipt, body=reply)
+        plan.command("oda-recipes-bind", "--hosted-home", self.host.home, "--receipt", receipt, "--enable-recipes")
+        key = self.bind(plan)
+        saved_key = key.read_bytes()
+        menu_request = self.save_menu(plan)
+        checkpoint = self.shopping("checkpoint_planning", planning_home=str(plan.home), **self.receipts)
+        source = self.next_program_source()
+
+        release, prepared = self.prepare_update(self.host, source)
+        refused = self.apply_update(self.host, source, prepared)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("register upgrade", refused.stderr)
+        self.assertEqual((self.host.release.parent / "current").resolve(), self.host.release)
+        self.assertFalse((self.host.home / "pending-install.json").exists())
+        plan_release, plan_prepared = self.prepare_update(plan, source)
+        updated = self.apply_update(plan, source, plan_prepared)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        plan.release = plan_release
+        # Older installations may have lost their updater evidence. The encrypted
+        # portable proof must independently authenticate this exact restored data.
+        (plan.home / "rollback.json").unlink(missing_ok=True)
+        history_file, = plan.home.glob(".dots-planning-programs-*.json")
+        history_file.unlink()
+        self.host.release = release
+        argv = prepared["library_shopping_upgrade_argv"]
+        self.assertEqual(argv[:6], [str(release / "venv/bin/python"), "-I", "-B", str(release / "foreground.py"),
+                                    "--home", str(self.host.home)])
+        # Staging this candidate cannot expose its cart or recipe commands.
+        self.assertFalse(self.host.command("tools", code=1)["ok"])
+        upgraded, frames = self.host.library_command(*argv[6:])
+        self.assertEqual(frames, ["read_current_library_file", "replace_library_file", "read_current_library_file"])
+        self.assertEqual(upgraded["status"], "library_shopping_upgraded")
+        self.assertEqual(Path(upgraded["registration_file"]), key)
+        self.assertEqual(key.read_bytes(), saved_key)
+        updated = self.apply_update(self.host, source, prepared)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertEqual(self.host.command("tools")["menu_shopping_command"], "library-shopping")
+        pair = plan.command("tools")["oda_recipe_source"]
+        self.assertEqual((pair["status"], pair["request_id"]), ("verified", receipt))
+        self.assertEqual(pair["shopping"]["menu_shopping_command"], "library-shopping")
+        historical = self.shopping("status")
+        self.assertEqual(historical["checkpoint_sha256"], checkpoint["checkpoint_sha256"])
+        self.assertNotEqual(upgraded["planning_checkpoint_sha256"], historical["checkpoint_sha256"])
+        repeated, frames = self.host.library_command("library-shopping-upgrade")
+        self.assertEqual(repeated, upgraded)
+        self.assertEqual(frames, ["read_current_library_file"])
+        cold = self.InstalledHost()
+        self.addCleanup(cold.doCleanups)
+        cold.source = source
+        cold.install_household()
+        cold.library_file, cold.version = self.host.library_file, self.host.version
+        recovery = cold.home / "confirmed-checkpoint.json"
+        install.write_json(recovery, checkpoint["library_checkpoint"])
+        rebound, frames = cold.library_command("library-shopping-bind", cold.FILE, "--registration-file", key,
+                                               "--checkpoint-file", recovery)
+        self.assertEqual(frames, ["read_current_library_file"])
+        self.assertEqual(rebound["planning_checkpoint_sha256"], upgraded["planning_checkpoint_sha256"])
+        self.host = cold
+        restored = self.restore_plan(plan, source=source)
+        self.operation = str(uuid.uuid4())
+        transfer = self.shopping("restore_planning", checkpoint_sha256=rebound["planning_checkpoint_sha256"],
+                                 original_planning_home=str(plan.home), planning_home=str(restored),
+                                 original_planning_retired=True, **self.receipts)
+        self.assertEqual(transfer["status"], "planning_source_restored")
+        self.operation = str(uuid.uuid4())
+        self.assertEqual(self.shopping("begin_menu", **{**menu_request, "planning_home": str(restored)})["status"],
+                         "menu_search")
+
+    def test_upgrade_returns_checkpoint_action_when_profile_changed_and_never_renews_stale_approval(self):
+        plan = self.planning()
+        self.bind(plan)
+        self.save_menu(plan)
+        self.shopping("checkpoint_planning", planning_home=str(plan.home), **self.receipts)
+
+        def portions(quantity):
+            plan.command("call", str(uuid.uuid4()), body={
+                "operation": "profile", "action": "update", "changes": {"meals": {"portions": quantity}}})
+
+        portions(3)
+        updated, _ = self.host.library_command("library-shopping-upgrade")
+        self.assertNotIn("planning_checkpoint_sha256", updated)
+        self.assertEqual(updated["planning_checkpoint_next"]["action"], "checkpoint_planning")
+        self.assertEqual(updated["planning_checkpoint_next"]["planning_home"], str(plan.home))
+        portions(2)
+        still_stale, frames = self.host.library_command("library-shopping-upgrade")
+        self.assertEqual(still_stale, updated)
+        self.assertEqual(frames, ["read_current_library_file"])
+
     def save_menu(self, plan, portions=2, *, previous=None, week=41, include_tomatoes=False, main_ingredient=None):
         def call(operation, action, *, identifier=None, **fields):
             body = {"operation": operation, "action": action, "response_view": "agent" if operation == "menu" else "full", **fields}
@@ -147,10 +349,10 @@ class RegisteredShoppingTests(unittest.TestCase):
                 "stock_ref": listed["stock_check"]["stock_ref"], "mode": "restore", "isolated_new_cart": True,
                 "authorized_addresses": delivery.ADDRESS}
 
-    def restore_plan(self, plan):
+    def restore_plan(self, plan, *, source=None):
         root = self.host.library_file.parent.resolve()
         backup, restored, program = root / "backup", root / "r", root / "p"
-        source = self.InstalledHost.source
+        source = source or self.InstalledHost.source
         fixture = test_installed_dots.InstalledDotsTests()
         fixture.code = program
         with patch.object(install, "SOURCE", source):

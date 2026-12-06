@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 import io
 import json
+import socket
 from pathlib import Path
 import sys
 import tempfile
@@ -265,6 +266,96 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.assertEqual(self.call("menu", "get")["result"]["menu"]["menu_id"], saved["menu_id"])
         self.assertEqual(self.call("shopping_list", "get")["result"]["items"], rows)
         self.assertFalse(self.call("recipes", "oda_candidates", receipt=search, catalog=page)["ok"])
+
+    def dns_card(self):
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda"})
+        self.call("setup", "apply", keep_current=True)
+        self.bind(self.cart_receipt(), True)
+        url = "https://oda.com/no/recipes/101-risrett/"
+        search, page = self.search([{"name": "Risrett", "source": {"external_id": "101", "url": url}}])
+        card = self.call("recipes", "oda_candidates", receipt=search, catalog=page)["result"]["candidates"][0]
+        transcript = {"kind": "host_web_transcript", "attribution": {"url": url, "publisher": "Oda", "title": "Risrett"},
+                      "pages": [{"page": 1, "text": "Risrett\nPorsjoner: 4\n200 g ris\nKok risen."}],
+                      "interpretation": {"name": "Risrett", "language": "nb",
+                                         "yield": {"page": 1, "quote": "Porsjoner: 4"},
+                                         "ingredients": [{"page": 1, "quote": "200 g ris"}],
+                                         "steps": [{"page": 1, "quote": "Kok risen."}]}}
+        decision = {"storage": "full", "basis": "private_use", "evidence": "Synthetic publisher text for a private test."}
+        return card["discovery_ref"], transcript, decision
+
+    def test_dns_failure_recovers_exact_oda_page_as_a_measured_plannable_transcript(self):
+        ref, transcript, decision = self.dns_card()
+        with patch("recipe_import_sources.socket.getaddrinfo", side_effect=socket.gaierror("unavailable")):
+            required = self.call("recipes", "detail", discovery_ref=ref, response_view="agent")["result"]
+            self.assertEqual(required["status"], "host_page_required")
+            self.assertEqual(required["discovery_ref"], ref)
+            self.assertEqual(required["url"], transcript["attribution"]["url"])
+            self.assertIn("host_web_transcript", required["next"])
+            missing = self.call("recipes", "detail", discovery_ref=ref, transcript=transcript,
+                                response_view="agent")["result"]
+            self.assertEqual(missing["status"], "storage_decision_required")
+            self.assertFalse(missing["persisted"])
+            request = {"operation": "recipes", "action": "detail", "discovery_ref": ref,
+                       "transcript": transcript, "storage_decision": decision}
+            shown = self.execute(self.plan, self.plan_release, "call", request)["result"]
+            detail = self.execute(self.plan, self.plan_release, "call", {**request, "response_view": "full"})["result"]
+        self.assertEqual(shown["projection"], "agent")
+        self.assertEqual(shown["catalog_discovery_ref"], ref)
+        self.assertNotEqual(shown["discovery_ref"], ref)
+        self.assertEqual(shown["discovery_ref"], detail["discovery_ref"])
+        self.assertEqual(shown["source"]["original"]["url"], required["url"])
+        self.assertEqual(shown["source_context"], {"kind": "host_web_transcript", "source_mode": "host_transcript",
+                                                   "attribution_status": "declared"})
+        self.assertEqual(shown["capabilities"], {"recipe_detail": "host_read_publisher_page",
+                                                 "native_portion_selection": False, "native_cart_expansion": False})
+        self.assertTrue(shown["readiness"]["scaling_ready"])
+        self.assertEqual(shown["original_portions"], 4)
+        ingredient = shown["ingredients"]["items"][0]
+        self.assertEqual(ingredient["display_amount"], "200 g")
+        self.assertNotIn("_store_product_hint", ingredient)
+        recipe = detail["recipe"]
+        self.assertEqual(recipe["source_provider"], "oda")
+        self.assertEqual(recipe["source"]["kind"], "host_web_transcript")
+        self.assertIsNone(recipe["source"]["url"])
+        self.assertEqual(recipe["source"]["original"]["url"], required["url"])
+        self.assertEqual((recipe["portions"], recipe["portions_evidence"]["basis"]), (4, "source"))
+        self.assertNotIn("_store_product_hint", recipe["ingredients"][0])
+        self.assertEqual(recipe["rights"]["storage_decision"], decision)
+        self.assertEqual(detail["import_report"]["source_context"]["attribution_status"], "declared")
+        plan = self.call("menu", "plan", planner_input={"selection_mode": "agent", "days": [1], "portions": 2,
+                         "candidates": [{"discovery_ref": shown["discovery_ref"]}]})["result"]["plan"]
+        self.assertEqual(plan["status"], "planned", plan)
+        self.call("menu", "save", planner_ref=plan["save_ref"])
+        items = self.call("shopping_list", "get")["result"]["items"]
+        self.assertEqual([(row["item"], row["display_amount"]) for row in items], [("ris", "100 g")])
+
+    def test_dns_recipe_fallback_rejects_wrong_source_evidence_and_access_denial(self):
+        ref, transcript, decision = self.dns_card()
+        fields = transcript["interpretation"]
+        original = transcript["attribution"]
+        with patch("recipe_import_sources.socket.getaddrinfo", side_effect=socket.gaierror("unavailable")):
+            for change, message in [
+                ({"attribution": {**original, "url": "https://oda.com/no/recipes/102-risrett/"}}, "exact Oda"),
+                ({"attribution": {**original, "title": "Annen rett"}}, "exact Oda"),
+                ({"attribution": {**original, "publisher": "Mathem"}}, "exact Oda"),
+                ({"interpretation": {**fields, "name": "Annen rett"}}, "exact Oda"),
+                ({"interpretation": {**fields, "yield": {"page": 1, "quote": "4"}}}, "person servings"),
+                ({"interpretation": {**fields, "yield": {"page": 1, "quote": "Porsjoner: 6"}}}, "absent"),
+                ({"pages": [{"page": 1, "text": "Incomplete", "issue": "Access denied"}]}, "complete"),
+            ]:
+                with self.subTest(change=change):
+                    rejected = self.call("recipes", "detail", discovery_ref=ref,
+                                         transcript={**transcript, **change}, storage_decision=decision)
+                    self.assertFalse(rejected["ok"])
+                    self.assertIn(message, rejected["error"])
+            for rights in ({"storage": "link_only"}, {**decision, "basis": "own_recipe"}):
+                rejected = self.call("recipes", "detail", discovery_ref=ref, transcript=transcript, storage_decision=rights)
+                self.assertFalse(rejected["ok"])
+        from recipe_import_sources import RecipeImportSourceError
+        with patch("retailer_recipes._fetch_retail_webpage", side_effect=RecipeImportSourceError("source request failed with HTTP 403")):
+            denied = self.call("recipes", "detail", discovery_ref=ref, transcript=transcript, storage_decision=decision)
+            self.assertFalse(denied["ok"])
+            self.assertNotIn("host_page_required", denied["error"])
 
     def test_only_original_paired_receipts_and_enabled_source_can_be_used(self):
         search, page = self.search()
