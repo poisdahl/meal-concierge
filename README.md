@@ -195,12 +195,16 @@ the itemized changes and accept the exact revised cart total before checkout.
 **Planning and preparing checkout do not place an order.** By default, you
 confirm the final summary before ordering or cancelling where the store supports it.
 Managed households can opt into standing authorization and automatic ordering
-separately. A Dot can schedule planning only. On a Mathem Dot, ask “Price just
-the rice and carrots on my saved list.” The Dot looks up the packages you need,
-shows the estimate in SEK and flags anything it could not price. To cancel an
-existing Mathem order, ask the Dot to review it. It shows the order and the
-consequence, asks for confirmation, and checks the outcome with Mathem.
+separately. A Dot can schedule planning only.
+
+On a Mathem Dot, ask “Price just the rice and carrots on my saved list.” The Dot
+uses your recorded stock to work out how many packs you need. It shows package
+prices in SEK and labels a partial subtotal if a price is missing. The cart stays
+as it was. To cancel an eligible Mathem order, ask the Dot to review it. It shows
+the order, delivery and total, asks for confirmation, and checks the outcome
+with Mathem.
 For other changes to an existing order, use Mathem directly.
+
 Bank and phone approvals stay private.
 If an order, payment or cancellation result is unclear, check the original attempt
 before trying again.
@@ -242,8 +246,9 @@ report the installed commit and available release and leave that build in place.
 
 For a **ChatGPT Dot**, ask “Update Meal Concierge and keep my menus and
 shopping receipts.” The Dot checks for unfinished shopping before switching
-to a compatible release. With Oda, it upgrades the same private shopping
-file, keeps its recovery key and verifies that earlier receipts still open.
+to a compatible release. If you use a private Oda Library shopping file, the Dot
+upgrades that file, keeps its recovery key and reopens an earlier receipt if you
+have one.
 Keep the key in your approved private storage. If an operation is still
 open, the Dot identifies it so you can resolve it on the original build.
 [Update a Dot household](docs/dots.md#updates-and-troubleshooting)
@@ -268,8 +273,10 @@ For a specific version, give your agent the exact published program tag to insta
 
 To verify an existing installation without updating it, ask:
 
-> Which Meal Concierge release are you running? Read service status and report
-> any local changes or unknown release identity. Do not update anything.
+> Which Meal Concierge release are you running? On a Dot, check `tools.build` in
+> the foreground runner. On a managed service, check `status.build`. Report the
+> tag and commit. Say if the build has local changes or the release is unknown.
+> Do not update anything.
 
 To check for updates, ask:
 
