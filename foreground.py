@@ -130,7 +130,7 @@ def shopping_commands(command, *, menu):
 
 
 def library_shopping_discovery(state):
-    from dots_onboarding import ODA_FIRST_SHOPPING_SETUP
+    from dots_onboarding import ODA_FIRST_SHOPPING_SETUP, ODA_LIBRARY_WITHOUT_MENU
     from hosted_oda_cart import GENERATION_NAME, LIBRARY_BINDING, read_private
     import hosted_oda_library
     import hosted_oda_library_cart as shopping
@@ -179,6 +179,8 @@ def library_shopping_discovery(state):
             if binding["planning_source_bound"]:
                 discovered.update(planning_checkpoint_action="checkpoint_planning", planning_restore_action="restore_planning")
                 discovered["planning_review_start"] = "begin_planning_review"
+            else:
+                discovered["saved_menu_guidance"] = ODA_LIBRARY_WITHOUT_MENU
         return discovered
     if "format" in binding:
         return {"cart_write_unavailable": "Recover the original supported Oda shopping registration"}
@@ -412,6 +414,8 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                 arguments["action"] = "select_store"
                 arguments["store_choice"] = arguments.pop("changes")["store_choice"]
                 arguments.pop("keep_current")
+            if operation == "setup" and app.provider == "none" and arguments.get("action") == "apply":
+                arguments["review_store_choice"] = True
             result = app.handle({"operation": operation, **arguments})
             if ((operation == "setup" or result.get("configuration_required"))
                     and app.provider == "none" and isinstance(result.get("guide"), dict)):
@@ -424,12 +428,21 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                                                            oda_recipes_enabled=state["profile"]["recipes"]["sources"]["oda"])
                 if result.get("configuration_required") and result["current"].get("store_choice") is not None:
                     result["question"] = preference_question(result["current"], state["schedule"])
+                changes = arguments.get("changes") or {}
+                chose_oda = operation == "setup" and (changes.get("store_choice") == "oda" or
+                            arguments.get("action") == "select_store" and arguments.get("store_choice") == "oda")
+                if (setup.get("store_choice") == "oda" and (chose_oda or result.get("configuration_required"))
+                        and not state["profile"]["recipes"]["sources"]["oda"] and not setup.get("oda_recipes_reviewed")):
+                    offer = "Would you like to include Oda recipes in your meal plans? They are currently off."
+                    answer = "Record the answer with setup apply, keep_current=false and changes.recipe_sources.oda set to true or false."
+                    result["question"] = " ".join(filter(None, (result.get("question"), offer)))
+                    result["next"] = " ".join(filter(None, (result.get("next"), answer)))
                 if operation == "setup" and arguments.get("action") == "apply":
-                    changes = arguments.get("changes") or {}
                     current = result["current"]
                     if "people" in changes and "portions" not in changes and current["people"] != current["portions"]:
-                        result["question"] = (f"Dinner servings are still set to {current['portions']}. "
-                                              f"Keep that count or plan for all {current['people']} household members?")
+                        servings = (f"Dinner servings are still set to {current['portions']}. "
+                                    f"Keep that count or plan for all {current['people']} household members?")
+                        result["question"] = " ".join(filter(None, (result.get("question"), servings)))
                 if operation == "status":
                     result["integration"]["scope"] = "Store-free planning home. See store_readiness for the selected retailer."
             if (operation == "recipe_delivery" and arguments.get("action") == "read"

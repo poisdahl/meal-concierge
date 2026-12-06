@@ -44,6 +44,7 @@ JOURNAL_ENDING_RESERVE = 64 * 1024
 LEGACY_JOURNAL_LIMIT = 512 * 1024
 WEEKLY_MENU_JOURNAL_VERSION = 1
 SELECTED_MENU_JOURNAL_VERSION = 1
+SHARED_MENU_JOURNAL_VERSION = 1
 BASELINE_JOURNAL_VERSION = 1
 EMPTY_KEEP_JOURNAL_VERSION = 1
 REDUCTION_READBACK_JOURNAL_VERSION = 1
@@ -287,6 +288,10 @@ def require_idle(state, *, target_program=None, check_target_later=False, activa
                     marker = f"SELECTED_MENU_JOURNAL_VERSION = {SELECTED_MENU_JOURNAL_VERSION}".encode()
                     if marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
                         raise ValueError("retain a program that supports the selected Oda shopping-list ingredients")
+                if any("shared_requirements" in row for row in current["menu"].get("quote", {}).get("items", [])):
+                    marker = f"SHARED_MENU_JOURNAL_VERSION = {SHARED_MENU_JOURNAL_VERSION}".encode()
+                    if marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
+                        raise ValueError("retain a program that can recover the original shared Oda package quantities")
                 if current["menu"].get("weekly_review"):
                     marker = f"WEEKLY_MENU_JOURNAL_VERSION = {WEEKLY_MENU_JOURNAL_VERSION}".encode()
                     if marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
@@ -542,9 +547,14 @@ def select_menu(record, choices, locks):
     record["status"] = "menu_review"
 
 
-def selected_package_descriptions(quote, candidates):
-    selected = {row["requirement_id"]: row["product_id"] for row in quote["items"]}
-    return {str(product["product_id"]): hosted_oda.arguments_digest(product["display"]["package"])
+def covered_menu_choices(quote):
+    return {member["requirement_id"]: row["product_id"] for row in quote["items"]
+            for member in row.get("shared_requirements", [row])}
+
+
+def selected_package_descriptions(quote, candidates, *, digest=hosted_oda_menu.package_description_digest):
+    selected = covered_menu_choices(quote)
+    return {str(product["product_id"]): digest(product["display"]["package"])
             for row in candidates for product in row["products"]
             if product["product_id"] == selected[row["requirement_id"]]}
 
@@ -556,11 +566,25 @@ def verify_menu_prices(record, value, address_time, cart_time, locks):
     menu = record["menu"]
     context = approved_menu_source(record, locks)
     views = menu_search_views(menu, value, address_time, observed)
-    if menu_review(context, menu, views, menu["choices"]) != menu["quote"]:
-        raise ValueError("Oda package or merchandise price changed; prepare and approve a new plan")
+    fresh_quote = menu_review(context, menu, views, menu["choices"])
+    if fresh_quote != menu["quote"]:
+        original_prices = {row["product_id"]: row["package_price_ore"] for row in menu["quote"]["items"]}
+        differences = []
+        for row in fresh_quote["items"]:
+            previous = original_prices.get(row["product_id"])
+            current = row["package_price_ore"]
+            if previous is not None and previous != current:
+                differences.append(f"{row['name']}: {previous} → {current} øre per package")
+                if len(differences) == 3:
+                    break
+        detail = " (" + ", ".join(differences) + ")" if differences else ""
+        raise ValueError(f"Oda package or merchandise price changed{detail}; prepare and approve a new plan")
     if "package_descriptions" in menu:
-        fresh = selected_package_descriptions(menu["quote"], hosted_oda_menu.candidates(context, views))
-        if fresh != menu["package_descriptions"]:
+        candidates = hosted_oda_menu.candidates(context, views)
+        fresh = selected_package_descriptions(menu["quote"], candidates)
+        if (fresh != menu["package_descriptions"]
+                and selected_package_descriptions(menu["quote"], candidates, digest=hosted_oda.arguments_digest)
+                    != menu["package_descriptions"]):
             raise ValueError("Oda selected package description changed; prepare and approve a new plan")
 
 
@@ -633,7 +657,10 @@ def review_cart_prices(record, value, key):
 
     snapshot = hosted_oda_menu.cart_snapshot(cart, baseline=menu.get("baseline_cart"))
     amounts = prices["breakdown_ore"]
+    quoted = hosted_oda_menu.quoted_cart_lines(menu["quote"], menu.get("baseline_cart"))
     rows = [{"product_id": int(identity), "name": row["name"], "quantity": row["quantity"],
+             "reviewed_package_price_ore": quoted[identity]["package_price_ore"],
+             "reviewed_line_amount_ore": quoted[identity]["amount_ore"],
              "package_price_ore": row["package_price_ore"], "line_amount_ore": row["amount_ore"]}
             for identity, row in sorted(snapshot["lines"].items())]
     facts = {"currency": "NOK", "cart_sha256": prices["cart_sha256"], "products": rows,
@@ -1039,11 +1066,13 @@ def initial_restoration(original, original_id, owner, plugin, generation):
         require_fields(menu["source"]["menu_ref"], ("menu_id", "revision", "digest"))
         validate_undo_baseline(menu)
         quote = menu["quote"]
-        if "selected_requirement_ids" in menu or "selected_requirement_ids" in quote:
-            ids = menu["selected_requirement_ids"]
-            if (ids != quote["selected_requirement_ids"] or ids != sorted(row["requirement_id"] for row in quote["items"])
-                    or menu["review_digest"] != menu_review_digest(original, menu, quote)):
-                raise ValueError("the selected ingredients differ from the approved review")
+        scoped = "selected_requirement_ids" in menu or "selected_requirement_ids" in quote
+        shared = any("shared_requirements" in row for row in quote["items"])
+        if (scoped or shared) and menu["review_digest"] != menu_review_digest(original, menu, quote):
+            raise ValueError("the saved ingredients differ from the approved review")
+        if scoped and (menu["selected_requirement_ids"] != quote["selected_requirement_ids"]
+                       or menu["selected_requirement_ids"] != sorted(covered_menu_choices(quote))):
+            raise ValueError("the selected ingredients differ from the approved review")
         approved_add = mutation_arguments(original, 1)
     except (AttributeError, KeyError, TypeError, ValueError):
         raise ValueError("the original hosted Oda menu receipt is invalid") from None

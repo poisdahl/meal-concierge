@@ -121,6 +121,7 @@ class OrdinaryLibraryTests(unittest.TestCase):
         result = self.bind(state=self.home("clean-scratch"), registration=self.secret, checkpoint_file=checkpoint)
         self.assertEqual(result["library_checkpoint"], self.bound["library_checkpoint"])
         self.assertFalse(result["planning_source_bound"])
+        self.assertIn("Rebinding this file cannot add a planning home", result["next"])
         self.assertEqual(self.current, original)
 
     def test_registered_reservation_survives_cold_ack_and_archives_original_receipt(self):

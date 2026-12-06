@@ -142,6 +142,118 @@ class HostedOdaMenuTests(unittest.TestCase):
         views["finrevet fersk ingefær"] = old_view
         self.assertIs(menu.observed_ingredient(context["requirements"][0], views), old_view)
 
+    def ginger_requirements(self, first, second, *, other="ingefær", unit="g"):
+        self.planning["menu"]["dishes"][0]["shopping_requirements"] = [
+            {"item": "revet ingefær", "quantity": first, "unit": "g", "scalable": True},
+            {"item": other, "quantity": second, "unit": unit, "scalable": True},
+            {"item": "Spagetti", "quantity": 300, "unit": "g", "scalable": True}]
+        self.planning.pop("menu_ingredient_decisions", None)
+        install.write_json(self.planning_file, self.planning)
+        context = menu.menu_source(self.planning, str(self.home))
+        self.source = context["binding"]
+        choices = {r["requirement_id"]: TOMATO for r in context["requirements"] if r["item"] != "Spagetti"}
+        product = {"id": TOMATO, "name": "Synthetic fresh ginger", "price": amount(TOMATO_PRICE),
+                   "description": "100 g", "availability": {"isAvailable": True}}
+        return choices, product
+
+    def test_shared_ginger_combines_measured_portions_before_rounding_and_credits_cart_once(self):
+        for needs, credited, expected in [((10, 15), 0, 1), ((65, 55), 1, 2)]:
+            with self.subTest(needs=needs):
+                choices, product = self.ginger_requirements(*needs)
+                def basket(count):
+                    data = cart_data({TOMATO: count} if count else {})
+                    if count:
+                        data["groups"][0]["items"][0]["product"] = product
+                    return data
+                def read(frame, count):
+                    return self.reads(frame, catalog={"ingefær": [product]}, data=basket(count))
+
+                ids = sorted(choices)
+                baseline = basket(credited)
+                first = self.step("begin_menu", planning_home=str(self.home), mode="compare",
+                                  authorized_addresses=self.addresses, selected_requirement_ids=ids,
+                                  **{k: self.source[k] for k in ("menu_ref", "list_ref", "stock_ref")})
+                found = self.step("observe_menu_search", **read(first, credited))
+                self.assertEqual(len(found["candidates"]), 2)
+                viewed = self.step("select_menu", choices=choices)
+                self.assertEqual(viewed["status"], "unchanged")
+                line, = viewed["quote"]["items"]
+                self.assertEqual((line["package_count"], line["existing_package_count"], line["additional_package_count"]),
+                                 (expected, credited, expected - credited))
+                self.assertEqual(line["required"], {"numerator": sum(needs), "denominator": 1})
+                self.assertEqual({row["ingredient"]: row["required"]["numerator"] for row in line["shared_requirements"]},
+                                 {"revet ingefær": needs[0], "ingefær": needs[1]})
+                self.assertEqual(sorted(row["requirement_id"] for row in line["shared_requirements"]), ids)
+                self.assertCountEqual([row["sources"][0]["ingredient_index"] for row in line["shared_requirements"]], [0, 1])
+                self.assertEqual(viewed["quote"]["selection_summary"]["excluded_measured_rows"], 1)
+                self.assertEqual(viewed["quote"]["merchandise_ore"], expected * TOMATO_PRICE)
+
+                self.identifier = str(uuid.uuid4())
+                first = self.begin("keep", preserve_existing=True, selected_requirement_ids=ids)
+                self.step("observe_menu_search", **read(first, credited))
+                with self.assertRaisesRegex(ValueError, "each measured requirement"):
+                    self.step("select_menu", choices={ids[0]: TOMATO})
+                reviewed = self.step("select_menu", choices=choices)
+                checking = self.step("approve_menu", review_digest=reviewed["review_digest"])
+                self.step("observe", **read(checking, credited))
+                write = self.step("observe", **read(self.step("add"), credited))
+                self.assertEqual(write["hosted_request"]["arguments"]["operations"],
+                                 [{"productId": TOMATO, "quantity": expected - credited}])
+                applied = self.step("observe", **read(self.ack(write, basket(expected)), expected))
+                self.assertEqual((applied["status"], applied["dispatch"]), ("applied", False))
+                original, self.identifier = self.identifier, str(uuid.uuid4())
+                undo = self.step("restore_menu", applied_operation_id=original)
+                inverse = self.step("observe", **read(undo, expected))
+                self.assertEqual(inverse["hosted_request"]["arguments"]["operations"],
+                                 [{"productId": TOMATO, "quantity": credited - expected}])
+                final = self.step("observe", **read(self.ack(inverse, baseline), credited))
+                self.assertTrue(final["restored_lines_match"] and final["restoration_amounts_match"])
+
+                self.identifier = str(uuid.uuid4())
+                subset = self.begin("keep", selected_requirement_ids=ids[:1])
+                self.step("observe_menu_search", **read(subset, 0))
+                solo, = self.step("select_menu", choices={ids[0]: TOMATO})["quote"]["items"]
+                self.assertNotIn("shared_requirements", solo)
+                self.assertEqual((solo["requirement_id"], solo["package_count"]), (ids[0], 1))
+                self.step("abort")
+                self.identifier = str(uuid.uuid4())
+
+    def test_shared_sku_requires_same_food_measure_and_equivalent_product_observations(self):
+        for other, unit, practical in (("malt ingefær", "g", False), ("ingefær", "stk", False),
+                                       ("ingefær", "g", True), ("ingefær", "g", False)):
+            with self.subTest(other=other, unit=unit, practical=practical):
+                choices, product = self.ginger_requirements(10, 15, other=other, unit=unit)
+                first = self.begin("keep", selected_requirement_ids=sorted(choices))
+                args = first["hosted_request"]["tools"][1]["arguments"]
+                catalog = {query: [product] for query in args["queries"]}
+                self.step("observe_menu_search", **self.reads(first, catalog=catalog))
+                if practical:
+                    choices = {k: {"product_id": TOMATO, "package_count": 1, "quantity_basis": "One bag"} for k in choices}
+                if other == "ingefær" and unit == "g" and not practical:
+                    # Older journals can have a separate query for the prepared row.
+                    # Identical parsed weights alone cannot equate different labels.
+                    context = menu.menu_source(self.planning, str(self.home), sorted(choices))
+                    views = {}
+                    for query, label in (("ingefær", "100 g"), ("revet ingefær", "Sweetened, 100 g")):
+                        arguments = {"queries": [query], "size": 5, "page": 1}
+                        response = {"result": [{"query": query, "hasMore": False,
+                                                "products": [{**product, "description": label}]}]}
+                        views.update(hosted_oda.product_search_views(response, arguments, cart.now().isoformat()))
+                    with self.assertRaisesRegex(ValueError, "identical observed product"):
+                        menu.quote(context, views, choices)
+                else:
+                    with self.assertRaises(ValueError):
+                        self.step("select_menu", choices=choices)
+                self.assertFalse(self.step("status")["dispatch"])
+                self.step("abort")
+                self.identifier = str(uuid.uuid4())
+
+    def test_verified_boil_in_bag_descriptions_keep_both_merchant_orders(self):
+        digest = menu.package_description_digest
+        self.assertEqual(digest("8x125g, Boil-in-bag, 1 kg"), digest("Boil-in-bag 8x125g, 1 kg"))
+        self.assertNotEqual(digest("8x125g, Boil-in-bag, 1 kg"), digest("Boil-in-bag 8x125g, 900 g"))
+        self.assertNotEqual(digest("8x125g, Boil-in-bag, 1 kg"), digest("8x125g, 1 kg"))
+
     def test_weekly_menu_one_review_and_write_across_search_batches(self):
         count = 64
         rows = [{"item": f"Fixture grain {i}", "quantity": 600, "unit": "g", "scalable": True}
@@ -792,8 +904,9 @@ class HostedOdaMenuTests(unittest.TestCase):
             self.step("approve_menu", review_digest="other")
         self.step("observe", **self.reads(self.step("approve_menu", review_digest=result["review_digest"])))
         pre_add = self.step("add")
-        with self.assertRaisesRegex(ValueError, "merchandise price changed"):
+        with self.assertRaisesRegex(ValueError, "merchandise price changed") as changed:
             self.step("observe", **self.reads(pre_add, price=TOMATO_PRICE + 1))
+        self.assertIn(f"{TOMATO_PRICE} → {TOMATO_PRICE + 1} øre per package", str(changed.exception))
         self.planning["profile"]["household"] = "Edited profile"
         install.write_json(self.planning_file, self.planning)
         with self.assertRaisesRegex(ValueError, "household profile changed"):
@@ -916,6 +1029,9 @@ class HostedOdaMenuTests(unittest.TestCase):
             self.step("observe_cart_prices", **self.reads(read, data=bad))
         review = self.step("observe_cart_prices", **facts)["cart_price_review"]
         self.assertEqual(review["line_amount_basis"], "subtotal_after_product_discounts")
+        tomato = next(row for row in review["products"] if row["product_id"] == TOMATO)
+        self.assertEqual(tomato["reviewed_line_amount_ore"], 2 * TOMATO_PRICE)
+        self.assertEqual(tomato["package_price_ore"], tomato["reviewed_package_price_ore"] + 100)
         total = review["cart_payable_ore"]
         self.assertEqual(total, 2 * (TOMATO_PRICE + 100) + PASTA_PRICE - 75 + 200)
         self.assertEqual(self.step("status")["cart_price_review"], review)

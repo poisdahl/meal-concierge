@@ -15,13 +15,21 @@ ODA_RECIPE_SEARCH = (
     "and catalog, then call recipes detail with each selected discovery_ref."
 )
 
+ODA_RECIPE_OFF = ("Oda recipes are off. If requested, enable them in the planning home with setup apply, "
+                  "keep_current=false and changes.recipe_sources.oda=true. " + ODA_RECIPE_SEARCH)
+ODA_LIBRARY_WITHOUT_MENU = (
+    "Use library-shopping for approved individual items. This published register has no saved-menu source. "
+    "For a saved-menu operation, reopen its original planning-bound shopping journal if one exists. "
+    "Rebinding this file cannot add a planning home."
+)
 ODA_FIRST_SHOPPING_SETUP = (
     "For an ordinary shopping request, reuse the verified account, cart and its original workspace or Library "
     "journal. If this is known first enrollment for that cart, create the owner-only shopping file and retain "
     "its recovery key separately in the household's approved private storage as part of setup. No separate "
     "file-creation or routine cart-use question is needed. A fresh scratch directory cannot establish first "
     "use or exclusive custody. If an existing journal, another shopper or the private recovery destination "
-    "is in doubt, resolve that specific issue before making changes."
+    "is in doubt, resolve that specific issue before making changes. For saved-menu shopping, include "
+    "--planning-home /absolute/original/planning/home on the first library-shopping-bind."
 )
 
 ODA_LIBRARY_PENDING = (
@@ -148,9 +156,7 @@ def store_readiness(setup, oda_status, mathem_status=None, *, oda_recipes_enable
         "next_action": "Reuse the hosted_home and plugin_id from tools.oda_recipe_source for this household.",
     }
     result["recipe_source"] = {"status": "enabled" if oda_recipes_enabled else "disabled",
-                               "next_action": (ODA_RECIPE_SEARCH if oda_recipes_enabled else
-                                               "Oda recipes are off. If requested, enable them with setup apply "
-                                               "using changes.recipe_sources.oda=true. " + ODA_RECIPE_SEARCH)}
+                               "next_action": ODA_RECIPE_SEARCH if oda_recipes_enabled else ODA_RECIPE_OFF}
     shopping = pair.get("shopping", {})
     command = shopping.get("cart_write_command")
     if command in ("hosted-cart", "library-shopping"):
@@ -158,6 +164,8 @@ def store_readiness(setup, oda_status, mathem_status=None, *, oda_recipes_enable
                    "scope": "Installed shopping route. Reopen its original journal before continuing an operation."}
         if command == "library-shopping":
             storage["planning_source_bound"] = shopping.get("planning_source_bound") is True
+            if shopping.get("planning_source_bound") is False:
+                storage["next_action"] = ODA_LIBRARY_WITHOUT_MENU
         result["shopping_storage"] = storage
         if shopping.get("checkout_vipps_start") == "begin_vipps_checkout":
             result["checkout_check"].update(command=command, vipps_start="begin_vipps_checkout")

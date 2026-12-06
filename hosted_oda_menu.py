@@ -11,7 +11,7 @@ import install
 import menu_planning as mp
 from on_demand import MAX_MENU, _private_directory, _read_file, _json
 from planner import saved_menu_minimum_evaluation
-from product_observations import _display_text, _oda_ore, parse_package
+from product_observations import _display_text, _oda_boil_in_bag_multipack, _oda_ore, parse_package
 from product_planner import MAX_REQUIREMENTS, build_product_plan, ingredient_search, menu_requirements, selected_measured_requirements
 from runtime_ownership import file_lock
 from shopping_lists import build_list, effective_ingredient_decisions
@@ -353,7 +353,7 @@ def quote(context, views, choices):
     binding = context["binding"]
     observed = {row["requirement_id"]: observed_ingredient(row, views) for row in context["requirements"]}
     if not isinstance(choices, dict) or choices.keys() != observed.keys():
-        raise ValueError("select one distinct observed Oda product for each measured requirement")
+        raise ValueError("select one observed Oda product for each measured requirement")
     approvals, selected = [], {}
     for ref, choice in choices.items():
         extra = {}
@@ -366,8 +366,8 @@ def quote(context, views, choices):
                 raise ValueError("use a plain-text quantity basis for the package estimate")
         else:
             product_id = choice
-        if type(product_id) is not int or not 0 < product_id <= 2**53 - 1 or product_id in selected.values():
-            raise ValueError("select one distinct observed Oda product for each measured requirement")
+        if type(product_id) is not int or not 0 < product_id <= 2**53 - 1:
+            raise ValueError("select one observed Oda product for each measured requirement")
         selected[ref] = product_id
         approvals.append({"requirement_id": ref, "candidate_refs": [product_id], **extra})
     plan = build_product_plan(
@@ -380,9 +380,12 @@ def quote(context, views, choices):
     if plan["status"] != "prepared":
         issues = [f"{issue.get('item', 'ingredient')} ({issue['reason']})" for issue in plan["unresolved_requirements"]]
         raise ValueError("Oda could not prepare the reviewed packages: " + ", ".join(issues))
+    requirements = {row["requirement_id"]: row for row in plan["requirements"]}
     rows = []
     for requirement in plan["requirements"]:
         selection = requirement["selection"]
+        if selection.get("counts_toward_cart_and_totals") is False:
+            continue
         product, = selection["products"]
         identifier = requirement["requirement_id"]
         chosen = next(row for row in observed[identifier]["products"] if row["product_id"] == selected[identifier])
@@ -398,8 +401,23 @@ def quote(context, views, choices):
                 or option["price_kind"] != "exact" or type(unit_price) is not int
                 or type(merchandise) is not int or merchandise != quantity * unit_price):
             raise ValueError(f"{requirement['item']} requires a fixed-size Oda package and an observed regular price")
-        rows.append({"requirement_id": identifier, "ingredient": requirement["item"],
-                     "required": requirement["quantity"], "unit": requirement["unit"],
+        portion = {"ingredient": requirement["item"], "required": requirement["quantity"], "unit": requirement["unit"]}
+        if allocation := selection.get("shared_package_allocation"):
+            members = [requirements[ref] for ref in allocation["requirement_ids"]]
+            # A shared SKU is only evidence for this exact food and physical measure.
+            # Search aliases can also retrieve substitutes, so use the original food identities.
+            foods = {produce_query(member["identity"]) for member in members}
+            observations = [{k: v for k, v in candidate.items() if k != "observed_at"}
+                            for ref in allocation["requirement_ids"] for candidate in observed[ref]["products"]
+                            if candidate["product_id"] == selected[ref]]
+            if (allocation["source"] != "internal_shared_allocation" or len(foods) != 1
+                    or len(observations) != len(members) or any(obs != observations[0] for obs in observations[1:])):
+                raise ValueError("shared Oda packages require the same measured food, unit and identical observed product")
+            portion = {"ingredient": foods.pop(), "required": allocation["combined_required"], "unit": allocation["unit"],
+                       "shared_requirements": [{"requirement_id": member["requirement_id"], "ingredient": member["item"],
+                                                "required": member["quantity"], "unit": member["unit"],
+                                                "sources": member["sources"]} for member in members]}
+        rows.append({"requirement_id": identifier, **portion,
                      "coverage": selection["coverage"], "product_id": product["product_ref"],
                      **({"coverage_status": "practical_estimate", "quantity_basis": selection["quantity_basis"],
                          "package_description": chosen["display"]["package"],
@@ -545,13 +563,25 @@ def cart_prices(cart, quote, baseline=None, descriptions=None):
                                and subtotal == sum(quoted_amounts.values()))}
 
 
+def package_description_digest(description):
+    text = _display_text(description, maximum=300)
+    segments = text.split(", ") if text else []
+    if (len(segments) >= 3 and segments[-2].casefold() == "boil-in-bag"
+            and _oda_boil_in_bag_multipack(segments)):
+        # The app presents the same verified multipack in two descriptor orders.
+        # Keep the precise count, unit, total and any leading purchase limit.
+        segments[-3:-1] = [segments[-2] + " " + segments[-3]]
+        text = ", ".join(segments)
+    return hosted_oda.arguments_digest(text)
+
+
 def price_independent_identity(product, actual, expected, description_digest):
     if actual["name"] != expected["name"]:
         return False
     description = product.get("description")
     if description_digest:
         catalog_label = _display_text(description, maximum=300)
-        if hosted_oda.arguments_digest(catalog_label) != description_digest:
+        if description_digest not in {hosted_oda.arguments_digest(catalog_label), package_description_digest(catalog_label)}:
             return False
     # Baseline and estimated packages bind the literal description and original price
     # together. Reconstruct that price to verify the same description after repricing.

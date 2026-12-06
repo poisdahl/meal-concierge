@@ -302,7 +302,8 @@ def first_store_state(state: Mapping[str, Any], provider: str) -> dict[str, Any]
     result["provider"] = provider
     result["checkout_payment"] = checkout_payment_settings(None, provider)
     result["profile"]["recipes"]["sources"][provider] = True
-    result["setup"].pop("store_choice", None)
+    for field in ("store_choice", "store_choice_pending", "oda_recipes_reviewed"):
+        result["setup"].pop(field, None)
     result["setup"].update(status="needs_review", reviewed_at=None)
     return result
 
@@ -1104,6 +1105,9 @@ def _migrate_state(
         raise HouseholdError("household first-run setup state is invalid")
     if "store_choice" in setup and setup["store_choice"] not in ("none", "oda", "meny", "mathem"):
         raise HouseholdError("unknown household store choice")
+    for field in ("store_choice_pending", "oda_recipes_reviewed"):
+        if field in setup and type(setup[field]) is not bool:
+            raise HouseholdError("household setup review flag is invalid")
     for field in ("reviewed_at", "noninteractive_defaults_applied_at"):
         if setup.get(field) is not None and (not isinstance(setup[field], str) or len(setup[field]) > 100):
             raise HouseholdError("household first-run setup timestamp is invalid")
@@ -1337,6 +1341,8 @@ class StateStore:
                 provided_meal_fields=frozenset(meal_changes) if isinstance(meal_changes, Mapping) else frozenset(),
             )
             state["profile"] = candidate
+            if state["provider"] == "none" and "oda" in changes.get("recipes", {}).get("sources", {}):
+                state["setup"]["oda_recipes_reviewed"] = True
             return deepcopy(candidate)
 
     def reset_profile(self, paths: list[str] | None = None, *, include_previous: bool = False) -> dict[str, Any]:

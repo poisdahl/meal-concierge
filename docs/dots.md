@@ -1054,8 +1054,12 @@ stage below runs on the selected Oda program with private JSON on stdin:
    internal and use the complete reviewed quote for the cart.
 3. Review the culinary match and choose one exact observed `product_id`
    for each `requirement_id`. Send `action:"select_menu"` with a `choices`
-   object mapping those requirement IDs to numeric Oda product IDs. When the
-   recipe needs drained weight or a count such as garlic cloves and the fixed
+   object mapping those requirement IDs to numeric Oda product IDs. For
+   compatible requirements for the same food, choose the actual product for
+   each row. For example, 10 g ginger and 15 g grated ginger can share one
+   100 g package. The quote records each saved amount in
+   `shared_requirements` and counts the packages against their combined need.
+   When the recipe needs drained weight or a count such as garlic cloves and the fixed
    retail pack measures something else, a choice may instead be
    `{"product_id":123,"package_count":2,"quantity_basis":"…"}`. Give the
    reason for the count. Show the estimated coverage alongside the actual
@@ -1088,8 +1092,9 @@ stage below runs on the selected Oda program with private JSON on stdin:
    can settle directly. For a price difference on an otherwise verified keep
    plan in `added`, run `review_cart_prices` on the original operation. Return
    the fresh address and cart observations with `observe_cart_prices`. Show the
-   changed products, discounts, fees and current `cart_payable_ore` from
-   `cart_price_review`. Check the owner's limit. If they accept, pass the exact
+   changed products with their previous and current prices, discounts, fees and
+   `cart_payable_ore` from `cart_price_review`. Give its local expiry time.
+   After expiry, start a fresh read on the same operation. Check the owner's limit. If they accept, pass the exact
    `review_digest` and `approved_cart_total_ore` to `approve_cart_prices` and
    complete its independent read with `observe_cart_prices`. This settles
    the existing addition without adding the goods again. Delivery and purchase

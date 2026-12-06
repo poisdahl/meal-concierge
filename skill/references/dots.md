@@ -333,7 +333,10 @@ its stock rows, select exact Oda matches for measured requirements, and
 show the packages already in the cart, the proposed additions, merchandise
 prices and named unanswered stock rows inline in chat. Match the food itself:
 for grated fresh ginger, select ginger root and retain grating as preparation.
-If the observed candidates are a different food, leave the row unresolved. For a fixed pack with uncertain yield
+If the observed candidates are a different food, leave the row unresolved.
+Choose the observed SKU for each requirement, including separate rows for
+the same food. When the quote reports `shared_requirements`, show the combined
+quantity and count the shared packages once. Keep each recipe’s amount intact. For a fixed pack with uncertain yield
 (such as drained beans), give the proposed whole-pack count, its basis and
 the remaining uncertainty in this same review. Check the owner's limits,
 including delivery and fees at checkout. Use only the owner's explicit reply to

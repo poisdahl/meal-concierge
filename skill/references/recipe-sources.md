@@ -157,7 +157,11 @@ text in `pages`, select exact quotes in `transcript.interpretation`, and include
 `transcript.attribution={url,publisher,title,author?}`. Put a concrete full
 `storage_decision` beside the transcript. For discovery, also keep
 `web_discovery=true` and the returned `search_context`. With link-only
-permission, import only the URL as a bookmark. The host transcript records
+permission, import only the URL as a bookmark. Preserve a published cooking
+time as a source note if the transcript has no structured time field. For a
+fresh food such as ginger root, keep grating in preparation notes or steps and
+use the ingredient name for shopping. Retain the original ingredient line.
+The host transcript records
 declared attribution under `source.original`. Use its checked `discovery_ref`
 in explicit planner `candidates` alongside other selected references.
 `web_candidates` requires a service-verified primary URL.

@@ -7,7 +7,7 @@ import os
 import hosted_oda
 import install
 from core import HouseholdError, StateStore
-from dots_onboarding import ODA_PAIR_PENDING
+from dots_onboarding import ODA_PAIR_PENDING, ODA_RECIPE_OFF, ODA_RECIPE_SEARCH
 from on_demand import _private_directory, _read_file, _json
 from runtime_ownership import file_lock
 
@@ -116,7 +116,8 @@ def bind(home, state, settings, build, hosted, receipt_id, *, enable=False):
                 saved["profile"]["recipes"]["sources"]["oda"] = True
             enabled = saved["profile"]["recipes"]["sources"]["oda"]
     return {"ok": True, "provider": "oda", "status": "verified", "recipe_source_enabled": enabled,
-            "request_id": receipt_id, "observed_at": cart["response"]["observed_at"]}
+            "request_id": receipt_id, "observed_at": cart["response"]["observed_at"],
+            "next": ODA_RECIPE_SEARCH if enabled else ODA_RECIPE_OFF}
 
 
 def pair_status(home, state, build):

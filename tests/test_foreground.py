@@ -122,6 +122,43 @@ class ForegroundTests(unittest.TestCase):
         skipped = self.result({**request, "changes": {"store_choice": "none"}})
         self.assertEqual(skipped["store_readiness"]["connection_check"]["status"], "skipped")
 
+    def test_household_fields_before_store_keep_the_store_question_open(self):
+        setup = {"operation": "setup", "action": "apply", "keep_current": False}
+        first, code = self.call({**setup, "changes": {"people": 3}})
+        self.assertEqual(code, 0, first)
+        self.assertIn("connect a grocery store?", first["result"]["question"])
+        self.assertIn("still set to 2", first["result"]["question"])
+        adjusted = self.result({**setup, "changes": {"portions": 3}})
+        self.assertEqual(adjusted["current"]["portions"], 3)
+        for response in (adjusted, self.result({**setup, "keep_current": True}),
+                         self.result({"operation": "menu", "action": "plan"}),
+                         self.result({"operation": "setup", "action": "show"})):
+            self.assertTrue(response["configuration_required"])
+            self.assertIsNone(response["current"]["store_choice"])
+            self.assertIn("connect a grocery store?", response["question"])
+        chosen = self.result({**setup, "changes": {"store_choice": "oda"}})
+        self.assertIn("include Oda recipes", chosen["question"])
+        self.assertIn("changes.recipe_sources.oda", chosen["next"])
+        self.assertNotIn("store_choice_pending", chosen["setup"])
+        declined = self.result({**setup, "changes": {"recipe_sources": {"oda": False}}})
+        self.assertTrue(declined["configured"])
+        review = self.result({"operation": "setup", "action": "rerun"})
+        self.assertNotIn("include Oda recipes", review["question"])
+        self.assertFalse(review["current"]["recipe_sources"]["oda"])
+
+    def test_completed_legacy_household_keeps_saved_choice_and_profile_opt_out(self):
+        app = self.application()
+        old = app.handle({"operation": "setup", "action": "apply", "keep_current": False, "changes": {"people": 1}})
+        self.assertTrue(old["configured"])
+        self.assertNotIn("store_choice", old["setup"])
+        kept = self.result({"operation": "setup", "action": "apply", "keep_current": True})
+        self.assertTrue(kept["configured"])
+        self.assertNotIn("store_choice", kept["setup"])
+        self.result({"operation": "setup", "action": "rerun"})
+        self.result({"operation": "profile", "action": "update", "changes": {"recipes": {"sources": {"oda": False}}}})
+        chosen = self.result({"operation": "setup", "action": "apply", "keep_current": False, "changes": {"store_choice": "oda"}})
+        self.assertNotIn("include Oda recipes", chosen["question"])
+
     def test_changing_only_headcount_surfaces_the_saved_servings(self):
         setup = {"operation": "setup", "action": "apply", "keep_current": False, "response_view": "agent"}
         self.result({**setup, "changes": {"store_choice": "none"}})

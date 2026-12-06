@@ -664,6 +664,11 @@ class RecipeOperations:
         return {"candidates": summaries, "next_cursor": next_cursor, "exhausted": has_more is False,
                 **({"catalog_evidence": response["catalog_evidence"]} if source != self.provider else {})}
 
+    def _ineligible_recipe_reason(self, source, state):
+        if source == "oda" and self.provider == "none" and state["setup"].get("store_choice") == "oda":
+            return "Oda is selected. Check store_readiness.connection_check to link or recover the verified hosted Oda recipe source."
+        return f"select {source.upper()} to use its recipes"
+
     def _compact_discovery(self, request):
         source = request.get("source") or "internal"
         if source not in {"internal", "oda", "meny", "mathem"}:
@@ -674,7 +679,10 @@ class RecipeOperations:
         state = self.store.read()
         enabled = state["profile"]["recipes"]["sources"].get(source, False)
         if not enabled or source != "internal" and source != self.recipe_provider:
-            return {"recipes": [], "sources": [{"source": source, "status": "disabled" if not enabled else "ineligible"}], "next_cursor": None}
+            row = {"source": source, "status": "disabled" if not enabled else "ineligible"}
+            if enabled:
+                row["reason"] = self._ineligible_recipe_reason(source, state)
+            return {"recipes": [], "sources": [row], "next_cursor": None}
         limit = bounded_limit(request.get("limit"), default=20)
         if limit > 20:
             raise RecipeError("compact discovery limit is at most 20")
@@ -827,7 +835,7 @@ class RecipeOperations:
         week = validate_week(request.get("week") or self._household_today(state).strftime("%G-W%V"))
         sources = validate_source_settings(state["profile"]["recipes"]["sources"])
         enabled = [source for source in SOURCE_IDS if sources[source] and (source not in {"oda", "meny", "mathem"} or source == self.recipe_provider)]
-        if not enabled:
+        if not enabled and not (self.provider == "none" and state["setup"].get("store_choice") == "oda" and sources["oda"]):
             raise HouseholdError("no recipe sources are enabled")
         bank_binding = hashlib.sha256(canonical({
             "query": query, "week": week, "provider": self.recipe_provider,
@@ -879,7 +887,7 @@ class RecipeOperations:
                 statuses.append({"source": source, "enabled": False, "status": "disabled", "count": 0})
                 continue
             if source in {"oda", "meny", "mathem"} and source != self.recipe_provider:
-                statuses.append({"source": source, "enabled": True, "status": "ineligible", "count": 0, "reason": f"select {source.upper()} to use its recipes"})
+                statuses.append({"source": source, "enabled": True, "status": "ineligible", "count": 0, "reason": self._ineligible_recipe_reason(source, state)})
                 continue
             if cursor is not None and source != "internal":
                 statuses.append({"source": source, "enabled": True, "status": "not_requested", "count": 0})

@@ -117,11 +117,15 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.assertEqual(pending["recipe_source"]["status"], "pairing_pending")
         self.assertIn("complete-hosted", pending["connection_check"]["next_action"])
         self.assertIn("oda-recipes-bind", pending["connection_check"]["next_action"])
-        self.assertFalse(self.bind(receipt, False)["recipe_source_enabled"])
+        bound = self.bind(receipt, False)
+        self.assertFalse(bound["recipe_source_enabled"])
+        self.assertIn("changes.recipe_sources.oda=true", bound["next"])
         linked = self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]
         self.assertEqual((linked["status"], linked["hosted_home"], linked["plugin_id"]), ("verified", str(self.shop), self.plugin))
         self.assertEqual(status()["recipe_source"]["status"], "disabled")
-        self.assertTrue(self.bind(receipt, True)["recipe_source_enabled"])
+        bound = self.bind(receipt, True)
+        self.assertTrue(bound["recipe_source_enabled"])
+        self.assertIn("recipes oda_candidates", bound["next"])
         ready = status()
         self.assertEqual(ready["connection_check"]["pairing"], "verified")
         self.assertEqual(ready["recipe_source"]["status"], "enabled")
@@ -145,6 +149,7 @@ class DotsOdaRecipesTests(unittest.TestCase):
 
         empty = readiness()["shopping_storage"]
         self.assertEqual(empty["status"], "requires_registration")
+        self.assertIn("--planning-home", empty["next_action"])
         self.assertIn("known first enrollment", empty["next_action"])
         self.assertIn("fresh scratch directory cannot establish first use", empty["next_action"])
         recovery = empty["existing_library_recovery"]
@@ -257,6 +262,14 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.assertFalse(self.call("recipes", "oda_candidates", receipt=search, catalog=page)["ok"])
         with self.assertRaisesRegex(ValueError, "choose Oda"):
             self.bind(cart, True)
+
+    def test_selected_oda_without_a_pair_reports_the_missing_connection(self):
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda", "recipe_sources": {"internal": False, "oda": True}})
+        for projection in ("summary", "full"):
+            result = self.call("recipes", "discover", source="oda", query="middag", projection=projection)
+            source = next(row for row in result["result"]["sources"] if row["source"] == "oda")
+            self.assertEqual(source["status"], "ineligible")
+            self.assertIn("verified hosted Oda recipe source", source["reason"])
 
     def test_explicit_no_store_suspends_legacy_pair_until_oda_is_selected_again(self):
         cart = self.cart_receipt()
