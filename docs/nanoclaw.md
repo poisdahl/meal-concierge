@@ -6,24 +6,9 @@ agent containers. NanoClaw receives a connection and the shared skill.
 
 ## Install with an AI agent
 
-Send this to Codex, Claude Code or another agent with access to your NanoClaw host:
-
-> Set up Meal Concierge from https://github.com/poisdahl/meal-concierge
-> for my existing NanoClaw installation. Follow docs/nanoclaw.md.
-> Connect to my existing household if present; otherwise install the latest
-> published stable program release using docs/runtime.md#choose-a-program-release.
-> Pin its tag to a full commit; do not install main. Identify the host and household. For a new setup,
-> ask whether I want to connect Oda, MENY or Mathem, or continue without a store.
-> Use my intended trusted NanoClaw group.
-> Preserve my data and settings. Verify the running build, tools and skill. If I
-> choose a store, help me sign in privately and verify a cart read. If I choose
-> no store, show me a menu and its shopping list. Report the release tag and
-> running commit.
-
-This connects to the existing household when one is already installed.
-For a program update, use the [update prompt](../README.md#update-meal-concierge).
-To choose a specific release, use the
-[exact-version instructions](../README.md#program-releases-and-exact-versions).
+Send the [shared setup prompt](../README.md#set-up-with-your-agent) to an agent
+with access to the NanoClaw host. Name the trusted NanoClaw chat group you want to connect.
+Install the household on the host and verify it from that group’s conversation.
 
 ## Requirements
 

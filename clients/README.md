@@ -1,6 +1,6 @@
 # Connect your agent to Meal Concierge
 
-Start with the [setup prompt](../README.md#installation) or choose your guide:
+Start with the [shared setup prompt](../README.md#set-up-with-your-agent). The guides below cover each agent’s connection and first-use checks.
 
 | Your agent | Installation guide |
 |---|---|

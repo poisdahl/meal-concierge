@@ -1,8 +1,15 @@
 # Muse household connections
 
+Use the [shared setup prompt](../README.md#set-up-with-your-agent) for a managed
+household on a compatible Muse host. If you already use a native adapter,
+use its existing mode. [Protected Oda](#protected-oda-mode) uses Muse’s credential
+helper. [Catalog observation](#catalog-observation-mode) lets the host supply product
+data for planning without a store account.
+
 At first setup ask whether the owner wants Oda, MENY, Mathem or to continue
 without a store. A Muse host with the [managed runtime prerequisites](runtime.md#what-you-need)
 can use the ordinary external household service for any of these choices.
+For a new installation, [choose the program release](runtime.md#choose-a-program-release).
 Follow [install and attach](runtime.md#install-and-attach) with `--manager external`
 and the selected `--provider`. Start that installation's `install.sh run` in
 the host's supported executor. Reuse an existing healthy household when available.
@@ -13,6 +20,7 @@ Send `{"operation":"setup","action":"show"}` on stdin for the setup question.
 For planning without a store, continue with a menu and shopping list. For a
 connected store, verify the selected provider and read its cart through the CLI.
 For checkout, use the household's managed browser signed in to the same account.
+For a program upgrade of this managed household, use the [update prompt](../README.md#update-meal-concierge).
 
 ### Host-specific adapters
 
