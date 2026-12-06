@@ -118,6 +118,16 @@ class MathemTransportTests(unittest.TestCase):
         provider.store = native.StateStore(self.home / str(uuid.uuid4()), native.settings_for(self.config))
         return provider
 
+    def test_desktop_link_uses_the_mathem_plugin_name_in_host_frames(self):
+        plugin = "plugin_asdk_app_" + "a" * 32
+        link = ("app://-/plugins/dev-" + "b" * 32 + "@created-by-me-remote"
+                "?directoryTab=personal&remoteMarketplaceName=created-by-me-remote&pluginName=" + plugin + "&hostId=local")
+        initialized = self.run_action("init", {**self.config, "plugin_id": link})
+        self.assertTrue(initialized["ok"])
+        self.assertIn("library-bind before the first native-mathem call", initialized["next"])
+        self.assertEqual({frame["plugin_id"] for frame in self.host.frames if "tool" in frame}, {plugin})
+        self.assertEqual(native.read_record(self.home / "native-mathem" / "config.json")["plugin_id"], plugin)
+
     def test_init_accepts_a_chatgpt_details_link_and_reopens_the_same_plugin(self):
         plugin = self.config["plugin_id"]
         link = f"https://chatgpt.com/plugins/{plugin}?directoryTab=personal"

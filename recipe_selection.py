@@ -98,6 +98,8 @@ def source_group(recipe: Mapping[str, Any], *, entry_origin: str | None = None,
     kind = str(source.get("kind") or "").casefold()
     # Interpreted URL imports keep the transcript format and the fetched page.
     # An ordinary pasted transcript has only the original, declared attribution.
+    if kind == "host_web_transcript" and (source.get("original") or {}).get("url"):
+        return "web"
     if kind == "pasted_text" and source.get("url") and source["url"] == (recipe.get("external_snapshot") or {}).get("permanent_url"):
         return "web"
     # Frozen legacy discoveries retain their publisher identity. Neither retired
@@ -499,6 +501,10 @@ def collect_candidates(*, source_queries: Mapping[str, list[str] | None], fetch_
     needed = len(request["recurring_batch"]["sources"]) if request.get("recurring_batch") else len(request_days(request))
     status = "ready" if len(selection["candidates"]) >= needed else "needs_input" if selection["unknown"] else "shortfall" if selection["suitable_count"] else "no_candidates"
     return {**selection, "status": status, "sources": list(states.values()), "ai_fallback_eligible": ai_eligible,
+            **({"next": "Keep the suitable references already found. Resolve the listed source or recipe issues "
+                        "and try other enabled sources for remaining slots. If the shortfall persists, report "
+                        "which sources were unavailable and ask before filling those slots with generated recipes."}
+               if len(selection["candidates"]) < needed and not ai_eligible else {}),
             "shortfall": max(0, needed - len(selection["candidates"])),
             "work": {"detail_calls": detail_count, "elapsed_seconds": clock() - start,
                      "maximum_details": MAX_DETAILS, "maximum_pages_per_source": MAX_SOURCE_PAGES,

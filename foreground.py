@@ -18,24 +18,34 @@ sys.path.insert(0, str(SOURCE))
 import cli
 import install
 import installed_dots
+from dots_onboarding import ODA_PAIR_BUSY, ODA_RECIPE_BIND, ODA_RECIPE_SEARCH, preference_question, store_readiness
 from build_identity import verify_release_layout
 from rpc_client import ServiceError
-from runtime_ownership import file_lock
+from runtime_ownership import OwnershipLockTimeout, file_lock
 
 
 TOOLS = frozenset({"health", "status", "setup", "profile", "recipes", "menu", "shopping_list",
                    "feedback", "recipe_delivery", "recipe_pack", "schedule", "products", "catalog"})
 RECEIPT_LIMIT = 8 * 1024 * 1024
+
+
 def chatgpt_store_setup(name, url):
-    return (f"Use the owner's language. First check this Dot for a usable {name} connection. Reuse it if present. "
-            f"If already installed in ChatGPT, help the owner enable it for this Dot. If missing, guide them in "
+    if name == "Oda":
+        existing = ("Read tools.oda_recipe_source in the planning home first. If verified, reuse its hosted_home "
+                    "and plugin_id. If a hosted Oda home is already known, reopen its installed tools for its plugin_id. ")
+    else:
+        existing = "Check tools.native_mathem first. Reopen an enrolled household using its existing registration. "
+    return (f"Use the owner's language. {existing}Check this Dot for a usable {name} connection. Reuse it if present. "
+            f"If installed in ChatGPT but unavailable here, help the owner enable it for this Dot. If missing, guide them in "
             f"their usual ChatGPT window: open Plugins (Apps on some accounts), choose + → Add custom MCP server, "
             f"enter the name {name}, a short description such as 'Grocery shopping with {name}', and server URL "
             f"{url}. Choose OAuth if offered. Review the requested access and create the plugin. Sign in privately "
             f"at {name}, approve access, review the discovered tools and finish installing. Then enable {name} for "
             f"this Dot and return here. If adding a custom server is disabled, report the restriction shown by "
-            f"ChatGPT. Use the plugin ID from trusted host metadata or a previously supplied details link. Only "
-            f"if the ID is hidden, ask once for the installed plugin's ChatGPT details link (/plugins/plugin_…). "
+            f"ChatGPT. For first enrollment, use the exact entry ID from this attached app's trusted host metadata "
+            f"when exposed, or reuse its previously supplied details link. A tool name or a successful cart read "
+            f"alone gives no entry ID. Only if the ID is still missing, ask once for the installed app's details "
+            f"link from Plugins (a chatgpt.com/plugins/plugin_… link or the desktop app://-/plugins/dev-… link). "
             f"If the {name} website challenges sign-in during setup or checkout, hand the owner that exact cloud tab. Name "
             f"the Dot's browser and ask them to sign in privately there, check that their delivery addresses "
             f"page opens, then choose Return control. After any confirmation, including 'I signed in', check who "
@@ -114,11 +124,13 @@ def shopping_commands(command, *, menu):
     if menu:
         commands.update(menu_shopping_command=command, menu_shopping_start="begin_menu",
                         menu_shopping_selection="selected_requirement_ids",
+                        menu_shopping_price_review="review_cart_prices",
                         menu_shopping_restore="restore_menu", menu_comparison_mode="compare")
     return commands
 
 
 def library_shopping_discovery(state):
+    from dots_onboarding import ODA_FIRST_SHOPPING_SETUP, ODA_LIBRARY_WITHOUT_MENU
     from hosted_oda_cart import GENERATION_NAME, LIBRARY_BINDING, read_private
     import hosted_oda_library
     import hosted_oda_library_cart as shopping
@@ -135,7 +147,10 @@ def library_shopping_discovery(state):
         return {"cart_write_unavailable": "Use a registered Library file or retained state under /workspace/shared",
                 "library_cart_setup": "library-bind", "library_cart_seed": hosted_oda_library.SEED,
                 "library_cart_scope": "one fixed product in an exclusive empty cart, add then remove",
-                "library_shopping_setup": "library-shopping-bind", "library_shopping_seed": shopping.SEED}
+                "library_shopping_setup": "library-shopping-bind", "library_shopping_seed": shopping.SEED,
+                "library_shopping_setup_guidance": (
+                    "No registration is visible here. If scratch was replaced, recover the original journal first. "
+                    + ODA_FIRST_SHOPPING_SETUP)}
     binding = read_private(path)
     if not isinstance(binding, dict):
         return {"cart_write_unavailable": "Recover the original supported Oda shopping registration"}
@@ -166,6 +181,8 @@ def library_shopping_discovery(state):
             if binding["planning_source_bound"]:
                 discovered.update(planning_checkpoint_action="checkpoint_planning", planning_restore_action="restore_planning")
                 discovered["planning_review_start"] = "begin_planning_review"
+            else:
+                discovered["saved_menu_guidance"] = ODA_LIBRARY_WITHOUT_MENU
         return discovered
     if "format" in binding:
         return {"cart_write_unavailable": "Recover the original supported Oda shopping registration"}
@@ -399,19 +416,38 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                 arguments["action"] = "select_store"
                 arguments["store_choice"] = arguments.pop("changes")["store_choice"]
                 arguments.pop("keep_current")
+            if operation == "setup" and app.provider == "none" and arguments.get("action") == "apply":
+                arguments["review_store_choice"] = True
             result = app.handle({"operation": operation, **arguments})
             if ((operation == "setup" or result.get("configuration_required"))
                     and app.provider == "none" and isinstance(result.get("guide"), dict)):
                 result["guide"]["oda_on_this_dot"] = ODA_CONNECTION_GUIDE
                 result["guide"]["store_connections_on_this_dot"] = STORE_GUIDES.copy()
             if (operation in {"setup", "status"} or result.get("configuration_required")) and app.provider == "none":
-                from dots_onboarding import preference_question, store_readiness
-
                 state = app.store.read()
                 setup = result.get("setup") or state["setup"]
-                result["store_readiness"] = store_readiness(setup, oda_status, mathem_status)
+                result["store_readiness"] = store_readiness(setup, oda_status, mathem_status,
+                                                           oda_recipes_enabled=state["profile"]["recipes"]["sources"]["oda"])
+                if result["store_readiness"]["connection_check"].get("pairing") == "busy" and "guide" in result:
+                    result["guide"]["oda_on_this_dot"] = ODA_PAIR_BUSY
+                    result["guide"]["store_connections_on_this_dot"]["oda"] = ODA_PAIR_BUSY
                 if result.get("configuration_required") and result["current"].get("store_choice") is not None:
                     result["question"] = preference_question(result["current"], state["schedule"])
+                changes = arguments.get("changes") or {}
+                chose_oda = operation == "setup" and (changes.get("store_choice") == "oda" or
+                            arguments.get("action") == "select_store" and arguments.get("store_choice") == "oda")
+                if (setup.get("store_choice") == "oda" and (chose_oda or result.get("configuration_required"))
+                        and not state["profile"]["recipes"]["sources"]["oda"] and not setup.get("oda_recipes_reviewed")):
+                    offer = "Would you like to include Oda recipes in your meal plans? They are currently off."
+                    answer = "Record the answer with setup apply, keep_current=false and changes.recipe_sources.oda set to true or false."
+                    result["question"] = " ".join(filter(None, (result.get("question"), offer)))
+                    result["next"] = " ".join(filter(None, (result.get("next"), answer)))
+                if operation == "setup" and arguments.get("action") == "apply":
+                    current = result["current"]
+                    if "people" in changes and "portions" not in changes and current["people"] != current["portions"]:
+                        servings = (f"Dinner servings are still set to {current['portions']}. "
+                                    f"Keep that count or plan for all {current['people']} household members?")
+                        result["question"] = " ".join(filter(None, (result.get("question"), servings)))
                 if operation == "status":
                     result["integration"]["scope"] = "Store-free planning home. See store_readiness for the selected retailer."
             if (operation == "recipe_delivery" and arguments.get("action") == "read"
@@ -519,7 +555,11 @@ def execute(options):
     home = options.home.expanduser().resolve(strict=True)
     original_path(home, directory=True)
     inspecting_native_receipt = options.action in {"native-meny", "native-mathem"} and options.native_action == "receipt"
-    with file_lock(home / ".installer.lock", read_only=inspecting_native_receipt):
+    # Recipe imports and menu planning often arrive together for one household.
+    # A bounded wait admits each call only after the previous owner has exited.
+    planning_call = options.action == "call" and request.get("operation") in {"recipes", "menu"}
+    with file_lock(home / ".installer.lock", read_only=inspecting_native_receipt,
+                   wait_seconds=15 if planning_call else 0):
         meta = install.completed_manifest(home)
         code_root = Path(meta["code_root"])
         if (meta["manager"] != "external" or meta["home"] != str(home)
@@ -573,8 +613,12 @@ def execute(options):
             directory = receipt_directory(state)
             if options.action == "oda-recipes-bind":
                 import dots_oda_recipes
-                return dots_oda_recipes.bind(home, state, settings, build, options.hosted_home,
-                                             options.receipt, enable=options.enable_recipes), 0
+                try:
+                    return dots_oda_recipes.bind(home, state, settings, build, options.hosted_home,
+                                                 options.receipt, enable=options.enable_recipes), 0
+                except dots_oda_recipes.HostedHomeBusy:
+                    return {"ok": False, "status": "busy", "next": "After the hosted Oda command finishes, repeat "
+                            "the same bind with its original home and cart read receipt."}, 1
             if options.action == "receipt":
                 return receipt_view(read_receipt(directory, options.request_id), options.request_id)
             if options.action in {"library-bind", "library-cart", "library-shopping-bind", "library-shopping"}:
@@ -620,12 +664,16 @@ def execute(options):
                 import dots_mathem_library
                 import dots_oda_recipes
 
+                source = dots_oda_recipes.pair_status(home, state, build)
+                oda_guide = ODA_CONNECTION_GUIDE
+                if source["status"] == "busy":
+                    oda_guide = ODA_PAIR_BUSY
+                else:
+                    source.update(bind_command=ODA_RECIPE_BIND, discovery=ODA_RECIPE_SEARCH)
                 return {"ok": True, "provider": "none", "household": settings["household"], "build": build,
                         "operations": sorted(TOOLS), "products_actions": ["record_ingredients"],
-                        "oda_setup": ODA_CONNECTION_GUIDE, "store_connections": STORE_GUIDES.copy(),
-                        "oda_recipe_source": {**dots_oda_recipes.pair_status(home, state, build),
-                            "bind_command": "oda-recipes-bind --hosted-home PATH --receipt CART_READ_UUID",
-                            "discovery": "Complete hosted catalog recipes. Call planning recipes oda_candidates with receipt and catalog=result. Read recipes detail for each selected discovery_ref."},
+                        "oda_setup": oda_guide, "store_connections": {**STORE_GUIDES, "oda": oda_guide},
+                        "oda_recipe_source": source,
                         "catalog": {"provider": "meny", "scope": "public_catalog", "actions": MENY_CATALOG_ACTIONS},
                         "native_meny": installed_dots.discovery(home, meta, SOURCE, build),
                         "native_mathem": dots_mathem_library.discovery(home, build),
@@ -673,8 +721,11 @@ def execute(options):
                 service_options = service.parser().parse_args(install.service_args(meta)[4:])
                 note_runtime_open(state)
                 app = service.build_application(service_options, settings)
-                if oda_status()["status"] == "verified":
+                pair = oda_status()
+                if pair["status"] == "verified":
                     app.planning_recipe_source = dots_oda_recipes.RecipeSource(home, state, app.store, build)
+                elif pair["status"] == "busy" and app.store.read()["setup"].get("store_choice") in (None, "oda"):
+                    app.planning_recipe_source_retry = pair["next"]
                 return app
 
             outputs = {"image_output": options.image_output, "delivery_output": options.delivery_output}
@@ -730,6 +781,12 @@ def main():
     options = parser.parse_args()
     try:
         value, code = execute(options)
+    except OwnershipLockTimeout:
+        value = {"ok": False, "status": "household_busy", "request_id": options.request_id,
+                 "error": "Another command still owns this household.",
+                 "next": f"Wait for that command to finish, then run receipt {options.request_id} on this home. "
+                         "If absent, retry the same UUID and input. Reconcile any incomplete receipt first."}
+        code = 1
     except (SystemExit, OSError, RuntimeError, ValueError, argparse.ArgumentTypeError, KeyError, TypeError, AttributeError) as exc:
         if options.action == "native-meny" and options.native_action == "receipt":
             value = {"kind": "core_result", "ok": False, "status": "unavailable",

@@ -117,6 +117,9 @@ MENY, save its recipes and menu in the signed-in MENY household. Mathem copies
 the current plan and recipe bank once at setup.
 When setting up Oda, you can also include its published recipes in the same
 saved menu and measured shopping list as recipes from other enabled sources.
+The Dot reuses its verified connection. If ChatGPT hides the installed app’s
+identifier, copy its personal app details link from ChatGPT and give it to the
+Dot. Web and desktop details links are supported.
 [Oda setup](https://oda.com/mcp) · [Mathem setup](https://www.mathem.se/mcp) · [First use on a Dot](docs/dots.md#first-use)
 
 On a new Dot, ask it to reopen the saved menu and its receipt in a later task.
@@ -156,7 +159,9 @@ sources. Keep the defaults or describe changes. New households start with an
 **editable Norwegian dietary-guideline preset**.
 
 Meal-plan requests normally create editable saved proposals, with recipe sources
-and adaptations marked.
+and adaptations marked. Each published dish links to its source. If a requested
+source cannot be read, the agent explains the gap before offering to create
+a recipe. The menu labels each agent-created dish.
 
 For a one-off shop with flexible dates, ask for delivery options. The agent
 shows any existing reservation, the earliest window it finds and tomorrow's
@@ -179,7 +184,9 @@ shopping. Ask “Show the packages and prices for my whole menu” or “Price j
 the rice and carrots on my saved list.” Review any unresolved items, then ask
 the Dot to add the agreed groceries. It can compare a cart with a reserved
 delivery window. Adding items requires a cart with no reservation and ordinary,
-ungrouped product lines. Existing goods stay in the cart.
+ungrouped product lines. Existing goods stay in the cart. The Dot shows the
+basket in chat. If Oda changes a price after adding the goods, you can review
+the itemized changes and accept the exact revised cart total before checkout.
 [Shop a saved menu with Oda](docs/dots.md#oda-saved-menu-shopping)
 
 **Planning and preparing checkout do not place an order.** By default, you

@@ -121,6 +121,7 @@ class OrdinaryLibraryTests(unittest.TestCase):
         result = self.bind(state=self.home("clean-scratch"), registration=self.secret, checkpoint_file=checkpoint)
         self.assertEqual(result["library_checkpoint"], self.bound["library_checkpoint"])
         self.assertFalse(result["planning_source_bound"])
+        self.assertIn("Rebinding this file cannot add a planning home", result["next"])
         self.assertEqual(self.current, original)
 
     def test_registered_reservation_survives_cold_ack_and_archives_original_receipt(self):
@@ -319,6 +320,42 @@ class OrdinaryLibraryTests(unittest.TestCase):
         self.assertTrue(result["delivery_slot_selected"])
         self.assertFalse(result["dispatch"])
         self.assertNotIn("review_digest", result)
+
+    def test_accepted_menu_prices_survive_cold_rebind_and_release_delivery(self):
+        menu = menu_fixture.HostedOdaMenuTests()
+        self.addCleanup(menu.doCleanups)
+        menu.setUp()
+        menu.step = self.step
+        self.enterContext(patch.object(shopping.hosted_oda_menu, "registered_source",
+                                       side_effect=lambda *args: nullcontext()))
+        filled = menu.added_at_changed_prices()
+        result = self.step("observe_cart_prices", **menu.reads(self.step("review_cart_prices"), data=filled))
+        review = result["cart_price_review"]
+        self.state = self.home("cold-price-review")
+        self.build["installed_runtime_sha256"] = "e" * 64
+        self.bind(registration=self.secret)
+        self.assertEqual(self.step("status")["cart_price_review"], review)
+        approved = self.step("approve_cart_prices", review_digest=review["review_digest"],
+                             approved_cart_total_ore=review["cart_payable_ore"])
+        self.assertFalse(approved["dispatch"])
+        self.state = self.home("cold-price-confirmation")
+        self.bind(registration=self.secret)
+        self.assertTrue(self.step("status")["cart_price_review"]["approved"])
+        retried = self.step("retry_read")
+        self.assertNotEqual(retried["hosted_request"]["frame_id"], approved["hosted_request"]["frame_id"])
+        self.assertEqual(retried["hosted_request"]["expires_at"], approved["hosted_request"]["expires_at"])
+        verified = self.step("observe_cart_prices", **menu.reads(retried, data=filled))
+        self.assertEqual(verified["status"], "applied")
+        self.assertFalse(verified["dispatch"])
+        binding = cart.read_private(self.state / cart.LIBRARY_BINDING)
+        journal = shopping.decrypt(binding, binding["version"], self.current["text"].encode())
+        self.assertEqual(journal["ledger"]["write_generation"], 1)
+        self.assertIsNone(journal["ledger"]["current"])
+        self.assertEqual(journal["history"][self.operation]["menu"]["cart_price_review"]["cart_payable_ore"],
+                         review["cart_payable_ore"])
+        ready = self.step("begin_delivery", operation=str(uuid.uuid4()), slot_ref=delivery.SLOT,
+                          authorized_addresses=menu.addresses)
+        self.assertEqual(ready["status"], "delivery_read")
 
     def test_unreleased_menu_add_and_linked_restoration_both_require_fresh_checks(self):
         menu = menu_fixture.HostedOdaMenuTests()

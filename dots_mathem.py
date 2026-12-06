@@ -473,7 +473,10 @@ def publish_prepared(home, root, prepared, state, provider):
     setup = app.handle({"operation": "setup", "action": "show"})
     prepared.rename(root)
     on_demand._sync_directory(home)
-    return {"ok": True, "status": "connected", "provider": "mathem", "currency": "SEK", "setup": setup}
+    return {"ok": True, "status": "connected", "provider": "mathem", "currency": "SEK", "setup": setup,
+            "next": ("On task-local storage, run native-mathem library-bind before the first native-mathem call, "
+                     "including status. Use native-mathem library-call after binding. On retained storage, "
+                     "continue in this original household with native-mathem call.")}
 
 
 def reopen_enrollment(home, root, prepared, requested, reader, emit, locks):

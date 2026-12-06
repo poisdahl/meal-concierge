@@ -333,7 +333,13 @@ def search_web(settings, query, backend=None, *, config=None, scope="selected_si
         pending = [scope for scope in plan["scopes"] if not scope["domains"] or
                    any(s["domain"] in scope["domains"] and s["status"] != "completed" for s in sources)]
         searched = any(s["status"] == "completed" for s in sources)
-        return {**plan, "status": "completed" if searched else "unavailable", "searched": searched,
+        if not searched:
+            return {**unavailable, "backend": backend, "sources": sources,
+                    "next": "No first-party publisher search completed. For pending scopes, select host search "
+                            "or an optional API explicitly. Check a selected publisher's page in a permitted host "
+                            "reader or use another enabled recipe source. Report the coverage gap and ask before "
+                            "filling remaining slots with generated recipes."}
+        return {**plan, "status": "completed", "searched": True,
                 "backend": backend, "results": _filtered_hits(hits, settings), "persisted": False,
                 "sources": sources, "coverage": "partial" if pending else "complete",
                 "broad_searched": False, "pending_scopes": pending,

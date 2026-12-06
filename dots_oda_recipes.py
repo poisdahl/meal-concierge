@@ -1,5 +1,5 @@
 """Read-only Oda recipe evidence for a separately enrolled Dots planning home."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import argparse
 from pathlib import Path
 import os
@@ -7,13 +7,18 @@ import os
 import hosted_oda
 import install
 from core import HouseholdError, StateStore
+from dots_onboarding import ODA_PAIR_BUSY, ODA_PAIR_PENDING, ODA_RECIPE_OFF, ODA_RECIPE_SEARCH
 from on_demand import _private_directory, _read_file, _json
-from runtime_ownership import file_lock
+from runtime_ownership import OwnershipLockBusy, file_lock
 
 
 PAIR = "dots-oda-recipe-source.json"
 PAGES = "dots_oda_recipe_pages"
 MAX_PAGES = 8
+
+
+class HostedHomeBusy(HouseholdError):
+    """The original hosted Oda home is in use during a planning read."""
 
 
 def _ledger(state, *, create=False):
@@ -35,7 +40,11 @@ def hosted_home(home, build):
     if not home.is_absolute() or home != home.resolve(strict=True):
         raise ValueError("use the canonical private hosted Oda home")
     _private_directory(home)
-    with file_lock(home / ".installer.lock", read_only=True):
+    with ExitStack() as locks:
+        try:
+            locks.enter_context(file_lock(home / ".installer.lock", read_only=True))
+        except OwnershipLockBusy as exc:
+            raise HostedHomeBusy(ODA_PAIR_BUSY) from exc
         meta = install.completed_manifest(home)
         root, release = Path(meta["code_root"]), Path(meta["release"])
         paths = {k: Path(meta["paths"][k]) for k in ("state", "config")}
@@ -115,14 +124,15 @@ def bind(home, state, settings, build, hosted, receipt_id, *, enable=False):
                 saved["profile"]["recipes"]["sources"]["oda"] = True
             enabled = saved["profile"]["recipes"]["sources"]["oda"]
     return {"ok": True, "provider": "oda", "status": "verified", "recipe_source_enabled": enabled,
-            "request_id": receipt_id, "observed_at": cart["response"]["observed_at"]}
+            "request_id": receipt_id, "observed_at": cart["response"]["observed_at"],
+            "next": ODA_RECIPE_SEARCH if enabled else ODA_RECIPE_OFF}
 
 
 def pair_status(home, state, build):
     from foreground import hosted_shopping_discovery
 
     if not os.path.lexists(home / PAIR):
-        return {"status": "unpaired"}
+        return {"status": "unpaired", "next": ODA_PAIR_PENDING}
     try:
         record = _json(_read_file(home / PAIR, 16384))
         with hosted_home(record["hosted"]["home"], build) as (remote, directory, _):
@@ -132,7 +142,9 @@ def pair_status(home, state, build):
             except (KeyError, OSError, TypeError, ValueError, RuntimeError):
                 shopping = {"cart_write_unavailable": "Recover the original Oda shopping journal"}
             return {"status": "verified", "request_id": record["cart_receipt"], "observed_at": cart["response"]["observed_at"],
-                    "shopping": shopping}
+                    "hosted_home": remote["home"], "plugin_id": remote["plugin"], "shopping": shopping}
+    except HostedHomeBusy:
+        return {"status": "busy", "next": ODA_PAIR_BUSY}
     except (argparse.ArgumentTypeError, KeyError, OSError, TypeError, ValueError, RuntimeError):
         return {"status": "unavailable", "next": "Reopen the original private planning and hosted Oda homes on matching program releases and restore their original registration."}
 

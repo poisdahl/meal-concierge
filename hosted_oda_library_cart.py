@@ -14,6 +14,7 @@ import hosted_oda
 import hosted_oda_cart as cart
 import hosted_oda_library as library
 import hosted_oda_menu
+from dots_onboarding import ODA_LIBRARY_WITHOUT_MENU
 from hosted_oda_checkout import verified_provider_result
 from install import write_json
 from on_demand import _json, _read_file, _sync_directory
@@ -149,10 +150,13 @@ def empty_journal(planning_home):
 
 
 def enrollment_receipt(binding, key_file, fingerprint):
-    return {"ok": True, "status": "library_retired" if binding["retired"] else "library_shopping_bound",
-            "library_file_id": binding["file"], "registration_file": str(key_file), "registration_sha256": fingerprint,
-            "library_version": binding["version"], "library_checkpoint": checkpoint(binding),
-            "planning_source_bound": binding["planning_source_bound"], "dispatch": False}
+    result = {"ok": True, "status": "library_retired" if binding["retired"] else "library_shopping_bound",
+              "library_file_id": binding["file"], "registration_file": str(key_file), "registration_sha256": fingerprint,
+              "library_version": binding["version"], "library_checkpoint": checkpoint(binding),
+              "planning_source_bound": binding["planning_source_bound"], "dispatch": False}
+    if not binding["planning_source_bound"] and not binding["retired"]:
+        result["next"] = ODA_LIBRARY_WITHOUT_MENU
+    return result
 
 
 def bind(state, file_id, registration, plugin, build, stdin, stdout, *, planning_home=None, transfer_one_product=False,

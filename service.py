@@ -1035,10 +1035,13 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                 raise HouseholdError("a planning household can choose oda, meny, mathem or none")
             with self.store.locked() as state:
                 state["setup"]["store_choice"] = choice
+                state["setup"].pop("store_choice_pending", None)
                 return {"configured": state["setup"]["status"] == "complete",
                         "setup": deepcopy(state["setup"]), **self._setup_question(state)}
         if action == "rerun":
             with self.store.locked() as state:
+                if state["setup"]["status"] == "complete" and state["setup"].get("store_choice") == "oda":
+                    state["setup"]["oda_recipes_reviewed"] = True
                 state["setup"]["status"] = "needs_review"
                 state["setup"]["reviewed_at"] = None
                 return {"setup": deepcopy(state["setup"]), **self._setup_question(state)}
@@ -1127,9 +1130,18 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
             state["profile"] = profile
             setup = state["setup"]
             if self.provider == "none":
+                if "oda" in changes.get("recipe_sources", {}) or (keep_current and setup.get("store_choice") == "oda"):
+                    setup["oda_recipes_reviewed"] = True
                 if "store_choice" in changes:
                     setup["store_choice"] = changes["store_choice"]
-                elif keep_current:
+                    setup.pop("store_choice_pending", None)
+                elif ("store_choice" not in setup and setup["status"] == "needs_review"
+                      and (setup.get("store_choice_pending") or request.get("review_store_choice") is True and changes)):
+                    # Household preferences have been saved. Only the explicit
+                    # retailer answer (including "none") settles this question.
+                    setup["store_choice_pending"] = True
+                    return {"configured": False, "setup": deepcopy(setup), **self._setup_question(state)}
+                elif keep_current and setup["status"] != "complete":
                     setup.setdefault("store_choice", "none")
             current = self._setup_summary(state)
             if setup["status"] == "complete" and canonical(current) == canonical(before):

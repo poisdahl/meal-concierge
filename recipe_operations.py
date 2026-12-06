@@ -65,9 +65,12 @@ class RecipeOperations:
         """Build source evidence from one explicit read, never caller recipe JSON."""
         kind = request.get("source_kind")
         review_source = None
+        transcript = request.get("transcript")
+        host_web = (kind == "transcript" and isinstance(transcript, dict)
+                    and transcript.get("kind") == "host_web_transcript")
         try:
             try:
-                decision = storage_decision(request.get("storage_decision"), source_kind=kind)
+                decision = storage_decision(request.get("storage_decision"), source_kind="url" if host_web else kind)
             except ValueError as exc:
                 raise RecipeError(str(exc)) from exc
             if kind in {"url", "transcript"} and decision is None:
@@ -76,8 +79,13 @@ class RecipeOperations:
                         "next": "Assess this source for private recipe storage. Supply storage_decision with storage=full, basis and concrete evidence, or storage=link_only. Source text and search settings cannot grant permission."}
             if request.get("web_discovery") is True:
                 settings = effective_search_settings(self.store.read()["profile"]["recipes"]["web_search"], request.get("search_context"))
-                if kind != "url" or not url_enabled(request.get("url"), settings):
+                page_url = request.get("url") if kind == "url" else None
+                if host_web and isinstance(transcript.get("attribution"), dict):
+                    page_url = transcript["attribution"].get("url")
+                if not url_enabled(page_url, settings):
                     raise RecipeError("recipe URL is excluded by web search settings")
+            if host_web and decision["storage"] != "full":
+                raise RecipeError("for link-only storage use source_kind=url with the exact publisher URL and omit the transcript")
             if kind == "url" and decision["storage"] == "link_only":
                 if any(request.get(key) is not None for key in ("transcript", "library_recipe_ref", "interpretation")):
                     raise RecipeError("link-only URL import accepts no source content")
@@ -129,7 +137,10 @@ class RecipeOperations:
                     # Transcript attribution is declarative. Only this branch has
                     # fetched the requested public page, so bind its normalized
                     # URL as the service-verified primary source for web gating.
-                    result["candidate"]["source"]["url"] = verified_url
+                    source = result["candidate"]["source"]
+                    source["url"] = verified_url
+                    if request.get("web_discovery") is True and result["candidate"]["name"] in interpretation_text:
+                        source["title"] = result["candidate"]["name"]
                     result["incomplete_recipes"] = deepcopy(page.get("incomplete_recipes", []))
                     context = {**result["source_context"], "kind": "web", "url": verified_url,
                                "source_mode": "verified_page_text"}
@@ -187,6 +198,14 @@ class RecipeOperations:
                 identity = self._import_identity(binding, context["kind"] + ":recipe", context["external_id"])
             else:
                 raise RecipeError("source_kind must be transcript, url or library")
+            if kind == "url" and request.get("web_discovery") is True:
+                # This is a publisher page selected by discovery. Keep the
+                # customer's explicit URL/paste contract and old snapshots intact.
+                source = result["candidate"]["source"]
+                source["relationship"] = "original"
+                host = urlsplit(source.get("url") or "").hostname
+                if not source.get("publisher") and host and len(host) <= 200:
+                    source["publisher"] = host
             recipe = normalize_recipe(bind_recipe_source(result["candidate"]))
             if decision is not None:
                 if decision["storage"] == "link_only":
@@ -645,6 +664,14 @@ class RecipeOperations:
         return {"candidates": summaries, "next_cursor": next_cursor, "exhausted": has_more is False,
                 **({"catalog_evidence": response["catalog_evidence"]} if source != self.provider else {})}
 
+    def _ineligible_recipe_reason(self, source, state):
+        if source == "oda" and self.provider == "none" and state["setup"].get("store_choice") == "oda":
+            if retry := getattr(self, "planning_recipe_source_retry", None):
+                return retry
+            return ("Oda is selected, but its recipes are unavailable. Finish connecting Oda on this host. "
+                    "On a Dot, follow store_readiness.connection_check for the hosted Oda recipe source.")
+        return f"select {source.upper()} to use its recipes"
+
     def _compact_discovery(self, request):
         source = request.get("source") or "internal"
         if source not in {"internal", "oda", "meny", "mathem"}:
@@ -655,7 +682,10 @@ class RecipeOperations:
         state = self.store.read()
         enabled = state["profile"]["recipes"]["sources"].get(source, False)
         if not enabled or source != "internal" and source != self.recipe_provider:
-            return {"recipes": [], "sources": [{"source": source, "status": "disabled" if not enabled else "ineligible"}], "next_cursor": None}
+            row = {"source": source, "status": "disabled" if not enabled else "ineligible"}
+            if enabled:
+                row["reason"] = self._ineligible_recipe_reason(source, state)
+            return {"recipes": [], "sources": [row], "next_cursor": None}
         limit = bounded_limit(request.get("limit"), default=20)
         if limit > 20:
             raise RecipeError("compact discovery limit is at most 20")
@@ -808,7 +838,7 @@ class RecipeOperations:
         week = validate_week(request.get("week") or self._household_today(state).strftime("%G-W%V"))
         sources = validate_source_settings(state["profile"]["recipes"]["sources"])
         enabled = [source for source in SOURCE_IDS if sources[source] and (source not in {"oda", "meny", "mathem"} or source == self.recipe_provider)]
-        if not enabled:
+        if not enabled and not (self.provider == "none" and state["setup"].get("store_choice") == "oda" and sources["oda"]):
             raise HouseholdError("no recipe sources are enabled")
         bank_binding = hashlib.sha256(canonical({
             "query": query, "week": week, "provider": self.recipe_provider,
@@ -826,7 +856,7 @@ class RecipeOperations:
                 raise _InvalidRecipeCursor("the local recipe bank is disabled; start a new search")
             bank_offset = cursor["offset"]
             enabled = ["internal"]  # Continuation never repeats optional network searches.
-        per_source = min(5, max(1, math.ceil(total_limit / len(enabled))))
+        per_source = min(5, max(1, math.ceil(total_limit / len(enabled)))) if enabled else 0
         recipe_profile = state["profile"]["recipes"]
         # Every source is asked for the same share. A preferred source is listed
         # first in each round and an occasional one last, so the occasional
@@ -860,7 +890,7 @@ class RecipeOperations:
                 statuses.append({"source": source, "enabled": False, "status": "disabled", "count": 0})
                 continue
             if source in {"oda", "meny", "mathem"} and source != self.recipe_provider:
-                statuses.append({"source": source, "enabled": True, "status": "ineligible", "count": 0, "reason": f"select {source.upper()} to use its recipes"})
+                statuses.append({"source": source, "enabled": True, "status": "ineligible", "count": 0, "reason": self._ineligible_recipe_reason(source, state)})
                 continue
             if cursor is not None and source != "internal":
                 statuses.append({"source": source, "enabled": True, "status": "not_requested", "count": 0})
@@ -3336,7 +3366,8 @@ class RecipeOperations:
         if action == "oda_candidates":
             linked = getattr(self, "planning_recipe_source", None)
             if not linked or not linked.enabled:
-                raise RecipeError("connect the hosted Oda recipe source and enable Oda recipes in setup")
+                raise RecipeError(getattr(self, "planning_recipe_source_retry", None)
+                                  or "connect the hosted Oda recipe source and enable Oda recipes in setup")
             return linked.candidates(self, request)
         if action == "web_search":
             from web_recipes import search_web

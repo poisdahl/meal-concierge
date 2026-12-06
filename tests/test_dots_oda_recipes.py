@@ -29,7 +29,7 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.build = {"format": 1, "identity_status": "recorded", "source_commit": "a"*40, "source_sha256": "b"*64,
                       "installed_runtime_sha256": "c"*64, "source_modified": False}
-        self.plugin = "plugin_guest-test"
+        self.plugin = "plugin_asdk_app_" + "a" * 32
         self.plan, self.plan_release = self.install_home("weekly planner", "none")
         self.shop, self.shop_release = self.install_home("My Oda household", "oda")
         self.fixture = retailer.RetailerPublicDetailTests()
@@ -53,7 +53,9 @@ class DotsOdaRecipesTests(unittest.TestCase):
                                                           "socket": str(home / "s.sock")}}
         settings = {"household": name, "provider": provider}
         if provider == "oda":
-            settings["hosted_oda_plugin"] = meta["hosted_oda_plugin"] = self.plugin
+            link = ("app://-/plugins/dev-" + "b" * 32 + "@created-by-me-remote"
+                    "?directoryTab=personal&remoteMarketplaceName=created-by-me-remote&pluginName=" + self.plugin + "&hostId=local")
+            settings["hosted_oda_plugin"] = meta["hosted_oda_plugin"] = install.oda_plugin_argument(link)
         install.write_json(home / "runtime.json", meta)
         install.write_json(home / "config.json", settings)
         StateStore(state, settings)
@@ -99,6 +101,71 @@ class DotsOdaRecipesTests(unittest.TestCase):
             "hasMore": False, "recipes": [{"id": int(s["source"]["external_id"]), "title": s["name"],
                                            "url": s["source"]["url"]} for s in sources]})
 
+    def test_installed_cart_receipt_needs_a_planning_bind_to_enable_oda_recipes(self):
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda", "recipe_sources": {"oda": False}})
+        receipt = self.cart_receipt()
+
+        def status():
+            return self.call("setup", "show")["result"]["store_readiness"]
+
+        self.assertEqual(self.execute(self.shop, self.shop_release, "tools")["plugin_id"], self.plugin)
+        unpaired = self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]
+        self.assertIn("complete-hosted", unpaired["next"])
+        self.assertNotIn("plugin_id", unpaired)
+        pending = status()
+        self.assertEqual(pending["connection_check"]["pairing"], "unpaired")
+        self.assertEqual(pending["recipe_source"]["status"], "pairing_pending")
+        self.assertIn("complete-hosted", pending["connection_check"]["next_action"])
+        self.assertIn("oda-recipes-bind", pending["connection_check"]["next_action"])
+        bound = self.bind(receipt, False)
+        self.assertFalse(bound["recipe_source_enabled"])
+        self.assertIn("changes.recipe_sources.oda=true", bound["next"])
+        linked = self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]
+        self.assertEqual((linked["status"], linked["hosted_home"], linked["plugin_id"]), ("verified", str(self.shop), self.plugin))
+        self.assertEqual(status()["recipe_source"]["status"], "disabled")
+        bound = self.bind(receipt, True)
+        self.assertTrue(bound["recipe_source_enabled"])
+        self.assertIn("recipes oda_candidates", bound["next"])
+        ready = status()
+        self.assertEqual(ready["connection_check"]["pairing"], "verified")
+        self.assertEqual(ready["recipe_source"]["status"], "enabled")
+        self.assertIn("recipes oda_candidates", ready["recipe_source"]["next_action"])
+        self.shop.rename(self.root / "detached-shop")
+        damaged = self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]
+        self.assertEqual(damaged["status"], "unavailable")
+        self.assertNotIn("hosted_home", damaged)
+        self.assertNotIn("plugin_id", damaged)
+        self.assertEqual(status()["recipe_source"]["status"], "requires_recovery")
+
+    def test_busy_hosted_home_keeps_the_same_pair_until_a_fresh_read(self):
+        from runtime_ownership import file_lock
+
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda", "recipe_sources": {"oda": True}})
+        receipt = self.cart_receipt()
+        self.bind(receipt, True)
+        original = (self.plan / dots_oda_recipes.PAIR).read_bytes()
+        with file_lock(self.shop / ".installer.lock"):
+            tools = self.execute(self.plan, self.plan_release, "tools")
+            self.assertEqual(tools["oda_recipe_source"]["status"], "busy")
+            self.assertNotIn("bind_command", tools["oda_recipe_source"])
+            self.assertNotIn("details link", tools["oda_setup"])
+            pending = self.call("setup", "show")["result"]
+            readiness = pending["store_readiness"]
+            self.assertEqual(readiness["connection_check"]["pairing"], "busy")
+            self.assertEqual(readiness["recipe_source"]["status"], "busy")
+            self.assertNotIn("oda-recipes-bind", pending["guide"]["oda_on_this_dot"])
+            self.assertNotIn("existing_library_recovery", readiness["shopping_storage"])
+            queried = self.call("recipes", "discover", source="oda", query="middag", projection="summary")
+            self.assertIn("Another command", queried["result"]["sources"][0]["reason"])
+            self.assertIn("Another command", self.call("recipes", "oda_candidates")["error"])
+            self.assertEqual(self.bind(receipt, True)["status"], "busy")
+        restored = self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]
+        self.assertEqual((restored["status"], restored["request_id"]), ("verified", receipt))
+        self.assertEqual((self.plan / dots_oda_recipes.PAIR).read_bytes(), original)
+        with patch.object(install, "completed_manifest", side_effect=RuntimeError("synthetic manifest error")):
+            damaged = dots_oda_recipes.pair_status(self.plan, self.plan / "state", self.build)
+            self.assertEqual(damaged["status"], "unavailable")
+
     def test_readiness_recovers_the_existing_shopping_journal_after_local_metadata_loss(self):
         import hosted_oda_cart as cart
         import hosted_oda_library_cart as shopping
@@ -111,7 +178,10 @@ class DotsOdaRecipesTests(unittest.TestCase):
 
         empty = readiness()["shopping_storage"]
         self.assertEqual(empty["status"], "requires_registration")
-        self.assertIn("only for first enrollment", empty["next_action"])
+        self.assertIn("--planning-home", empty["next_action"])
+        self.assertIn("known first enrollment", empty["next_action"])
+        self.assertIn("If custody is unknown at first enrollment, ask once", empty["next_action"])
+        self.assertIn("fresh scratch directory cannot establish first use", empty["next_action"])
         recovery = empty["existing_library_recovery"]
         self.assertIn("library-shopping-bind FILE_ID --registration-file PRIVATE_KEY_FILE", recovery)
         self.assertIn("--checkpoint-file", recovery)
@@ -222,6 +292,15 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.assertFalse(self.call("recipes", "oda_candidates", receipt=search, catalog=page)["ok"])
         with self.assertRaisesRegex(ValueError, "choose Oda"):
             self.bind(cart, True)
+
+    def test_selected_oda_without_a_pair_reports_the_missing_connection(self):
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda", "recipe_sources": {"internal": False, "oda": True}})
+        for projection in ("summary", "full"):
+            result = self.call("recipes", "discover", source="oda", query="middag", projection=projection)
+            source = next(row for row in result["result"]["sources"] if row["source"] == "oda")
+            self.assertEqual(source["status"], "ineligible")
+            self.assertIn("Finish connecting Oda on this host", source["reason"])
+            self.assertIn("On a Dot, follow store_readiness.connection_check", source["reason"])
 
     def test_explicit_no_store_suspends_legacy_pair_until_oda_is_selected_again(self):
         cart = self.cart_receipt()

@@ -44,6 +44,7 @@ JOURNAL_ENDING_RESERVE = 64 * 1024
 LEGACY_JOURNAL_LIMIT = 512 * 1024
 WEEKLY_MENU_JOURNAL_VERSION = 1
 SELECTED_MENU_JOURNAL_VERSION = 1
+SHARED_MENU_JOURNAL_VERSION = 1
 BASELINE_JOURNAL_VERSION = 1
 EMPTY_KEEP_JOURNAL_VERSION = 1
 REDUCTION_READBACK_JOURNAL_VERSION = 1
@@ -287,6 +288,10 @@ def require_idle(state, *, target_program=None, check_target_later=False, activa
                     marker = f"SELECTED_MENU_JOURNAL_VERSION = {SELECTED_MENU_JOURNAL_VERSION}".encode()
                     if marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
                         raise ValueError("retain a program that supports the selected Oda shopping-list ingredients")
+                if any("shared_requirements" in row for row in current["menu"].get("quote", {}).get("items", [])):
+                    marker = f"SHARED_MENU_JOURNAL_VERSION = {SHARED_MENU_JOURNAL_VERSION}".encode()
+                    if marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
+                        raise ValueError("retain a program that can recover the original shared Oda package quantities")
                 if current["menu"].get("weekly_review"):
                     marker = f"WEEKLY_MENU_JOURNAL_VERSION = {WEEKLY_MENU_JOURNAL_VERSION}".encode()
                     if marker not in journal_declarations(target_program, "hosted_oda_cart.py"):
@@ -542,6 +547,18 @@ def select_menu(record, choices, locks):
     record["status"] = "menu_review"
 
 
+def covered_menu_choices(quote):
+    return {member["requirement_id"]: row["product_id"] for row in quote["items"]
+            for member in row.get("shared_requirements", [row])}
+
+
+def selected_package_descriptions(quote, candidates, *, digest=hosted_oda_menu.package_description_digest):
+    selected = covered_menu_choices(quote)
+    return {str(product["product_id"]): digest(product["display"]["package"])
+            for row in candidates for product in row["products"]
+            if product["product_id"] == selected[row["requirement_id"]]}
+
+
 def verify_menu_prices(record, value, address_time, cart_time, locks):
     observed = hosted_oda.response_time(value["products_observed_at"])
     if not address_time <= observed <= cart_time:
@@ -549,8 +566,117 @@ def verify_menu_prices(record, value, address_time, cart_time, locks):
     menu = record["menu"]
     context = approved_menu_source(record, locks)
     views = menu_search_views(menu, value, address_time, observed)
-    if menu_review(context, menu, views, menu["choices"]) != menu["quote"]:
-        raise ValueError("Oda package or merchandise price changed; prepare and approve a new plan")
+    fresh_quote = menu_review(context, menu, views, menu["choices"])
+    if fresh_quote != menu["quote"]:
+        original_prices = {row["product_id"]: row["package_price_ore"] for row in menu["quote"]["items"]}
+        differences = []
+        for row in fresh_quote["items"]:
+            previous = original_prices.get(row["product_id"])
+            current = row["package_price_ore"]
+            if previous is not None and previous != current:
+                differences.append(f"{row['name']}: {previous} → {current} øre per package")
+                if len(differences) == 3:
+                    break
+        detail = " (" + ", ".join(differences) + ")" if differences else ""
+        raise ValueError(f"Oda package or merchandise price changed{detail}; prepare and approve a new plan")
+    if "package_descriptions" in menu:
+        candidates = hosted_oda_menu.candidates(context, views)
+        fresh = selected_package_descriptions(menu["quote"], candidates)
+        if (fresh != menu["package_descriptions"]
+                and selected_package_descriptions(menu["quote"], candidates, digest=hosted_oda.arguments_digest)
+                    != menu["package_descriptions"]):
+            raise ValueError("Oda selected package description changed; prepare and approve a new plan")
+
+
+def observed_menu_prices(menu, cart):
+    return hosted_oda_menu.cart_prices(cart, menu["quote"], menu.get("baseline_cart"), menu.get("package_descriptions"))
+
+
+def verified_menu_prices(reply, readback):
+    if reply["matches_review"] and readback["matches_review"]:
+        return reply["breakdown_ore"] == readback["breakdown_ore"]
+    return (reply.get("matches_itemized_discount") and readback["matches_itemized_discount"]
+            and reply["cart_sha256"] == readback["cart_sha256"])
+
+
+def can_review_cart_prices(record):
+    menu = record.get("menu", {})
+    return (record["status"] == "added" and MENU_MODES.get(menu.get("mode")) == "keep"
+            and "restores_operation_id" not in record and "partial_add_quantities" not in menu
+            and isinstance(record.get("add_response"), dict) and record["add_response"].get("is_error") is False
+            and all(isinstance(menu.get(source), dict) and menu[source].get("quantities_match") is True
+                    for source in ("add_reply_prices", "cart_review"))
+            and menu["add_reply_prices"].get("product_identity_match") is not False)
+
+
+def review_cart_prices(record, value, key):
+    if (not can_review_cart_prices(record)
+            or record["add_response"].get("arguments_sha256") != hosted_oda.arguments_digest(mutation_arguments(record, 1))):
+        raise ValueError("only a verified, complete saved-menu keep addition can review changed Oda prices")
+    action = value["action"]
+    menu = record["menu"]
+    if action == "review_cart_prices":
+        record.pop("recovery_read", None)
+        menu.pop("cart_price_review", None)
+        record["price_read"] = frame(record)
+        return
+    review = menu.get("cart_price_review", {})
+    if action == "approve_cart_prices":
+        if (not review or review.get("approved") or review["review_digest"] != value["review_digest"]
+                or type(value["approved_cart_total_ore"]) is not int
+                or review["cart_payable_ore"] != value["approved_cart_total_ore"]):
+            raise ValueError("approve the current Oda basket price review and its exact cart payable in øre")
+        if now() >= hosted_oda.response_time(review["expires_at"]):
+            raise ValueError("the Oda basket price review expired; run review_cart_prices again on the same operation")
+        review["approved"] = True
+        record["price_read"] = frame(record)
+        return
+
+    pending = record.get("price_read")
+    if not pending:
+        raise ValueError("request a fresh price read on the original Oda menu operation")
+    _, observed_at = bound_observation(record, pending, value, key)
+    cart = value["cart"]
+    if not cart_matches(cart, record, True):
+        raise ValueError("the original unreserved Oda products and quantities changed")
+    prices = observed_menu_prices(menu, cart)
+    if not prices["price_review_eligible"]:
+        raise ValueError("the reviewed Oda product identities, packages or itemized prices could not be verified")
+    reply = menu["add_reply_prices"]
+    # Older add receipts only bound the price and identity together. The hash
+    # of their original successful response can still prove an identical cart.
+    original_identity = reply.get("product_identity_match", reply.get("product_details_match")) is True
+    if not original_identity and ("product_identity_match" in reply
+            or hosted_oda.arguments_digest(cart) != record["add_response"].get("response_sha256")):
+        raise ValueError("the original Oda addition has insufficient matching product evidence for repricing")
+    if review.get("approved"):
+        if review["cart_sha256"] != prices["cart_sha256"]:
+            raise ValueError("the Oda cart changed after price approval; review its current terms again")
+        menu.update(applied_cart_sha256=prices["cart_sha256"], cart_review=prices, cart_url=cart["url"])
+        record.pop("price_read")
+        record["status"] = "applied"
+        return
+
+    snapshot = hosted_oda_menu.cart_snapshot(cart, baseline=menu.get("baseline_cart"))
+    amounts = prices["breakdown_ore"]
+    quoted = hosted_oda_menu.quoted_cart_lines(menu["quote"], menu.get("baseline_cart"))
+    labels = {str(line["product"]["id"]): hosted_oda_menu.package_label_for_review(line["product"].get("description"))
+              for group in cart["groups"] for line in group["items"]}
+    rows = [{"product_id": int(identity), "name": row["name"], "package_description": labels[identity],
+             "quantity": row["quantity"],
+             "reviewed_package_price_ore": quoted[identity]["package_price_ore"],
+             "reviewed_line_amount_ore": quoted[identity]["amount_ore"],
+             "package_price_ore": row["package_price_ore"], "line_amount_ore": row["amount_ore"]}
+            for identity, row in sorted(snapshot["lines"].items())]
+    facts = {"currency": "NOK", "cart_sha256": prices["cart_sha256"], "products": rows,
+             "line_amount_basis": prices["line_amount_basis"], "breakdown_ore": amounts,
+             "cart_payable_ore": amounts["total"], "observed_at": observed_at.isoformat(),
+             "expires_at": (observed_at + timedelta(minutes=10)).isoformat()}
+    digest = hosted_oda.arguments_digest({"original_menu_review": menu["review_digest"], "frame_id": pending["frame_id"],
+                                          "operation_id": record["operation_id"], "account": record["account"],
+                                          "plugin_id": record["plugin_id"], "prices": facts})
+    menu["cart_price_review"] = {**facts, "review_digest": digest, "approved": False}
+    record.pop("price_read")
 
 
 def observe(record, value, key, locks):
@@ -575,7 +701,7 @@ def observe(record, value, key, locks):
             raise ValueError("the Oda cart changed since the applied menu receipt; no restoration was issued")
     nothing_to_add = reprice and not added_quantities(record)
     if menu and (status == "verify_add" or nothing_to_add):
-        menu["cart_review"] = hosted_oda_menu.cart_prices(cart, menu["quote"], baseline)
+        menu["cart_review"] = observed_menu_prices(menu, cart)
         menu["cart_url"] = cart["url"]
     record.pop("frame")
     record.pop("recovery_read", None)
@@ -591,8 +717,7 @@ def observe(record, value, key, locks):
         record["frame"] = frame(record, observed=address_time)
     elif status == "verify_add":
         keep = (menu and MENU_MODES[menu["mode"]] == "keep" and "partial_add_quantities" not in menu
-                and menu["cart_review"]["matches_review"]
-                and menu["add_reply_prices"]["matches_review"])
+                and verified_menu_prices(menu["add_reply_prices"], menu["cart_review"]))
         record["status"] = "applied" if keep else "added"
         if keep:
             menu["applied_cart_sha256"] = hosted_oda.arguments_digest(hosted_oda_menu.cart_snapshot(cart, baseline=baseline))
@@ -686,7 +811,7 @@ def acknowledge(record, value):
                         menu["partial_add_quantities"] = partial
                         matches = True
                 if matches:
-                    menu["add_reply_prices"] = hosted_oda_menu.cart_prices(result, menu["quote"], menu.get("baseline_cart"))
+                    menu["add_reply_prices"] = observed_menu_prices(menu, result)
             elif matches:
                 menu["remove_reply_amounts_ore"] = hosted_oda_menu.cart_amounts(result)
                 if "baseline_cart" in menu:
@@ -770,7 +895,14 @@ def status_view(record):
                   "remove_reply_lines_match", "restored_lines_match")
         if not linked_undo:
             fields += ("observed_at", "quote", "review_digest", "add_reply_prices", "cart_review", "cart_url",
-                       "partial_add_quantities")
+                       "partial_add_quantities", "cart_price_review")
+            if record["status"] == "added":
+                result["cart_recovery_guidance"] = ("Recheck the original cart on this operation if the products or quantities differ. "
+                                                    "Explain any difference. Use remove only for a verified restoration at the owner's request.")
+            if can_review_cart_prices(record):
+                result["cart_price_review_start"] = "review_cart_prices"
+                if "price_read" in record:
+                    result["pending_cart_price_read"] = {k: record["price_read"][k] for k in ("frame_id", "expires_at")}
         for field in fields + ("candidates",) if record["status"] == "menu_choices" else fields:
             if field in menu:
                 result[field] = menu[field]
@@ -831,6 +963,9 @@ def continue_from_other_build(record, action):
         return record.get("checkout_recovery_deferred") is True and action in hosted_oda_delivery.checkout.RECOVERY_ACTIONS
     if record.get("maintenance_deferred") is not True:
         return False
+    if action in {"review_cart_prices", "observe_cart_prices", "approve_cart_prices"} or (
+            action == "retry_read" and "price_read" in record):
+        return can_review_cart_prices(record)
     if action in {"acknowledge", "recheck", "observe_recovery", "defer"}:
         return True
     if action == "abort":
@@ -885,8 +1020,10 @@ def approve_menu(record, value, locks):
     if record["status"] != "menu_review" or record["menu"]["review_digest"] != value["review_digest"]:
         raise ValueError("approve the exact Oda menu package and merchandise price review")
     approved_menu_source(record, locks)
-    record["menu"].pop("observations")
-    record["menu"].pop("candidates")
+    menu = record["menu"]
+    menu["package_descriptions"] = selected_package_descriptions(menu["quote"], menu["candidates"])
+    menu.pop("observations")
+    menu.pop("candidates")
     record["status"] = "reading_baseline"
     record["frame"] = frame(record)
 
@@ -937,11 +1074,13 @@ def initial_restoration(original, original_id, owner, plugin, generation):
         require_fields(menu["source"]["menu_ref"], ("menu_id", "revision", "digest"))
         validate_undo_baseline(menu)
         quote = menu["quote"]
-        if "selected_requirement_ids" in menu or "selected_requirement_ids" in quote:
-            ids = menu["selected_requirement_ids"]
-            if (ids != quote["selected_requirement_ids"] or ids != sorted(row["requirement_id"] for row in quote["items"])
-                    or menu["review_digest"] != menu_review_digest(original, menu, quote)):
-                raise ValueError("the selected ingredients differ from the approved review")
+        scoped = "selected_requirement_ids" in menu or "selected_requirement_ids" in quote
+        shared = any("shared_requirements" in row for row in quote["items"])
+        if (scoped or shared) and menu["review_digest"] != menu_review_digest(original, menu, quote):
+            raise ValueError("the saved ingredients differ from the approved review")
+        if scoped and (menu["selected_requirement_ids"] != quote["selected_requirement_ids"]
+                       or menu["selected_requirement_ids"] != sorted(covered_menu_choices(quote))):
+            raise ValueError("the selected ingredients differ from the approved review")
         approved_add = mutation_arguments(original, 1)
     except (AttributeError, KeyError, TypeError, ValueError):
         raise ValueError("the original hosted Oda menu receipt is invalid") from None
@@ -1000,6 +1139,18 @@ def workspace_transaction(state, directory, initialize):
 
 def advance_cart(record, value, key, locks):
     action = value["action"]
+    if action in {"review_cart_prices", "observe_cart_prices", "approve_cart_prices"}:
+        review_cart_prices(record, value, key)
+        return
+    if action == "retry_read" and "price_read" in record and can_review_cart_prices(record):
+        original = record["price_read"]
+        if now() >= hosted_oda.response_time(original["expires_at"]):
+            raise ValueError("the cart price read expired; review the current Oda terms again")
+        record["price_read"] = {**frame(record), "expires_at": original["expires_at"]}
+        return
+    if "menu" in record and record["status"] == "added":
+        record.pop("price_read", None)
+        record["menu"].pop("cart_price_review", None)
     if action == "observe":
         observe(record, value, key, locks)
     elif action == "observe_menu_search":
@@ -1059,6 +1210,8 @@ def run(state, directory, operation_id, value, plugin, build, *, library_transac
         require_fields(value, ("action", "choices"))
     elif action == "approve_menu":
         require_fields(value, ("action", "review_digest"))
+    elif action == "approve_cart_prices":
+        require_fields(value, ("action", "review_digest", "approved_cart_total_ore"))
     elif new_addition:
         require_fields(value, ("action", "base_operation_id", "product_id", "maximum_payable_ore", "authorized_addresses"))
         base_id = value["base_operation_id"]
@@ -1093,7 +1246,7 @@ def run(state, directory, operation_id, value, plugin, build, *, library_transac
         pass
     elif action == "accept_delivery_current":
         require_fields(value, ("action", "review_digest", "owner_accepted_unknown", "original_executor_stopped"))
-    elif action not in ("observe", "acknowledge", "observe_recovery", "observe_menu_search", "observe_delivery", "acknowledge_delivery",
+    elif action not in ("observe", "acknowledge", "observe_recovery", "observe_cart_prices", "observe_menu_search", "observe_delivery", "acknowledge_delivery",
                        "observe_vipps_addition", "request_vipps_phone", "observe_vipps_phone_request",
                        "prepare_vipps_retry", "observe_vipps_retry", "recheck_checkout", "observe_checkout_order",
                        "recheck_checkout_unsubmitted", "observe_checkout_unsubmitted",
@@ -1225,7 +1378,9 @@ def run(state, directory, operation_id, value, plugin, build, *, library_transac
             result["handoff"]["owner_completion_current"] = True
             result["owner_handoff_ready"] = True
             result["owner_handoff_admit_by"] = record["delivery"]["checkout"]["dispatch_expires_at"]
-        if action == "recheck" and "delivery" not in record and not order_change(record):
+        if "price_read" in record and action in {"review_cart_prices", "approve_cart_prices", "retry_read"}:
+            result["hosted_request"] = record["price_read"]
+        elif action == "recheck" and "delivery" not in record and not order_change(record):
             result["hosted_request"] = record["recovery_read"]
         elif action not in {"defer", "defer_checkout", "observe_recovery", "observe_vipps_phone_request"} and "frame" in record:
             result.update(hosted_request=record["frame"], dispatch=dispatch)
