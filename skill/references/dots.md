@@ -91,9 +91,11 @@ app's details link if its ID is unavailable. Follow **Oda product and recipe
 searches** in the installed guide to link the original homes. Offer to
 include Oda recipes in the household's sources. Use the completed catalog
 response with `recipes.oda_candidates` and read each chosen `recipes.detail`.
-If the result is `host_page_required`, read its exact public Oda URL in the
-Dot's browser or an authorized host reader. Repeat detail on the original
-reference with the attributed page evidence and the assessed storage decision.
+If the result is `host_page_required`, first open the exact Oda URL with the Dot's
+permitted public page reader. Use the Dot's browser only if the reader is
+unavailable or omits part of the recipe. Respect access denials. After a
+complete read, repeat detail on the original reference with the attributed
+page evidence and the assessed storage decision.
 Use the returned reference for saving. If the publisher page cannot be read,
 continue with another enabled source and tell the owner what was unavailable.
 Save the measured menu and shopping list before shopping. On scratch, bind the saved
