@@ -126,6 +126,37 @@ def bind_registered_source(home):
         return planning_identity(meta, settings)
 
 
+@contextmanager
+def upgraded_planning_source(journal):
+    """Keep the enrolled planning household locked through the shopping file replacement."""
+    source = journal["planning_source"]
+    if source is None:
+        yield None
+        return
+    with planning_household(source["home"], None) as (meta, settings, state):
+        identity = planning_identity(meta, settings)
+        proof = journal.get("planning_checkpoint")
+        verify_planning_lineage(meta, state, proof)
+        if identity != source:
+            # The installer records the exact selected pre-update manifest. Its
+            # digest was pinned even by registrations predating portable receipts.
+            path = Path(meta["home"]) / "rollback.json"
+            receipt = read_private_json(path, 32 * 1024 * 1024)
+            previous = receipt.get("previous_manifest")
+            if (identity["household_sha256"] != source["household_sha256"]
+                    or receipt.get("status") != "armed" or receipt.get("release") != meta["release"]
+                    or not isinstance(previous, dict) or previous.get("release") != meta.get("previous_release")
+                    or any(previous.get(key) != meta.get(key) for key in ("home", "code_root", "paths"))
+                    or install.program_baseline(previous) != source["installation_sha256"]):
+                raise ValueError("use the in-place update of the original enrolled Oda planning household")
+            if proof:
+                # Retain the actual save/read receipts, ledger and all historical
+                # proof digests. A portable restore now needs a checkpoint from
+                # the new planning build; ordinary saved-menu shopping can resume.
+                journal["planning_checkpoint_stale"] = True
+        yield identity
+
+
 def menu_receipt_digest(directory, identifier, action, reference):
     from foreground import read_receipt, request_id
 

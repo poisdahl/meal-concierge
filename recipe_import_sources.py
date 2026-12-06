@@ -62,6 +62,10 @@ class _SourceReadLimited(RecipeImportSourceError):
     """This transport could not read within its DNS, time or size bounds."""
 
 
+class PublicSourceDNSUnavailable(_SourceReadLimited):
+    """The public resolver could not return an answer in this runtime."""
+
+
 def _unreachable(exc: BaseException) -> bool:
     # TLS, permission and malformed response errors need their own treatment.
     return (isinstance(exc, (TimeoutError, ConnectionRefusedError, ConnectionResetError))
@@ -105,7 +109,7 @@ def _public_dns(host: str, port: int, deadline: float) -> list:
     # The system resolver has no cancellation API. A timed-out worker may
     # finish only its lookup, and holds its slot until the resolver returns.
     if time.monotonic() >= deadline or not _PUBLIC_DNS_SLOTS.acquire(blocking=False):
-        raise _SourceReadLimited("public source DNS unavailable within the deadline")
+        raise PublicSourceDNSUnavailable("public source DNS unavailable within the deadline")
     result = Future()
 
     def resolve():
@@ -120,13 +124,13 @@ def _public_dns(host: str, port: int, deadline: float) -> list:
         threading.Thread(target=resolve, daemon=True).start()
     except RuntimeError as exc:
         _PUBLIC_DNS_SLOTS.release()
-        raise _SourceReadLimited("public source DNS is unavailable") from exc
+        raise PublicSourceDNSUnavailable("public source DNS is unavailable") from exc
     try:
         return result.result(timeout=max(0.0, deadline - time.monotonic()))
     except socket.gaierror as exc:
-        raise _SourceReadLimited("public source DNS is unavailable") from exc
+        raise PublicSourceDNSUnavailable("public source DNS is unavailable") from exc
     except TimeoutError as exc:
-        raise _SourceReadLimited("public source DNS timed out") from exc
+        raise PublicSourceDNSUnavailable("public source DNS timed out") from exc
 
 
 class _PinnedConnection(http.client.HTTPConnection):

@@ -999,12 +999,26 @@ def prepare_program(home, meta, uv_binary=None):
             raise RuntimeError('program preparation directory must not be linked')
         write_json(receipts / (identifier + '.json'), receipt)
     next_step = 'When idle, stop through the existing owner, update --prepared-program this ID, then start through that owner.'
+    shopping_upgrade = {}
     if meta.get('hosted_oda_plugin'):
         next_step = 'When idle, update --prepared-program this ID and reopen the original foreground tools.'
+        from hosted_oda_cart import LIBRARY_BINDING, read_private
+        from hosted_oda_library_cart import FORMAT
+        binding_path = Path(meta['paths']['state']) / LIBRARY_BINDING
+        if os.path.lexists(binding_path):
+            binding = read_private(binding_path)
+            if binding.get('format') == FORMAT and binding.get('retired') is False:
+                shopping_upgrade['library_shopping_upgrade_argv'] = [
+                    str(release / 'venv/bin/python'), '-I', '-B', str(release / 'foreground.py'),
+                    '--home', str(home), 'library-shopping-upgrade', '--prepared-program', identifier]
+                next_step = ('Settle any open operation on the original build. Update its linked planning home '
+                             'in place to the same release if present, then run library_shopping_upgrade_argv '
+                             'with access to the original private Library file. After the confirmed upgrade, '
+                             'run update --prepared-program with this ID on this hosted home.')
     elif meta.get('manager') == 'external':
         next_step = ('For foreground calls, update --prepared-program this ID when idle and reopen the same home. '
                      'For a running external service, stop it through its owner before updating.')
-    return {'status': 'prepared', 'prepared_program': identifier, 'build': identity,
+    return {'status': 'prepared', 'prepared_program': identifier, 'build': identity, **shopping_upgrade,
             'service_stop_required': False, 'next': next_step}
 
 

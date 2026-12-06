@@ -8,6 +8,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor, wait
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
+from html import unescape
 import hashlib
 import json
 import math
@@ -18,7 +19,7 @@ import time
 from typing import Any, Mapping
 import unicodedata
 from recipe_import_readers import read_transcript, RecipeImportReaderError
-from recipe_import_sources import fetch_public_webpage, read_native_recipe, fetch_native_cover, RecipeImportSourceError
+from recipe_import_sources import fetch_public_webpage, read_native_recipe, fetch_native_cover, PublicSourceDNSUnavailable, RecipeImportSourceError
 from recipe_assets import RecipeAssetError, sanitize_image
 from urllib.parse import urlsplit
 from urllib.error import HTTPError
@@ -345,6 +346,41 @@ class RecipeOperations:
             for recipe in menu.get(collection, []):
                 self._require_recipe_provider(recipe)
 
+    def _hosted_oda_page_detail(self, snapshot, request):
+        """Keep a host-read page distinct from service-verified retailer detail."""
+        source = snapshot["recipe"]["source"]
+        title = unescape(snapshot["recipe"]["name"]).strip()
+        url = source["url"]
+        transcript = request.get("transcript")
+        if transcript is None:
+            return {"status": "host_page_required", "discovery_ref": snapshot["discovery_ref"],
+                    "url": url, "title": title, "persisted": False,
+                    "next": "Open the exact Oda URL in the Dot's permitted browser or public reader. Read the "
+                            "complete publisher page, including displayed servings, every ingredient and step. "
+                            "Repeat recipes detail on this discovery_ref with transcript.kind=host_web_transcript, "
+                            "attribution (exact url, publisher Oda, title), pages, quoted interpretation and a full "
+                            "storage_decision. Use the returned recipe discovery_ref for planning. If the page is "
+                            "unreadable, try another enabled source; do not infer recipe details from search."}
+        original = transcript.get("attribution") if isinstance(transcript, dict) else None
+        interpretation = transcript.get("interpretation") if isinstance(transcript, dict) else None
+        if (not isinstance(original, dict) or transcript.get("kind") != "host_web_transcript"
+                or original.get("url") != url or original.get("title") != title
+                or str(original.get("publisher")).casefold() != "oda"
+                or not isinstance(interpretation, dict) or interpretation.get("name") != title):
+            raise RecipeError("host-read recipe must match the exact Oda catalog page, publisher and title")
+        from recipes import source_yield
+        servings = interpretation.get("yield")
+        if (not isinstance(servings, dict) or "estimated_portions" in servings
+                or not isinstance(servings.get("quote"), str) or source_yield(servings["quote"])[1] is None):
+            raise RecipeError("quote the displayed number of person servings and its label on the Oda page")
+        result = self._import_preview({"source_kind": "transcript", "transcript": transcript,
+                                       "storage_decision": request.get("storage_decision")})
+        if result.get("status") == "storage_decision_required":
+            return {**result, "discovery_ref": snapshot["discovery_ref"], "url": url, "title": title}
+        return {**result, "catalog_discovery_ref": snapshot["discovery_ref"],
+                "capabilities": {"recipe_detail": "host_read_publisher_page", "native_portion_selection": False,
+                                 "native_cart_expansion": False}}
+
     def _recipe_detail(self, request: Mapping[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
         """Enrich one service-owned search snapshot; no personal save."""
         snapshot = self.recipes.resolve_discovery(request.get("discovery_ref"))
@@ -364,6 +400,11 @@ class RecipeOperations:
             try:
                 response = {"provider": provider, "recipe": retail_web_recipe_input(source_recipe, provider, deadline=deadline),
                     "capabilities": {"recipe_detail": "public_structured_page", "native_portion_selection": False, "native_cart_expansion": False}}
+            except PublicSourceDNSUnavailable as exc:
+                linked = getattr(self, "planning_recipe_source", None)
+                if provider == "oda" and linked and linked.enabled and source_recipe["source"]["kind"] == "oda":
+                    return self._hosted_oda_page_detail(snapshot, request)
+                raise RecipeError("retailer public recipe details are unavailable") from exc
             except (RecipeImportSourceError, ValueError) as exc:
                 raise RecipeError("retailer public recipe details are unavailable") from exc
         else:
@@ -800,6 +841,8 @@ class RecipeOperations:
                 if not original.get("ingredients") or not original.get("steps"):
                     try:
                         detailed = self._recipe_detail(reference, deadline=deadline)
+                        if detailed.get("status") == "host_page_required":
+                            raise RecipeError(detailed["next"])
                         reference = {"discovery_ref": detailed["discovery_ref"]}
                         reference = self._cached_recipe_conversion(reference)
                     except HouseholdError as exc:

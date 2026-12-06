@@ -222,9 +222,22 @@ def supports_checkout_journal(target):
 def require_idle(state, *, target_program=None, check_target_later=False, activate_checkout=False):
     """Keep the issuing program selectable until its original cart is settled."""
     if os.path.lexists(state / LIBRARY_BINDING):
-        if read_private(state / LIBRARY_BINDING).get("retired") is not True:
-            raise ValueError("settle the cart and retire the original Library register before changing its program")
-        return
+        binding = read_private(state / LIBRARY_BINDING)
+        if binding.get("retired") is True:
+            return
+        import hosted_oda_library_cart as shopping
+        if binding.get("format") == shopping.FORMAT:
+            if check_target_later and target_program is None:
+                return
+            if target_program is not None:
+                from install import candidate_identity
+                if (binding.get("version", 0) > 0 and os.path.lexists(state / GENERATION_NAME)
+                        and read_private(state / GENERATION_NAME) == shopping.ownership_marker(binding)
+                        and binding["program"] == shopping.program_identity(candidate_identity(target_program))):
+                    return
+            raise ValueError("settle any open Oda operation and run the register upgrade returned by "
+                             "prepare-program before applying that prepared update")
+        raise ValueError("settle the cart and retire the original Library register before changing its program")
     bound = os.path.lexists(state / BINDING_NAME) or os.path.lexists(state / GENERATION_NAME)
     if not bound and not state.is_relative_to(DOT_WORKSPACE):
         return

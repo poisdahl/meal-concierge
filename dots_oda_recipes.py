@@ -135,10 +135,10 @@ def pair_status(home, state, build):
         return {"status": "unpaired", "next": ODA_PAIR_PENDING}
     try:
         record = _json(_read_file(home / PAIR, 16384))
-        with hosted_home(record["hosted"]["home"], build) as (remote, directory, _):
+        with hosted_home(record["hosted"]["home"], build) as (remote, directory, installed):
             cart = _prove_pair(record, home, state, remote, directory)
             try:
-                shopping = hosted_shopping_discovery(directory.parent)
+                shopping = hosted_shopping_discovery(directory.parent, installed)
             except (KeyError, OSError, TypeError, ValueError, RuntimeError):
                 shopping = {"cart_write_unavailable": "Recover the original Oda shopping journal"}
             return {"status": "verified", "request_id": record["cart_receipt"], "observed_at": cart["response"]["observed_at"],

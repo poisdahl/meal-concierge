@@ -54,6 +54,11 @@ ODA_LIBRARY_RECOVERY = ODA_LIBRARY_PENDING + (
     "Use private file paths and keep key contents out of chat. If the original key is missing, pause shopping "
     "until its private copy is recovered. Read any pending operation by its original UUID."
 )
+ODA_LIBRARY_UPGRADE = (
+    "Reopen the original Oda shopping register on the new build with library-shopping-upgrade. For an "
+    "in-place update, use the upgrade command returned by prepare-program, then apply that prepared program. "
+    "A pending operation needs its original build until settled. Keep the original key and receipts."
+)
 
 
 def preference_question(current, schedule):
@@ -181,6 +186,9 @@ def store_readiness(setup, oda_status, mathem_status=None, *, oda_recipes_enable
         result["shopping_storage"] = storage
         if shopping.get("checkout_vipps_start") == "begin_vipps_checkout":
             result["checkout_check"].update(command=command, vipps_start="begin_vipps_checkout")
+    elif shopping.get("library_shopping_upgrade") == "library-shopping-upgrade":
+        result["shopping_storage"] = {"status": "requires_upgrade", "command": "library-shopping-upgrade",
+                                      "next_action": ODA_LIBRARY_UPGRADE}
     elif shopping.get("library_shopping_recovery") == "library-shopping-bind":
         result["shopping_storage"] = {"status": "requires_recovery", "command": "library-shopping-bind",
                                       "next_action": ODA_LIBRARY_RECOVERY}

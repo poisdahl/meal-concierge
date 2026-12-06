@@ -992,6 +992,8 @@ def _recipe_candidates_view(result: dict[str, Any]) -> dict[str, Any]:
 
 def _recipe_view(action: str, result: dict[str, Any], offset: int, limit: int, section: str) -> dict[str, Any]:
     view = {"projection": "agent", "operation": "recipes", "action": action}
+    if action == "detail" and result.get("status") in {"host_page_required", "storage_decision_required"}:
+        return {**view, **_fields(result, ("status", "discovery_ref", "url", "title", "persisted", "next"))}
     view.update(_fields(result, ("discovery_ref", "recipe_digest", "source_identity", "suggested_status",
                                  "personal_entry_created", "persisted", "cache", "readiness")))
     recipe = result.get("recipe")

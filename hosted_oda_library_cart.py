@@ -47,7 +47,7 @@ def read_for_binding(state, file_id, stdin, stdout, checkpoint_file):
     if known is not None and (version < known["version"]
                               or version == known["version"] and library.digest(data) != known["sha256"]):
         raise ValueError("the private Oda shopping file differs from its last confirmed checkpoint")
-    return version, data
+    return version, data, known
 
 
 def header(binding, version):
@@ -89,7 +89,7 @@ def decrypt(binding, version, data):
     required = {"ledger", "history", "retired", "account", "planning_source"}
     if not isinstance(journal, dict) or not required <= journal.keys() <= required | {
             "one_product_transfer", "order_reports", "planning_checkpoint", "planning_checkpoint_stale",
-            "planning_receipts", "planning_context", "planning_reviews"}:
+            "planning_receipts", "planning_context", "planning_reviews", "previous_programs"}:
         raise ValueError("the original Oda shopping checkpoint format changed")
     if type(journal["retired"]) is not bool or (binding.get("retired") and not journal["retired"]):
         raise ValueError("the original retired Oda shopping file changed")
@@ -188,7 +188,7 @@ def bind(state, file_id, registration, plugin, build, stdin, stdout, *, planning
     witness = cart.read_private(marker) if os.path.lexists(marker) else None
     if witness is not None and witness != ownership_marker(existing or binding):
         raise ValueError("recover the original household's Oda registration")
-    version, data = read_for_binding(state, file_id, stdin, stdout, checkpoint_file)
+    version, data, _ = read_for_binding(state, file_id, stdin, stdout, checkpoint_file)
     if version == 0:
         if registration is not None or binding["version"] or data != SEED.encode() or (witness and not existing):
             raise ValueError("first use requires an unused dedicated Oda shopping seed and exclusive ordinary cart")
@@ -211,6 +211,78 @@ def bind(state, file_id, registration, plugin, build, stdin, stdout, *, planning
     return enrollment_receipt(binding, key_file, fingerprint)
 
 
+def upgrade(state, file_id, registration, plugin, build, stdin, stdout, *, checkpoint_file=None):
+    """Move the same authenticated, settled shopping file to the selected published program."""
+    if cart.in_dot_workspace(state) or os.path.lexists(state / cart.BINDING_NAME):
+        raise ValueError("upgrade the original ordinary Oda Library shopping register")
+    path, marker = state / cart.LIBRARY_BINDING, state / cart.GENERATION_NAME
+    existing = cart.read_private(path) if os.path.lexists(path) else None
+    target = program_identity(build)
+    connection = library.digest(plugin.encode())
+    if existing is not None:
+        if (existing.get("format") != FORMAT or existing.get("retired") is not False
+                or existing.get("connection") != connection or not library.valid_program(existing.get("program"))
+                or type(existing.get("version")) is not int or existing["version"] < 1):
+            raise ValueError("use the original published active ordinary Oda registration and connection")
+        if file_id is None:
+            file_id = existing["file"]
+        if registration is None:
+            registration = existing["registration"]
+    elif checkpoint_file is None:
+        raise ValueError("recover the original Library file, private registration and last confirmed checkpoint")
+    if (not isinstance(file_id, str) or not library.FILE_ID.fullmatch(file_id)
+            or not isinstance(registration, str) or not library.HEX.fullmatch(registration)):
+        raise ValueError("use the original private Oda shopping file and registration")
+    binding = new_binding(file_id, registration, connection, target)
+    if existing is not None:
+        if file_id != existing["file"] or not hmac.compare_digest(registration, existing["registration"]):
+            raise ValueError("the original Library file and private registration must match")
+        binding.update(version=existing["version"], digest=existing["digest"])
+    witness = cart.read_private(marker) if os.path.lexists(marker) else None
+    if (existing is not None or witness is not None) and witness != ownership_marker(binding):
+        raise ValueError("recover the original private Oda shopping ownership marker")
+
+    version, data, known = read_for_binding(state, file_id, stdin, stdout, checkpoint_file)
+    if not version:
+        raise ValueError("upgrade requires the original published shopping register")
+    envelope = _json(data)
+    source = envelope.get("program") if isinstance(envelope, dict) else None
+    if not library.valid_program(source) or source["interface_version"] != target["interface_version"]:
+        raise ValueError("the Oda shopping program interface is incompatible with this upgrade")
+    # The source identity in the envelope is untrusted until decrypt authenticates
+    # it together with the file, revision, connection and original key.
+    journal = decrypt({**binding, "program": source}, version, data)
+    prior = journal.get("previous_programs", [])
+    if (journal["retired"] or not isinstance(prior, list)
+            or any(not isinstance(item, str) or not library.HEX.fullmatch(item) for item in prior)
+            or library.digest(encoded(target)) in prior):
+        raise ValueError("a retired Oda shopping register or superseded program cannot be reactivated")
+    if existing is not None and existing["program"] != source:
+        if source != target or library.digest(encoded(existing["program"])) not in prior:
+            raise ValueError("another build already upgraded this register; reopen its winning registration")
+    if existing is None and source != target and version != known["version"]:
+        raise ValueError("use the latest confirmed checkpoint to upgrade from a recovered shopping home")
+
+    with hosted_oda_menu.upgraded_planning_source(journal) as planning_source:
+        if source != target or planning_source != journal["planning_source"]:
+            require_settled(journal)
+            journal["planning_source"] = planning_source
+            if source != target:
+                journal.setdefault("previous_programs", []).append(library.digest(encoded(source)))
+            key_file, fingerprint = recovery_file(state, binding)
+            # CAS also fences older clients racing a new purchase. Preserve the
+            # old local binding until the replacement is independently read back.
+            data = encrypt(binding, version + 1, journal)
+            library.replace_current(state, file_id, version, data, stdin, stdout, limit=MAX_WIRE_BYTES)
+            version += 1
+        else:
+            key_file, fingerprint = recovery_file(state, binding)
+        if witness is None:
+            write_json(marker, ownership_marker(binding))
+        remember(state, binding, journal, version, data)
+    return {**enrollment_receipt(binding, key_file, fingerprint), "status": "library_shopping_upgraded"}
+
+
 def transfer(state, existing, binding, planning_home, stdin, stdout, checkpoint_file):
     """Replace one proven restored v1 register exactly once, then fix the local pins."""
     if (existing.get("file") != binding["file"] or existing.get("connection") != binding["connection"]
@@ -221,7 +293,7 @@ def transfer(state, existing, binding, planning_home, stdin, stdout, checkpoint_
         if existing["program"] != binding["program"] or existing["registration"] != binding["registration"]:
             raise ValueError("use the same original shopping transfer key and installed program")
         binding = existing.copy()
-    version, data = read_for_binding(state, binding["file"], stdin, stdout, checkpoint_file)
+    version, data, _ = read_for_binding(state, binding["file"], stdin, stdout, checkpoint_file)
     if version == 0:
         raise ValueError("transfer requires the witnessed terminal one-product file")
     witness = cart.read_private(state / cart.GENERATION_NAME)

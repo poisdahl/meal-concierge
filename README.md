@@ -233,13 +233,13 @@ For a managed household service, ask the agent that maintains it:
 If your installed build is ahead of the published tag, your agent should
 report the installed commit and available release and leave that build in place.
 
-For a **ChatGPT Dot**, ask it to check the installed commit and settle any active
-shopping before updating. Choose a compatible program release or an explicitly
-approved full commit. An Oda private shopping register stays tied to the build
-that issued its receipts. Moving future shopping requires your approval to
-retire the old register and use a new one. Keep the original file, key,
-checkpoint and build for the old receipts. Mathem and MENY have their own
-update procedures. [Update a Dot household](docs/dots.md#updates-and-troubleshooting)
+For a **ChatGPT Dot**, ask “Update Meal Concierge and keep my menus and
+shopping receipts.” The Dot checks for unfinished shopping before switching
+to a compatible release. With Oda, it upgrades the same private shopping
+file, keeps its recovery key and verifies that earlier receipts still open.
+Keep the key in your approved private storage. If an operation is still
+open, the Dot resumes it on the original build before upgrading.
+[Update a Dot household](docs/dots.md#updates-and-troubleshooting)
 
 To update **both program and collection** on a managed service, replace
 “Do not update the recipe collection” in the update request above with:

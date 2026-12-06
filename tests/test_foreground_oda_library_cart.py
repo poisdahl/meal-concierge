@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -28,22 +29,27 @@ class RegisteredShoppingTests(unittest.TestCase):
     class InstalledHost(foreground_fixture.ForegroundLibraryTests):
         def install_household(self):
             super().install_household()
-            # This lightweight installer fixture normally has an empty venv. Copy the
-            # test environment's real AES-GCM implementation into the verified build.
-            import cryptography
-            import _cffi_backend
-
-            packages, = self.release.glob("venv/lib/python*/site-packages")
-            shutil.copytree(Path(cryptography.__file__).parent, packages / "cryptography",
-                            ignore=shutil.ignore_patterns("__pycache__"))
-            shutil.copy2(_cffi_backend.__file__, packages)
-            self.build = build_identity.create(self.source, self.release, install.PYTHON)
-            install.write_json(self.release / build_identity.MANIFEST, self.build)
+            self.build = self.add_crypto(self.source, self.release)
             manifest = install.bounded_json(self.home / "runtime.json")
             selected = ("source_commit", "source_sha256", "dependencies_sha256",
                         "installed_runtime_sha256", "source_modified", "release_tag")
             install.write_json(self.home / "runtime.json", {**manifest, "runtime_identity":
                                {key: self.build[key] for key in selected}})
+
+        @staticmethod
+        def add_crypto(source, release):
+            # This lightweight installer fixture normally has an empty venv. Copy the
+            # test environment's real AES-GCM implementation into the verified build.
+            import cryptography
+            import _cffi_backend
+
+            packages, = release.glob("venv/lib/python*/site-packages")
+            shutil.copytree(Path(cryptography.__file__).parent, packages / "cryptography",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copy2(_cffi_backend.__file__, packages)
+            identity = build_identity.create(source, release, install.PYTHON)
+            install.write_json(release / build_identity.MANIFEST, identity)
+            return identity
 
     @classmethod
     def setUpClass(cls):
@@ -117,6 +123,94 @@ class RegisteredShoppingTests(unittest.TestCase):
         StateStore(plan.state, settings)
         (plan.state / "recipes.sqlite3").write_bytes(b"")
         return plan
+
+    def next_program_source(self):
+        source = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "source"
+        shutil.copytree(self.host.source, source)
+        with (source / "foreground.py").open("a") as stream:
+            stream.write("\n# Next synthetic release\n")
+        subprocess.run(["git", "-C", source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                        "-c", "commit.gpgsign=false", "commit", "-am", "Next synthetic release"], check=True,
+                       capture_output=True)
+        return source
+
+    def test_prepared_upgrade_keeps_the_original_library_and_recipe_pair_across_installer_updates(self):
+        from hosted_oda import BREAKDOWN_FIELDS, CART_REQUEST
+        from recipes import RecipeStore
+
+        plan = self.planning()
+        # Set up complete managed households, including the installer's original
+        # layout. Only staging dependencies is replaced by an offline fixture.
+        for home in (plan, self.host):
+            settings = install.bounded_json(home.home / "config.json")
+            meta = install.completed_manifest(home.home)
+            meta["paths"]["maintenance"] = str(home.home / "maintenance.json")
+            meta.update(format=1, name="fixture", unit=None, runtime_path=os.defpath)
+            install.write_json(home.home / "runtime.json", meta)
+            if home is self.host:
+                (home.state / "state.json").unlink()
+                StateStore(home.state, settings)
+            (home.state / "recipes.sqlite3").unlink()
+            RecipeStore(home.state / "recipes.sqlite3", settings["household"]).search()
+        receipt = str(uuid.uuid4())
+        frame = self.host.command("call", receipt, body=CART_REQUEST)["hosted_request"]
+        reply = {key: frame[key] for key in ("read_id", "plugin_id", "tool", "arguments")}
+        reply.update(observed_at=datetime.now(timezone.utc).isoformat(),
+                     cart={"groups": [], "productQuantityCount": 0, "totalGrossAmount": "0.00",
+                           "totalBreakdown": dict.fromkeys(BREAKDOWN_FIELDS, "0.00"), "url": "https://oda.com/no/cart/"})
+        self.host.command("complete-hosted", receipt, body=reply)
+        plan.command("oda-recipes-bind", "--hosted-home", self.host.home, "--receipt", receipt, "--enable-recipes")
+        key = self.bind(plan)
+        saved_key = key.read_bytes()
+        menu_request = self.save_menu(plan)
+        checkpoint = self.shopping("checkpoint_planning", planning_home=str(plan.home), **self.receipts)
+        source = self.next_program_source()
+
+        def prepare(home):
+            fixture = test_installed_dots.InstalledDotsTests()
+            fixture.code = home.release.parent
+            with patch.object(install, "SOURCE", source):
+                release, _ = fixture.stage()
+            home.add_crypto(source, release)
+            with patch.object(install, "stage_release", return_value=release):
+                return release, install.prepare_program(home.home, install.completed_manifest(home.home))
+
+        def update(home, preparation):
+            return subprocess.run([sys.executable, "-I", "-B", source / "install.py", "update", "--home", home.home,
+                                   "--prepared-program", preparation["prepared_program"]], capture_output=True, text=True,
+                                  cwd=home.home, env={**os.environ, "HERMES_HOME": str(home.home / "hermes")}, timeout=60)
+
+        release, prepared = prepare(self.host)
+        refused = update(self.host, prepared)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("register upgrade", refused.stderr)
+        self.assertEqual((self.host.release.parent / "current").resolve(), self.host.release)
+        self.assertFalse((self.host.home / "pending-install.json").exists())
+        plan_release, plan_prepared = prepare(plan)
+        updated = update(plan, plan_prepared)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        plan.release = plan_release
+        self.host.release = release
+        argv = prepared["library_shopping_upgrade_argv"]
+        self.assertEqual(argv[:6], [str(release / "venv/bin/python"), "-I", "-B", str(release / "foreground.py"),
+                                    "--home", str(self.host.home)])
+        # Staging this candidate cannot expose its cart or recipe commands.
+        self.assertFalse(self.host.command("tools", code=1)["ok"])
+        upgraded, frames = self.host.library_command(*argv[6:])
+        self.assertEqual(frames, ["read_current_library_file", "replace_library_file", "read_current_library_file"])
+        self.assertEqual(upgraded["status"], "library_shopping_upgraded")
+        self.assertEqual(Path(upgraded["registration_file"]), key)
+        self.assertEqual(key.read_bytes(), saved_key)
+        updated = update(self.host, prepared)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertEqual(self.host.command("tools")["menu_shopping_command"], "library-shopping")
+        pair = plan.command("tools")["oda_recipe_source"]
+        self.assertEqual((pair["status"], pair["request_id"]), ("verified", receipt))
+        self.assertEqual(pair["shopping"]["menu_shopping_command"], "library-shopping")
+        historical = self.shopping("status")
+        self.assertEqual(historical["checkpoint_sha256"], checkpoint["checkpoint_sha256"])
+        self.operation = str(uuid.uuid4())
+        self.assertEqual(self.shopping("begin_menu", **menu_request)["status"], "menu_search")
 
     def save_menu(self, plan, portions=2, *, previous=None, week=41, include_tomatoes=False, main_ingredient=None):
         def call(operation, action, *, identifier=None, **fields):

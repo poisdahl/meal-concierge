@@ -129,8 +129,8 @@ def shopping_commands(command, *, menu):
     return commands
 
 
-def library_shopping_discovery(state):
-    from dots_onboarding import ODA_FIRST_SHOPPING_SETUP, ODA_LIBRARY_WITHOUT_MENU
+def library_shopping_discovery(state, build=None):
+    from dots_onboarding import ODA_FIRST_SHOPPING_SETUP, ODA_LIBRARY_UPGRADE, ODA_LIBRARY_WITHOUT_MENU
     from hosted_oda_cart import GENERATION_NAME, LIBRARY_BINDING, read_private
     import hosted_oda_library
     import hosted_oda_library_cart as shopping
@@ -173,6 +173,12 @@ def library_shopping_discovery(state):
             return {"library_shopping_setup": "library-shopping-bind", "library_shopping_interrupted": True}
         if not os.path.lexists(marker):
             return recovery
+        if build is not None and binding["program"] != shopping.program_identity(build):
+            if binding["retired"]:
+                return {"library_shopping_retired": True,
+                        "cart_write_unavailable": "Open historical receipts on the original published build."}
+            return {"cart_write_unavailable": ODA_LIBRARY_UPGRADE,
+                    "library_shopping_upgrade": "library-shopping-upgrade"}
         discovered = {"library_shopping_command": "library-shopping", "library_shopping_retired": binding["retired"],
                       "planning_source_bound": binding["planning_source_bound"]}
         if not binding["retired"]:
@@ -195,14 +201,14 @@ def library_shopping_discovery(state):
     return discovered
 
 
-def hosted_shopping_discovery(state):
+def hosted_shopping_discovery(state, build=None):
     from hosted_oda_cart import GENERATION_NAME, LIBRARY_BINDING, in_dot_workspace, read_private
 
     workspace = in_dot_workspace(state) and not os.path.lexists(state / LIBRARY_BINDING)
     if workspace and os.path.lexists(state / GENERATION_NAME):
         witness = read_private(state / GENERATION_NAME)
         workspace = isinstance(witness, dict) and witness.keys() == {"key", "write_generation"}
-    return shopping_commands("hosted-cart", menu=True) if workspace else library_shopping_discovery(state)
+    return shopping_commands("hosted-cart", menu=True) if workspace else library_shopping_discovery(state, build)
 
 
 def receipt_directory(state, *, create=False):
@@ -562,8 +568,11 @@ def execute(options):
                    wait_seconds=15 if planning_call else 0):
         meta = install.completed_manifest(home)
         code_root = Path(meta["code_root"])
+        selected = Path(meta["release"])
+        prepared = options.action == "library-shopping-upgrade" and options.prepared_program is not None
+        runner = install.read_program_preparation(home, meta, options.prepared_program) if prepared else selected
         if (meta["manager"] != "external" or meta["home"] != str(home)
-                or Path(meta["release"]).resolve() != SOURCE or (code_root / "current").resolve() != SOURCE
+                or (code_root / "current").resolve() != selected.resolve() or runner.resolve() != SOURCE
                 or Path(sys.prefix).resolve() != SOURCE / "venv"):
             raise ValueError("use the selected external installation's current foreground runner and private home")
         if install.bounded_json(code_root / "owner.json").get("home") != str(home):
@@ -572,7 +581,7 @@ def execute(options):
         import service
 
         build = service.BUILD_IDENTITY
-        expected = meta.get("runtime_identity")
+        expected = install.candidate_identity(runner) if prepared else meta.get("runtime_identity")
         if (build.get("identity_status") != "recorded" or not expected
                 or any(build.get(key) != value for key, value in expected.items())):
             raise ValueError("running build failed installed runtime verification; inspect the original installation")
@@ -621,7 +630,8 @@ def execute(options):
                             "the same bind with its original home and cart read receipt."}, 1
             if options.action == "receipt":
                 return receipt_view(read_receipt(directory, options.request_id), options.request_id)
-            if options.action in {"library-bind", "library-cart", "library-shopping-bind", "library-shopping"}:
+            if options.action in {"library-bind", "library-cart", "library-shopping-bind", "library-shopping-upgrade",
+                                  "library-shopping"}:
                 if plugin is None:
                     raise ValueError("the Library cart requires the original hosted Oda installation")
                 import hosted_oda_library
@@ -629,6 +639,11 @@ def execute(options):
                     hosted_oda_library.build_identity(build)
                     return hosted_oda_library.bind(state, options.library_file_id, options.registration, plugin,
                                                    sys.stdin.buffer, sys.stdout), 0
+                if options.action == "library-shopping-upgrade":
+                    import hosted_oda_library_cart
+                    return hosted_oda_library_cart.upgrade(
+                        state, options.library_file_id, library_registration(options.registration_file), plugin, build,
+                        sys.stdin.buffer, sys.stdout, checkpoint_file=options.checkpoint_file), 0
                 if options.action == "library-shopping-bind":
                     import hosted_oda_library_cart
                     if options.transfer_one_product and options.registration_file is None:
@@ -655,7 +670,7 @@ def execute(options):
                                   "transport": "hosted_mcp", "plugin_id": plugin, "operations": sorted(ODA_TOOLS),
                                   **{f"{op}_actions": sorted(actions) for op, actions in ODA_TOOLS.items()},
                                   "guides": guides, "skill": str(SOURCE / "skill/SKILL.md")}
-                    shopping = hosted_shopping_discovery(state)
+                    shopping = hosted_shopping_discovery(state, build)
                     if shopping.get("cart_write_command") != "hosted-cart":
                         discovered["orders_actions"].remove("change_handoff")
                     discovered.update(shopping)
@@ -766,6 +781,11 @@ def main():
     shopping_bind.add_argument("--planning-home", help="exact absolute home of a separate store-free planning installation")
     shopping_bind.add_argument("--transfer-one-product", action="store_true",
                                help="explicitly transfer this eligible one-product register using a separately kept new key file")
+    upgrade = subparsers.add_parser("library-shopping-upgrade", help="keep the original settled Oda register on this build")
+    upgrade.add_argument("--prepared-program", help="run this exact prepared candidate before selecting it in the original home")
+    upgrade.add_argument("library_file_id", nargs="?", help="original private file ID (remembered in the original home)")
+    upgrade.add_argument("--registration-file", type=Path, help="original private key file for recovery in new scratch")
+    upgrade.add_argument("--checkpoint-file", type=Path, help="last confirmed library_checkpoint for recovery in new scratch")
     shopping = subparsers.add_parser("library-shopping", help="run an ordinary hosted Oda action with its registered Library file")
     shopping.add_argument("request_id", type=request_id)
     shopping.add_argument("--input", required=True, type=Path, help="private JSON file containing the ordinary hosted-cart action")
