@@ -306,7 +306,15 @@ the owner asks you to press the approved merchant button. Check each fresh
 one-time permit immediately before clicking. If the gateway needs its own
 phone request, verify the owner-bound recipient privately and use its separate
 permit. An addition requires the exact incremental Vipps amount. The owner
-confirms payment on their phone. Resolve the original attempt before another
+confirms payment on their phone. For a private browser handoff, ask the owner
+to select **Return control** and send **Ferdig** (Done) in chat if the Dot still
+shows **Waiting for you**. Resume immediately when control returns. For a new
+Vipps order, call `recheck_checkout` on the original operation, supplying the
+original Oda confirmation if the order is still unlinked. Save the merchant
+readback with `observe_checkout_order`
+before a planned cancellation. Use the signed-in receipt and fresh app reads as
+evidence. Follow **Dot-initiated Vipps** for a cancellation already performed
+and for recording the verified cancellation. Resolve the original attempt before another
 checkout. A historical receipt grants no action.
 
 Before staging approved packages, verify eligibility for the exact order.

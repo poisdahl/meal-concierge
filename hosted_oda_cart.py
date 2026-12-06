@@ -879,6 +879,16 @@ def status_view(record):
             result["checkout_review"] = {field: review[field] for field in (
                 "url", "delivery", "products", "amounts", "payable_ore", "payment_method", "masked_card", "control",
                 "maximum_payable_ore", "order_id", "revised_total_ore") if field in review}
+            if (review.get("payment_method") == "vipps" and "addition" not in delivery
+                    and "vipps_retry" not in record.get("frame", {})
+                    and record["status"] in {"checkout_dispatched", "checkout_owner_pending", "checkout_readback"}):
+                result["checkout_followup"] = (
+                    "For private browser takeover, tell the owner to select Return control and, if the Dot still "
+                    "shows Waiting for you, send 'Ferdig' (Done). Resume as soon as control returns. "
+                    "On this operation, use recheck_checkout with the original Oda confirmation if unlinked, then "
+                    "observe_checkout_order with the signed-in receipt and fresh app reads. Record the merchant "
+                    "evidence before a planned cancellation. A chat reply or phone approval is not a receipt. "
+                    "If already cancelled, reconcile that same order without repeating checkout or cancellation.")
             if "result" in checkout:
                 result["checkout_order"] = checkout["result"]
             if record["status"] == "checkout_not_submitted":

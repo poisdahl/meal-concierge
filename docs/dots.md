@@ -932,7 +932,27 @@ acknowledgement with `observe_vipps_phone_request`, its `frame_id`,
 `clicked_at`, `observed_at`, `request_confirmation_visible` and
 `recipient_verified`. Tell the owner to confirm on their phone only after
 there is evidence a request was sent. The phone notification is not an
-order receipt. After private approval, reconcile the original attempt.
+order receipt.
+
+When handing over the browser, tell the owner: “After approving on your phone,
+select **Return control**. If this chat still shows **Waiting for you**, send
+**Ferdig** (Done).” If the Dot can already continue, resume immediately. Treat
+the reply as a signal to check the original attempt. Keep the same checkout
+and do not repeat the merchant or phone submission.
+
+For a new order, capture the original Oda confirmation as soon as the shop
+returns. On the original checkout UUID, call `recheck_checkout` with the
+observed confirmation if the order is not yet linked. Never reconstruct the
+confirmation from order history. Complete the emitted
+address, order and tracking reads plus the signed-in receipt and submit
+`observe_checkout_order`. Check the returned `checkout_order` for the expected
+order, amount, tracking and observed payment label. Report only what Oda shows.
+Before an agreed cancellation, record this evidence while the active receipt
+is still visible. The observation can be saved while the checkout is still
+in `checkout_readback` awaiting permit expiry. If the receipt is incomplete,
+retain the evidence you have and honor the authorized cancellation deadline
+once the exact order and cancellation terms are verified.
+
 For an addition, `recheck_checkout` returns reads for the known original
 order and `observe_checkout_order` also requires full signed-in receipt
 `rows` in the `browser` object. Verify the revised total and contents on
@@ -942,7 +962,12 @@ order does not establish payment for the addition.
 For an already approved cancellation, read the exact linked order and its
 tracking and use the signed-in merchant receipt's cancellation control when
 the terms match the owner's approval. Recheck the same receipt and tracking
-afterward. When a phone request may still be outstanding, the inactive order
+afterward. If the order is already cancelled, skip the merchant cancellation
+and reconcile the observed outcome. For a terminal purchase in the private
+Library register, save the cancelled tracking separately using the
+[ordinary register's order eligibility read](#ordinary-oda-shopping-with-a-private-library-file).
+For a checkout still awaiting readback, continue on the original checkout UUID.
+When a phone request may still be outstanding, the inactive order
 alone does not establish its end. Keep the pending journal until the original
 gateway is known to have ended or the owner reports no pending bank action.
 For an inactive linked order, `observe_checkout_order` can include the same
