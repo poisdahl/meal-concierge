@@ -1669,10 +1669,12 @@ For a never-used register, verify its enrollment and checkpoint.
 
 1. Use the **target checkout's installer**. If the register uses a separate
    planning household, update that planning home in place first. Keep the
-   original home, household and planning records. Complete the register
-   upgrade before updating planning a second time. The installer keeps the
-   immediately preceding planning manifest to verify this transition. If
-   that evidence is missing, recover the original planning records.
+   original home, household and planning records. The installer records
+   continuity across in-place updates of this planning home. It can also
+   verify an unchanged planning checkpoint against the saved menu and its
+   original receipts, or verify a direct update from the previous installation
+   recorded for rollback. If the original household cannot be verified,
+   recover its private planning records before switching the register.
 2. Run `prepare-program` for the original hosted Oda home. Run the
    `library-shopping-upgrade` command returned by that preparation with the
    Dot's private Library transport. The retained home can supply its own
@@ -1697,7 +1699,9 @@ For a never-used register, verify its enrollment and checkpoint.
 
 If the file, key or checkpoint cannot be verified, recover the missing
 original before continuing. Retirement permanently closes a register for
-writes. Use it only when the owner explicitly chooses a different file.
+writes. If the owner explicitly chooses to replace the file, settle and
+retire the original on its issuing build and retain its key, checkpoint and
+build for historical reads. Enroll the new file separately.
 [Private Oda shopping and recovery](#ordinary-oda-shopping-with-a-private-library-file)
 
 For a same-home update, select a published stable program tag and resolve it to its full commit.

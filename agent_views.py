@@ -994,6 +994,12 @@ def _recipe_view(action: str, result: dict[str, Any], offset: int, limit: int, s
     view = {"projection": "agent", "operation": "recipes", "action": action}
     if action == "detail" and result.get("status") in {"host_page_required", "storage_decision_required"}:
         return {**view, **_fields(result, ("status", "discovery_ref", "url", "title", "persisted", "next"))}
+    if action == "detail" and "catalog_discovery_ref" in result:
+        view["catalog_discovery_ref"] = result["catalog_discovery_ref"]
+        context = result["import_report"]["source_context"]
+        view["source_context"] = _fields(context, ("kind", "source_mode", "attribution_status"))
+        view["capabilities"] = _fields(result["capabilities"], ("recipe_detail", "native_portion_selection",
+                                                                "native_cart_expansion"))
     view.update(_fields(result, ("discovery_ref", "recipe_digest", "source_identity", "suggested_status",
                                  "personal_entry_created", "persisted", "cache", "readiness")))
     recipe = result.get("recipe")

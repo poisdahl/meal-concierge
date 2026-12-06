@@ -295,20 +295,35 @@ class DotsOdaRecipesTests(unittest.TestCase):
                                 response_view="agent")["result"]
             self.assertEqual(missing["status"], "storage_decision_required")
             self.assertFalse(missing["persisted"])
-            detail = self.call("recipes", "detail", discovery_ref=ref, transcript=transcript,
-                               storage_decision=decision)["result"]
-        self.assertNotEqual(detail["discovery_ref"], ref)
+            request = {"operation": "recipes", "action": "detail", "discovery_ref": ref,
+                       "transcript": transcript, "storage_decision": decision}
+            shown = self.execute(self.plan, self.plan_release, "call", request)["result"]
+            detail = self.execute(self.plan, self.plan_release, "call", {**request, "response_view": "full"})["result"]
+        self.assertEqual(shown["projection"], "agent")
+        self.assertEqual(shown["catalog_discovery_ref"], ref)
+        self.assertNotEqual(shown["discovery_ref"], ref)
+        self.assertEqual(shown["discovery_ref"], detail["discovery_ref"])
+        self.assertEqual(shown["source"]["original"]["url"], required["url"])
+        self.assertEqual(shown["source_context"], {"kind": "host_web_transcript", "source_mode": "host_transcript",
+                                                   "attribution_status": "declared"})
+        self.assertEqual(shown["capabilities"], {"recipe_detail": "host_read_publisher_page",
+                                                 "native_portion_selection": False, "native_cart_expansion": False})
+        self.assertTrue(shown["readiness"]["scaling_ready"])
+        self.assertEqual(shown["original_portions"], 4)
+        ingredient = shown["ingredients"]["items"][0]
+        self.assertEqual(ingredient["display_amount"], "200 g")
+        self.assertNotIn("_store_product_hint", ingredient)
         recipe = detail["recipe"]
         self.assertEqual(recipe["source_provider"], "oda")
         self.assertEqual(recipe["source"]["kind"], "host_web_transcript")
         self.assertIsNone(recipe["source"]["url"])
         self.assertEqual(recipe["source"]["original"]["url"], required["url"])
         self.assertEqual((recipe["portions"], recipe["portions_evidence"]["basis"]), (4, "source"))
-        self.assertFalse(recipe["ingredients"][0].get("store_product_hints"))
+        self.assertNotIn("_store_product_hint", recipe["ingredients"][0])
         self.assertEqual(recipe["rights"]["storage_decision"], decision)
         self.assertEqual(detail["import_report"]["source_context"]["attribution_status"], "declared")
         plan = self.call("menu", "plan", planner_input={"selection_mode": "agent", "days": [1], "portions": 2,
-                         "candidates": [{"discovery_ref": detail["discovery_ref"]}]})["result"]["plan"]
+                         "candidates": [{"discovery_ref": shown["discovery_ref"]}]})["result"]["plan"]
         self.assertEqual(plan["status"], "planned", plan)
         self.call("menu", "save", planner_ref=plan["save_ref"])
         items = self.call("shopping_list", "get")["result"]["items"]

@@ -124,9 +124,9 @@ class RegisteredShoppingTests(unittest.TestCase):
         (plan.state / "recipes.sqlite3").write_bytes(b"")
         return plan
 
-    def next_program_source(self):
+    def next_program_source(self, base=None):
         source = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "source"
-        shutil.copytree(self.host.source, source)
+        shutil.copytree(base or self.host.source, source)
         with (source / "foreground.py").open("a") as stream:
             stream.write("\n# Next synthetic release\n")
         subprocess.run(["git", "-C", source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
@@ -134,11 +134,9 @@ class RegisteredShoppingTests(unittest.TestCase):
                        capture_output=True)
         return source
 
-    def test_prepared_upgrade_keeps_the_original_library_and_recipe_pair_across_installer_updates(self):
-        from hosted_oda import BREAKDOWN_FIELDS, CART_REQUEST
+    def configure_managed_homes(self, plan):
         from recipes import RecipeStore
 
-        plan = self.planning()
         # Set up complete managed households, including the installer's original
         # layout. Only staging dependencies is replaced by an offline fixture.
         for home in (plan, self.host):
@@ -152,6 +150,52 @@ class RegisteredShoppingTests(unittest.TestCase):
                 StateStore(home.state, settings)
             (home.state / "recipes.sqlite3").unlink()
             RecipeStore(home.state / "recipes.sqlite3", settings["household"]).search()
+
+    def prepare_update(self, home, source):
+        fixture = test_installed_dots.InstalledDotsTests()
+        fixture.code = home.release.parent
+        with patch.object(install, "SOURCE", source):
+            release, _ = fixture.stage()
+        home.add_crypto(source, release)
+        with patch.object(install, "stage_release", return_value=release):
+            return release, install.prepare_program(home.home, install.completed_manifest(home.home))
+
+    def apply_update(self, home, source, preparation):
+        return subprocess.run([sys.executable, "-I", "-B", source / "install.py", "update", "--home", home.home,
+                               "--prepared-program", preparation["prepared_program"]], capture_output=True, text=True,
+                              cwd=home.home, env={**os.environ, "HERMES_HOME": str(home.home / "hermes")}, timeout=60)
+
+    def test_two_planning_updates_recover_a_register_enrolled_before_portable_checkpoints(self):
+        plan = self.planning()
+        self.configure_managed_homes(plan)
+        key = self.bind(plan)
+        menu_request = self.save_menu(plan)
+        first = self.next_program_source()
+        second = self.next_program_source(first)
+        for source in (first, second):
+            release, prepared = self.prepare_update(plan, source)
+            updated = self.apply_update(plan, source, prepared)
+            self.assertEqual(updated.returncode, 0, updated.stderr)
+            plan.release = release
+        # The most recent rollback artifact cannot witness the original source,
+        # and an otherwise successful update need not arm rollback at all.
+        (plan.home / "rollback.json").unlink(missing_ok=True)
+        self.host.release, prepared = self.prepare_update(self.host, second)
+        result, _ = self.host.library_command(*prepared["library_shopping_upgrade_argv"][6:])
+        self.assertEqual(Path(result["registration_file"]), key)
+        self.assertEqual(result["planning_checkpoint_next"]["action"], "checkpoint_planning")
+        updated = self.apply_update(self.host, second, prepared)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.operation = str(uuid.uuid4())
+        quote = self.shopping("begin_menu", **menu_request)
+        self.assertEqual(quote["status"], "menu_search")
+        self.assertFalse(quote["dispatch"])
+
+    def test_prepared_upgrade_keeps_the_original_library_and_recipe_pair_across_installer_updates(self):
+        from hosted_oda import BREAKDOWN_FIELDS, CART_REQUEST
+
+        plan = self.planning()
+        self.configure_managed_homes(plan)
         receipt = str(uuid.uuid4())
         frame = self.host.command("call", receipt, body=CART_REQUEST)["hosted_request"]
         reply = {key: frame[key] for key in ("read_id", "plugin_id", "tool", "arguments")}
@@ -166,30 +210,21 @@ class RegisteredShoppingTests(unittest.TestCase):
         checkpoint = self.shopping("checkpoint_planning", planning_home=str(plan.home), **self.receipts)
         source = self.next_program_source()
 
-        def prepare(home):
-            fixture = test_installed_dots.InstalledDotsTests()
-            fixture.code = home.release.parent
-            with patch.object(install, "SOURCE", source):
-                release, _ = fixture.stage()
-            home.add_crypto(source, release)
-            with patch.object(install, "stage_release", return_value=release):
-                return release, install.prepare_program(home.home, install.completed_manifest(home.home))
-
-        def update(home, preparation):
-            return subprocess.run([sys.executable, "-I", "-B", source / "install.py", "update", "--home", home.home,
-                                   "--prepared-program", preparation["prepared_program"]], capture_output=True, text=True,
-                                  cwd=home.home, env={**os.environ, "HERMES_HOME": str(home.home / "hermes")}, timeout=60)
-
-        release, prepared = prepare(self.host)
-        refused = update(self.host, prepared)
+        release, prepared = self.prepare_update(self.host, source)
+        refused = self.apply_update(self.host, source, prepared)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("register upgrade", refused.stderr)
         self.assertEqual((self.host.release.parent / "current").resolve(), self.host.release)
         self.assertFalse((self.host.home / "pending-install.json").exists())
-        plan_release, plan_prepared = prepare(plan)
-        updated = update(plan, plan_prepared)
+        plan_release, plan_prepared = self.prepare_update(plan, source)
+        updated = self.apply_update(plan, source, plan_prepared)
         self.assertEqual(updated.returncode, 0, updated.stderr)
         plan.release = plan_release
+        # Older installations may have lost their updater evidence. The encrypted
+        # portable proof must independently authenticate this exact restored data.
+        (plan.home / "rollback.json").unlink(missing_ok=True)
+        history_file, = plan.home.glob(".dots-planning-programs-*.json")
+        history_file.unlink()
         self.host.release = release
         argv = prepared["library_shopping_upgrade_argv"]
         self.assertEqual(argv[:6], [str(release / "venv/bin/python"), "-I", "-B", str(release / "foreground.py"),
@@ -201,7 +236,7 @@ class RegisteredShoppingTests(unittest.TestCase):
         self.assertEqual(upgraded["status"], "library_shopping_upgraded")
         self.assertEqual(Path(upgraded["registration_file"]), key)
         self.assertEqual(key.read_bytes(), saved_key)
-        updated = update(self.host, prepared)
+        updated = self.apply_update(self.host, source, prepared)
         self.assertEqual(updated.returncode, 0, updated.stderr)
         self.assertEqual(self.host.command("tools")["menu_shopping_command"], "library-shopping")
         pair = plan.command("tools")["oda_recipe_source"]

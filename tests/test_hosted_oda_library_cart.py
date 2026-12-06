@@ -196,8 +196,11 @@ class OrdinaryLibraryTests(unittest.TestCase):
         meta = {**previous, "previous_release": previous["release"], "release": str(candidate), "runtime_identity": target}
         shopping.write_json(menu.home / "runtime.json", meta)
         receipt = {"status": "armed", "release": str(candidate), "previous_manifest": previous}
-        shopping.write_json(menu.home / "rollback.json", {**receipt, "previous_manifest": {**previous, "name": "another"}})
         original = self.current.copy()
+        with self.assertRaisesRegex(ValueError, "recover its installer records"):
+            self.upgrade(build=target)
+        self.assertEqual(self.current, original)
+        shopping.write_json(menu.home / "rollback.json", {**receipt, "previous_manifest": {**previous, "name": "another"}})
         with self.assertRaisesRegex(ValueError, "original enrolled"):
             self.upgrade(build=target)
         self.assertEqual(self.current, original)

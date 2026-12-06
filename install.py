@@ -947,6 +947,122 @@ def program_baseline(meta):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def dots_planning_ledger(meta):
+    """Recognize a selected foreground planning installation by its private ready ledger."""
+    if not meta or meta.get('manager') != 'external' or meta.get('hosted_oda_plugin'):
+        return None
+    home, root = Path(meta['home']), Path(meta['code_root'])
+    state, config = (Path(meta['paths'][key]) for key in ('state', 'config'))
+    if (not state.is_relative_to(home) or not config.is_relative_to(home)
+            or not os.path.lexists(state / '.foreground-receipts.json')):
+        return None
+    from foreground import original_path
+    from hosted_oda_menu import ready_menu_ledger
+
+    try:
+        if (home != home.resolve(strict=True) or root != root.resolve(strict=True)
+                or state != state.resolve(strict=True) or config != config.resolve(strict=True)
+                or Path(meta['release']).parent != root or (root / 'current').resolve() != Path(meta['release'])
+                or bounded_json(root / 'owner.json').get('home') != str(home)):
+            return None
+        original_path(home, directory=True)
+        original_path(state, directory=True)
+        original_path(config)
+        if configured_provider(bounded_json(config)) == 'none':
+            return ready_menu_ledger(meta)[1]
+    except (OSError, ValueError, RuntimeError, argparse.ArgumentTypeError):
+        # An incomplete foreground enrollment cannot witness a program transition.
+        return None
+    return None
+
+
+def previous_dots_planning_ledger(previous):
+    ledger = dots_planning_ledger(previous)
+    if ledger:
+        # Anchor the actual predecessor bytes before they cease to be selected.
+        try:
+            verified = candidate_identity(Path(previous['release']))
+        except (OSError, RuntimeError, ValueError):
+            return None
+        declared = previous.get('runtime_identity') or {}
+        if ('source_sha256' in declared and 'installed_runtime_sha256' in declared
+                and all(verified.get(key) == value for key, value in declared.items())):
+            return ledger
+    return None
+
+
+def dots_planning_programs(meta, ledger):
+    from foreground import original_path
+
+    path = Path(meta['home']) / f'.dots-planning-programs-{ledger}.json'
+    if not os.path.lexists(path):
+        return path, {}
+    original_path(path)
+    receipt = bounded_json(path, 8 * 1024 * 1024)
+    if (not isinstance(receipt, dict) or receipt.get('format') != 1 or receipt.get('ledger') != ledger
+            or not isinstance(receipt.get('programs'), dict)):
+        raise RuntimeError('recover the original private Dots planning program history')
+    return path, receipt['programs']
+
+
+def has_dots_planning_lineage(meta, source_baseline):
+    ledger = dots_planning_ledger(meta)
+    if not ledger:
+        return False
+    _, programs = dots_planning_programs(meta, ledger)
+    original = programs.get(source_baseline)
+    return (isinstance(original, str) and re.fullmatch(r'[0-9a-f]{64}', original) is not None
+            and programs.get(program_baseline(meta)) == original)
+
+
+def prior_dots_rollback_baseline(current):
+    """Keep a proven transition made before Dots program history was available."""
+    from foreground import original_path
+    from runtime_rollback import content_hash
+
+    receipt_path = Path(current['home']) / 'rollback.json'
+    if not os.path.lexists(receipt_path):
+        return None
+    try:
+        original_path(receipt_path)
+        receipt = bounded_json(receipt_path, 32 * 1024 * 1024)
+        previous = receipt['previous_manifest']
+        if (receipt['format'] != 1 or receipt['status'] != 'armed' or receipt['release'] != current['release']
+                or previous['release'] != current.get('previous_release')
+                or any(previous[k] != current[k] for k in ('home', 'code_root', 'paths', 'manager'))):
+            return None
+        state = Path(current['paths']['state'])
+        for name in ('.foreground-receipts.json', 'foreground-calls/ledger.json'):
+            if receipt['before'].get(name) != receipt['after'].get(name) or receipt['after'].get(name) != content_hash(state / name):
+                return None
+        return program_baseline(previous)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        return None
+
+
+def record_dots_planning_update(operation, current):
+    # Stored outside the mutable state and rollback files. A verified rollback
+    # selects a previously witnessed member without erasing its later branch.
+    ledger = operation.get('dots_planning_ledger')
+    if not ledger or dots_planning_ledger(current) != ledger:
+        return
+    previous = operation['previous_manifest']
+    if (any(previous[key] != current[key] for key in ('home', 'code_root', 'manager'))
+            or any(previous['paths'][key] != current['paths'][key] for key in ('state', 'config', 'socket'))):
+        raise RuntimeError('the original Dots planning installation changed during update')
+    prior, target = program_baseline(previous), program_baseline(current)
+    path, programs = dots_planning_programs(current, ledger)
+    ancestor = operation.get('dots_planning_ancestor', prior)
+    lineage = programs.get(ancestor, programs.get(prior, ancestor))
+    if (not isinstance(lineage, str) or not re.fullmatch(r'[0-9a-f]{64}', lineage)
+            or programs.get(prior, lineage) != lineage
+            or programs.get(target, lineage) != lineage):
+        raise RuntimeError('conflicting Dots planning program history; preserve the original records')
+    members = {ancestor: lineage, prior: lineage, target: lineage}
+    if any(programs.get(member) != lineage for member in members):
+        write_json(path, {'format': 1, 'ledger': ledger, 'programs': {**programs, **members}})
+
+
 def candidate_identity(release):
     from build_identity import create, read, verify_release_layout
     verify_release_layout(release)
@@ -1007,7 +1123,11 @@ def prepare_program(home, meta, uv_binary=None):
         binding_path = Path(meta['paths']['state']) / LIBRARY_BINDING
         if os.path.lexists(binding_path):
             binding = read_private(binding_path)
-            if binding.get('format') == FORMAT and binding.get('retired') is False:
+            if binding.get('format') == FORMAT and binding.get('retired') is False and binding.get('version') == 0:
+                next_step = ('Finish the interrupted library-shopping-bind in the original selected hosted home '
+                             'with its original private Library file and enrollment options. After confirming '
+                             'the first published revision, rerun prepare-program for the register upgrade.')
+            elif binding.get('format') == FORMAT and binding.get('retired') is False:
                 shopping_upgrade['library_shopping_upgrade_argv'] = [
                     str(release / 'venv/bin/python'), '-I', '-B', str(release / 'foreground.py'),
                     '--home', str(home), 'library-shopping-upgrade', '--prepared-program', identifier]
@@ -1832,6 +1952,7 @@ def publish(meta, path, home, settings, uv_binary=None, prepared_release=None):
             if bounded_json(path) != operation['published_manifest'] or (code / 'current').resolve() != release.resolve():
                 raise RuntimeError('interrupted publication no longer matches the selected runtime')
             activate_checkout_journal()
+            record_dots_planning_update(operation, operation['published_manifest'])
             maintenance.unlink(missing_ok=True)
             pending.unlink()
             return
@@ -1866,6 +1987,12 @@ def publish(meta, path, home, settings, uv_binary=None, prepared_release=None):
                          'backup': str(destination) if destination else None,
                          'preimage_sha256': preimage_fingerprint(destination) if destination else None,
                          'before_state_sha256': state_fingerprint(destination / 'state') if destination else None}
+            ledger = previous_dots_planning_ledger(previous)
+            if ledger:
+                operation['dots_planning_ledger'] = ledger
+                ancestor = prior_dots_rollback_baseline(previous)
+                if ancestor:
+                    operation['dots_planning_ancestor'] = ancestor
             prior_pending = {**meta, 'initial_config': settings, 'update_operation': operation}
             write_json(pending, prior_pending)
         if operation['phase'] not in {'prepared', 'migrated'}:
@@ -1909,6 +2036,7 @@ def publish(meta, path, home, settings, uv_binary=None, prepared_release=None):
             meta['runtime_identity'] = {key: build[key] for key in ('source_sha256', 'installed_runtime_sha256',
                                         'dependencies_sha256', 'source_commit', 'release_tag', 'source_modified') if key in build}
         write_json(path, meta)
+        record_dots_planning_update(operation, meta)
         operation.update(phase='published', published_manifest=meta)
         write_json(pending, prior_pending)
         maintenance.unlink()
