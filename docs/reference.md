@@ -1165,7 +1165,8 @@ Discovery action `detail` resolves an exact retailer `discovery_ref` on its
 public recipe page. The managed MENY adapter tries a bounded public read first
 and uses its dedicated browser if the read or source validation fails. Oda and
 Mathem use the structured recipe on the exact publisher page. The service
-validates the source identity and returns a new immutable normalized snapshot. Ordinary scaling/product matching uses its stated base
+checks the source identity on whichever read succeeds before returning a new
+immutable normalized snapshot. Ordinary scaling/product matching uses its stated base
 quantities; native portion/product/cart shortcuts remain unsupported. Private
 snapshots do not create bank entries or favorites. A direct menu may reference
 one with `{"discovery_ref": "...", "portions": 4}`.

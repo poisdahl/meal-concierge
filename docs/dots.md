@@ -155,8 +155,9 @@ Follow
 and complete a fresh read through the installed runner. Keep the planning
 home, recipes and menu. The connected app can verify access with a cart read.
 Before changing the cart or checking out, verify the same account
-and cart in the Dot's cloud browser. On scratch, reopen the cart's existing
-ordinary shopping register or enroll one for that shopping request. If setup stops, identify the missing
+and cart in the Dot's cloud browser. For shopping on scratch, reopen the
+ordinary shopping register for that cart before the first write. If the cart
+has no register, enroll it once and retain its private file and key. If setup stops, identify the missing
 connection, sign-in or private storage step. Resume the saved plan after it
 succeeds. [Oda connection guide](https://oda.com/mcp)
 
@@ -1753,7 +1754,7 @@ through the Dot’s Scheduled view. Shell background execution is not a schedule
 
 > Update Meal Concierge on this Dot to the latest compatible stable program release.
 > Check the original household and any active shopping before switching builds.
-> Preserve my menus, keys and receipts. Reopen a previous receipt if I have one and verify the store connection.
+> Preserve my menus, keys and receipts. Verify the store connection and reopen a previous receipt if I have one.
 
 For a hosted Oda home using `library-shopping`, a compatible update keeps the
 original private Library file, recovery key and receipt history. Keep the latest

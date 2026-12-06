@@ -204,6 +204,7 @@ as it was. To cancel an eligible Mathem order, ask the Dot to review it. It show
 the order, delivery and total, asks for confirmation, and checks the outcome
 with Mathem.
 For other changes to an existing order, use Mathem directly.
+
 Bank and phone approvals stay private.
 If an order, payment or cancellation result is unclear, check the original attempt
 before trying again.
@@ -274,7 +275,8 @@ To verify an existing installation without updating it, ask:
 
 > Which Meal Concierge release are you running? On a Dot, check `tools.build` in
 > the foreground runner. On a managed service, check `status.build`. Report the
-> tag and commit, including any local changes or unknown release identity.
+> tag and commit. Say if the build has local changes or the release is unknown.
+> Do not update anything.
 
 To check for updates, ask:
 
