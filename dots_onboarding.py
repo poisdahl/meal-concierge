@@ -49,12 +49,14 @@ ODA_LIBRARY_PENDING = (
 )
 ODA_LIBRARY_RECOVERY = ODA_LIBRARY_PENDING + (
     " For a confirmed published v2 shopping file, use a clean hosted Oda home on writable scratch with "
-    "the build and attached Oda connection that published the v2 register. Run library-shopping-bind FILE_ID "
+    "the build that last enrolled or upgraded this file and the same attached Oda connection. Run library-shopping-bind FILE_ID "
     "--registration-file PRIVATE_KEY_FILE and include --checkpoint-file CHECKPOINT_JSON when saved. "
     "Use private file paths and keep key contents out of chat. If the original key is missing, pause shopping "
     "until its private copy is recovered. Read any pending operation by its original UUID. To recover a "
     "settled file directly on a newer build, run library-shopping-upgrade FILE_ID --registration-file "
-    "PRIVATE_KEY_FILE --checkpoint-file CHECKPOINT_JSON using the latest confirmed checkpoint."
+    "PRIVATE_KEY_FILE --checkpoint-file CHECKPOINT_JSON using the latest confirmed checkpoint. If its enrolled "
+    "planning home was also lost, first bind on the last active build, restore the private planning backup "
+    "and use restore_planning there. Then update the recovered homes in place."
 )
 ODA_LIBRARY_UPGRADE = (
     "Reopen the original Oda shopping register on the new build with library-shopping-upgrade. For an "

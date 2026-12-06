@@ -165,6 +165,36 @@ class RegisteredShoppingTests(unittest.TestCase):
                                "--prepared-program", preparation["prepared_program"]], capture_output=True, text=True,
                               cwd=home.home, env={**os.environ, "HERMES_HOME": str(home.home / "hermes")}, timeout=60)
 
+    def test_one_hop_upgrade_rejects_replaced_planning_ledger_with_original_rollback_still_present(self):
+        plan = self.planning()
+        self.configure_managed_homes(plan)
+        self.bind(plan)
+        self.save_menu(plan)
+        source = self.next_program_source()
+        release, prepared = self.prepare_update(plan, source)
+        updated = self.apply_update(plan, source, prepared)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        plan.release = release
+        rollback = plan.home / "rollback.json"
+        self.assertEqual(install.bounded_json(rollback, 32 * 1024 * 1024)["status"], "armed")
+        self.host.release, prepared = self.prepare_update(self.host, source)
+        argv = prepared["library_shopping_upgrade_argv"][6:]
+        before = (self.host.version, self.host.library_file.read_bytes())
+        marker = plan.state / ".foreground-receipts.json"
+        binding = plan.state / "foreground-calls/ledger.json"
+        original = marker.read_bytes(), binding.read_bytes()
+        other = str(uuid.uuid4())
+        install.write_json(marker, {"phase": "ready", "ledger_id": other})
+        install.write_json(binding, {"ledger_id": other})
+        refused, frames = self.host.library_command(*argv, code=1)
+        self.assertIn("recover its installer records", refused["error"])
+        self.assertEqual(frames, ["read_current_library_file"])
+        self.assertEqual(before, (self.host.version, self.host.library_file.read_bytes()))
+        marker.write_bytes(original[0])
+        binding.write_bytes(original[1])
+        upgraded, _ = self.host.library_command(*argv)
+        self.assertEqual(upgraded["status"], "library_shopping_upgraded")
+
     def test_two_planning_updates_recover_a_register_enrolled_before_portable_checkpoints(self):
         plan = self.planning()
         self.configure_managed_homes(plan)

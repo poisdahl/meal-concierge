@@ -1260,7 +1260,7 @@ pending records are missing or a later publication was witnessed, pause
 shopping until the original records are recovered.
 
 For a confirmed published v2 register with missing or conflicting local
-records, complete step 1 with the original v2 build and connection,
+records, complete step 1 with the register's last active build and connection,
 verify the matching browser account and cart, then use step 5. Keep the
 original cart and file if the private key still needs recovery. A registered one-product file has its own
 [recovery and transfer procedure](#one-product-cart-in-chatgpt-library).
@@ -1301,7 +1301,7 @@ original cart and file if the private key still needs recovery. A registered one
    required. A published payment or handoff stage stays guarded and must
    be reconciled.
 5. To recover a published v2 register after scratch loss or conflicting
-   local records, install the build that published the v2 register in a
+   local records, install the build that last enrolled or upgraded this file in a
    **clean hosted Oda home on writable scratch**. Use the same official
    Oda connection and original private file. Run `library-shopping-bind FILE_ID
    --registration-file PRIVATE_KEY_FILE`. Supply `--checkpoint-file CHECKPOINT_JSON`
@@ -1334,10 +1334,12 @@ for the current menu. Keep the returned `checkpoint_sha256` with the private
 planning backup and the two command IDs. After restoring the backup to a
 verified installation of the same program, use `restore_planning` with a
 fresh shopping UUID, the new `planning_home`, both original request IDs,
-the witnessed `checkpoint_sha256`, the exact `original_planning_home` and
+the current `checkpoint_sha256`, the exact `original_planning_home` and
 `original_planning_retired:true` after its old operator has ended. The
 runner checks the original command ledger, receipts, menu, list, stock
-and profile before it publishes the new binding. Settle any active shopping
+and profile before it publishes the new binding. After an upgrade, use the
+current planning digest returned by the upgrade or by a verified rebind. The
+older checkpoint receipt still shows the digest from when it was issued. Settle any active shopping
 operation before moving its planning source.
 
 If an older profile or stock decision for the same saved menu is
@@ -1662,8 +1664,8 @@ through the Dot’s Scheduled view. Shell background execution is not a schedule
 
 For a hosted Oda home using `library-shopping`, a compatible update keeps the
 original private Library file, recovery key and receipt history. Keep the latest
-verified `library_checkpoint` and the original build in approved private
-storage. Before switching either home, check the issuing build for an open
+verified `library_checkpoint` and the register's last active build in
+approved private storage. Before switching either home, check the issuing build for an open
 shopping operation. Reopen it by its original UUID and resolve it there.
 For a never-used register, verify its enrollment and checkpoint.
 
@@ -1679,11 +1681,16 @@ For a never-used register, verify its enrollment and checkpoint.
    `library-shopping-upgrade` command returned by that preparation with the
    Dot's private Library transport. The retained home can supply its own
    original registration and checkpoint. In scratch recovery, use the
-   original file ID, the private key file and the confirmed checkpoint.
+   original file ID, the private key file and the confirmed checkpoint. If
+   the enrolled planning home was also lost, first bind the register on its
+   last active build, restore the private planning backup and use
+   `restore_planning` there. Then update the recovered homes in place.
 3. After the same-file upgrade is confirmed, apply `update` to the hosted
    home with the same `--prepared-program` ID. If interrupted, keep the
    same file and preparation. After the Library has accepted the new version,
-   finish the update on that prepared build. Restoring a local installer
+   finish the update on that prepared build. If the hosted installer already
+   wrote `pending-install.json`, resume with plain `update --home ODA_HOME` to use
+   the candidate in that record. Restoring a local installer
    backup cannot undo the Library write. Preserve the returned checkpoint
    privately.
 4. For a planning household on scratch, refresh its

@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hosted_oda_cart as cart
 import hosted_oda_library as legacy
 import hosted_oda_library_cart as shopping
-from foreground import library_shopping_discovery
+from foreground import library_shopping_discovery, receipt_directory
 import test_hosted_oda_delivery as delivery
 import test_hosted_oda_library as single
 import test_hosted_oda_menu as menu_fixture
@@ -167,6 +167,21 @@ class OrdinaryLibraryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "original Oda shopping file"):
                 self.step("status", state=old_home)
 
+    def test_missing_enrolled_planning_home_reports_the_available_recovery_path(self):
+        binding = cart.read_private(self.state / cart.LIBRARY_BINDING)
+        journal = shopping.decrypt(binding, binding["version"], self.current["text"].encode())
+        journal["planning_source"] = {"home": str(self.root / "missing-planner")}
+        for proof, stale, recovery in ((None, False, "recover the original planning installation"),
+                                       ({"format": 1}, False, "run restore_planning"),
+                                       ({"format": 1}, True, "recover the original planning installation")):
+            with self.subTest(proof=proof, stale=stale):
+                journal.update(planning_checkpoint=proof, planning_checkpoint_stale=stale)
+                shopping.publish(self.state, binding, journal, binding["version"], io.BytesIO(), io.StringIO())
+                before = self.current.copy()
+                with self.assertRaisesRegex(ValueError, recovery):
+                    self.upgrade()
+                self.assertEqual(self.current, before)
+
     def test_upgrade_enrolled_pre_checkpoint_menu_after_proven_in_place_planner_update(self):
         menu = menu_fixture.HostedOdaMenuTests()
         self.addCleanup(menu.doCleanups)
@@ -179,6 +194,10 @@ class OrdinaryLibraryTests(unittest.TestCase):
         shopping.write_json(menu.home / "config.json", {"provider": "none", "household": "Fixture"})
         shopping.write_json(menu.planning_file, {**menu.planning, "household": "Fixture"})
         (menu.planning_file.parent / "recipes.sqlite3").touch(mode=0o600)
+        planning_state = menu.planning_file.parent
+        receipt_directory(planning_state, create=True)
+        published = {name: legacy.digest((planning_state / name).read_bytes())
+                     for name in (".foreground-receipts.json", "foreground-calls/ledger.json")}
         target = self.next_build()
         self.enterContext(patch.object(planner.install, "candidate_identity",
                                        side_effect=lambda path: self.build if path.name == "release" else target))
@@ -195,7 +214,8 @@ class OrdinaryLibraryTests(unittest.TestCase):
         (program / "current").symlink_to(candidate)
         meta = {**previous, "previous_release": previous["release"], "release": str(candidate), "runtime_identity": target}
         shopping.write_json(menu.home / "runtime.json", meta)
-        receipt = {"status": "armed", "release": str(candidate), "previous_manifest": previous}
+        receipt = {"format": 1, "status": "armed", "release": str(candidate), "previous_manifest": previous,
+                   "before": published, "after": published}
         original = self.current.copy()
         with self.assertRaisesRegex(ValueError, "recover its installer records"):
             self.upgrade(build=target)
@@ -706,6 +726,30 @@ class SameFileTransferTests(unittest.TestCase):
                               slot_ref=delivery.SLOT, authorized_addresses=self.v1.addresses)
         self.assertEqual(start["status"], "delivery_read")
         self.assertFalse(start["dispatch"])
+
+    def test_upgrade_verifies_transferred_one_product_receipts_before_publication(self):
+        archived = self.v1.operation
+        self.v1.step(self.v1.begin)
+        self.v1.step({"action": "abort"})
+        self.v1.operation = str(uuid.uuid4())
+        self.restored()
+        self.transfer()
+        self.v1.build = {**self.v1.build, "source_commit": "f" * 40, "source_sha256": "e" * 64}
+        binding = cart.read_private(self.v1.state / cart.LIBRARY_BINDING)
+        journal = shopping.decrypt(binding, binding["version"], self.v1.current["text"].encode())
+        source = journal["one_product_transfer"]["journal"]
+        for record in (source["current"], source["history"][archived]):
+            product = record.pop("product_id")
+            shopping.publish(self.v1.state, binding, journal, binding["version"], io.BytesIO(), io.StringIO())
+            before = self.v1.current.copy()
+            with self.assertRaisesRegex(ValueError, "cannot reopen an original Oda shopping receipt"):
+                shopping.upgrade(self.v1.state, None, None, self.v1.plugin, self.v1.build, io.BytesIO(), io.StringIO())
+            self.assertEqual(self.v1.current, before)
+            record["product_id"] = product
+        shopping.publish(self.v1.state, binding, journal, binding["version"], io.BytesIO(), io.StringIO())
+        shopping.upgrade(self.v1.state, None, None, self.v1.plugin, self.v1.build, io.BytesIO(), io.StringIO())
+        self.assertEqual(self.shopping("status", operation=archived)["status"], "aborted")
+        self.assertEqual(self.shopping("status")["receipt_scope"], "historical_one_product")
 
     def test_lost_confirmation_and_partial_local_marker_repair_without_second_upload(self):
         self.restored()

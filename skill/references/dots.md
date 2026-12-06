@@ -109,7 +109,7 @@ eligible operations while the original planning pairing is checked. For
 an interrupted first bind, check the original file revision and resume
 its pending local registration if it still contains the seed. For a
 confirmed published v2 journal with conflicting local records, reopen
-that file in a clean hosted Oda home on its v2 build. Keep the
+that file in a clean hosted Oda home on the build that last enrolled or upgraded it. Keep the
 registration key in private storage and read any original operation before
 continuing. Use the installed shopping workflow for the ingredients the owner
 requested. Keep tool routing and search batches internal. If an item

@@ -223,6 +223,17 @@ def verify_upgrade_receipts(journal, file_id, plugin):
         cart.status_view(record)
 
     try:
+        if transferred := journal.get("one_product_transfer"):
+            # The v2 envelope authenticates the retained v1 journal; its records
+            # use the original registration and the hashed plugin identifier.
+            previous = transferred["journal"]
+            original = {"file": file_id, "registration": journal["ledger"]["key"], "connection": library.digest(plugin.encode()),
+                        "version": 0, "retired": False}
+            source = library.open_checkpoint(original, previous["version"], encoded(previous))
+            if not source["current"] or not library.HEX.fullmatch(transferred["sha256"]):
+                raise ValueError("the transferred registration has no original one-product receipt")
+            for record in (source["current"], *source["history"].values()):
+                cart.status_view(record)
         for operation, record in journal["history"].items():
             verify(operation, record)
         if current := journal["ledger"]["current"]:

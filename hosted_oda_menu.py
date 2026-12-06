@@ -126,19 +126,6 @@ def bind_registered_source(home):
         return planning_identity(meta, settings)
 
 
-def legacy_planning_update(meta, source):
-    """Pre-lineage installers recorded the immediately preceding program for rollback."""
-    try:
-        receipt = read_private_json(Path(meta["home"]) / "rollback.json", 32 * 1024 * 1024)
-    except FileNotFoundError:
-        return False
-    previous = receipt.get("previous_manifest")
-    return (receipt.get("status") == "armed" and receipt.get("release") == meta["release"]
-            and isinstance(previous, dict) and previous.get("release") == meta.get("previous_release")
-            and all(previous.get(key) == meta.get(key) for key in ("home", "code_root", "paths"))
-            and install.program_baseline(previous) == source["installation_sha256"])
-
-
 @contextmanager
 def upgraded_planning_source(journal):
     """Keep the enrolled planning household locked through the shopping file replacement."""
@@ -146,9 +133,20 @@ def upgraded_planning_source(journal):
     if source is None:
         yield None, None
         return
-    with planning_household(source["home"], None) as (meta, settings, state):
+    proof = journal.get("planning_checkpoint")
+    with ExitStack() as locks:
+        try:
+            meta, settings, state = locks.enter_context(planning_household(source["home"], None))
+        except FileNotFoundError as exc:
+            if proof and not journal.get("planning_checkpoint_stale"):
+                raise ValueError("the enrolled planning home is unavailable; reopen this Oda file with library-shopping-bind "
+                                 "on its last active shopping build using the original key and Library checkpoint. Restore "
+                                 "the verified planning backup on its enrolled planning build, run restore_planning, "
+                                 "then retry the upgrade") from exc
+            raise ValueError("the enrolled planning home is unavailable and has no current portable checkpoint; "
+                             "recover the original planning installation and its receipts at the enrolled path, then "
+                             "retry the upgrade with the same Oda file and key") from exc
         identity = planning_identity(meta, settings)
-        proof = journal.get("planning_checkpoint")
         verify_planning_lineage(meta, state, proof)
         if identity["household_sha256"] != source["household_sha256"]:
             raise ValueError("recover the original enrolled planning household before upgrading Oda")
@@ -167,7 +165,7 @@ def upgraded_planning_source(journal):
                 refreshed = candidate
         if (identity != source and refreshed is None
                 and not install.has_dots_planning_lineage(meta, source["installation_sha256"])
-                and not legacy_planning_update(meta, source)):
+                and install.prior_dots_rollback_baseline(meta) != source["installation_sha256"]):
             raise ValueError("the original enrolled planning update history could not be verified; recover its installer "
                              "records or reopen its original planning installation and menu receipts before retrying "
                              "the upgrade with the same Oda file and key")
