@@ -153,6 +153,34 @@ class CancellationTests(unittest.TestCase):
         self.assertEqual(self.fixture.store.read()["pending_cancellation"]["status"], "uncertain")
         self.shop.finish_browser_frame.assert_not_called()
 
+    def test_expanded_opener_is_not_a_before_open_observation(self):
+        prepared = self.request("cancel_prepare", order_id="123456")
+        def expanded(op, args, **kwargs):
+            result = self.exchange(op, args, **kwargs)
+            if op == "mathem_cancel_submit":
+                result["before_open"]["openers"][0]["expanded"] = "true"
+            return result
+        self.browser.exchange = expanded
+        with self.assertRaisesRegex(HouseholdError, "uncertain"):
+            self.request("cancel_confirm", order_id="123456", confirmation_id=prepared["confirmation_id"])
+        self.assertEqual(self.fixture.store.read()["pending_cancellation"]["status"], "uncertain")
+        self.assertEqual(self.final_clicks, 1)
+
+    def test_cancelled_receipt_with_changed_total_requires_current_matching_order(self):
+        prepared = self.request("cancel_prepare", order_id="123456")
+        original = {"order_id": "123456", "confirmation_id": prepared["confirmation_id"]}
+        self.lose_reply = True
+        with self.assertRaises(HouseholdError):
+            self.request("cancel_confirm", **original)
+        self.receipt["total"] = "0,00 kr"
+        with self.assertRaisesRegex(HouseholdError, "total differs"):
+            self.request("cancel_reconcile", **original)
+        self.shop.orders[0]["grossAmount"] = 0
+        terminal = self.request("cancel_reconcile", **original)
+        self.assertTrue(terminal["cancelled"])
+        self.assertEqual(terminal["payment_resolution"], {"authorization_release": "unknown", "refund": "unknown"})
+        self.assertEqual(self.final_clicks, 1)
+
     def test_lost_or_interactive_review_never_gets_a_final_click_permit(self):
         self.observation["dialog"] = cancellation_dialog()
         with self.assertRaisesRegex(HouseholdError, "observations"):
