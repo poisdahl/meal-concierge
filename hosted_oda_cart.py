@@ -880,6 +880,7 @@ def status_view(record):
                 "url", "delivery", "products", "amounts", "payable_ore", "payment_method", "masked_card", "control",
                 "maximum_payable_ore", "order_id", "revised_total_ore") if field in review}
             if (review.get("payment_method") == "vipps" and "addition" not in delivery
+                    and "vipps_retry" not in record.get("frame", {})
                     and record["status"] in {"checkout_dispatched", "checkout_owner_pending", "checkout_readback"}):
                 result["checkout_followup"] = (
                     "For private browser takeover, tell the owner to select Return control and, if the Dot still "

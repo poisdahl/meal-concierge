@@ -507,6 +507,7 @@ class HostedOdaDeliveryTest(unittest.TestCase):
         read = installed("prepare_vipps_retry", **prepare)
         self.assertFalse(read["dispatch"])
         self.assertEqual(read["hosted_request"]["native_browser"]["action"], "review_vipps_retry")
+        self.assertNotIn("checkout_followup", read)
         facts = self.receipt_observation(read, "new", "unpaid_order")
         facts["browser"].update(tab_id="retry-tab", original_tab_retired=True, payment_label="Betaling feilet")
         retry = facts["retry_checkout"] = {
