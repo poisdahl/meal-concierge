@@ -26,7 +26,7 @@ from recipes import recipe_provider_problem, RECIPE_CATEGORIES
 from recipe_selection import history_source_index, family_history_usage, compact_candidate, source_group
 from planner import _validate_request, normalize_candidate_facts
 from planner import MAX_CANDIDATES, MAX_HISTORY_RECORDS, PLANNER_VERSION, PlannerError, plan_week, saved_menu_minimum_evaluation
-from product_planner import normalize_available_ingredients
+from product_planner import normalize_available_ingredients, selected_measured_requirements
 from product_planner import MAX_ALTERNATIVE_REQUIREMENTS, MAX_CANDIDATES_PER_REQUIREMENT, MAX_REQUIREMENTS, normalize_approvals, ingredient_search, build_product_plan, cart_requirements as prepared_cart_requirements, partial_cart_requirements, partial_product_plan_digest, menu_requirements as exact_menu_requirements, validate_product_plan, product_plan_digest
 from product_observations import MAX_PRODUCTS
 import menu_planning as mp
@@ -2659,8 +2659,11 @@ class PlanningOperations:
         search_cache: dict[str, dict[str, Any]] | None = None,
         ingredient_decisions: Any = None, candidate_approvals: Any = None,
         approved_only: bool = False, work: dict[str, Any] | None = None,
+        selected_requirement_ids: list[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
         requirements, _unresolved = exact_menu_requirements(mp.shopping_menu(menu), ingredient_decisions=ingredient_decisions)
+        if selected_requirement_ids is not None:
+            requirements = selected_measured_requirements(requirements, selected_requirement_ids)
         approvals = normalize_approvals(candidate_approvals, {r["requirement_id"] for r in requirements})
         cache = work.setdefault("searches", {}) if work is not None else (search_cache if search_cache is not None else {})
         attempted = work.setdefault("attempted_searches", []) if work is not None else []

@@ -53,7 +53,7 @@ STORE_ACTIONS = {"catalog": {"products", "recipes", "usuals"},
                  "products": {"prepare", "get", "apply", "record_ingredients"},
                  "cart": {"get", "change", "ensure", "clear", "sync", "weekly", "reconcile", "reconcile_change", "accept_current"},
                  "delivery": {"list", "options", "select", "reconcile", "accept_current"},
-                 "orders": {"list", "get"},
+                 "orders": {"list", "get", "cancel_prepare", "cancel_confirm", "cancel_reconcile"},
                  "checkout": {"prepare", "confirm", "reconcile"}}
 
 
@@ -62,6 +62,8 @@ def discovery(home):
     return {"command": "native-mathem", "root": str(root), "actions": list(ACTIONS),
             "provider": "mathem", "currency": "SEK", "endpoint": MATHEM_ENDPOINT,
             "enrolled": (root / "config.json").is_file(),
+            "shopping_list_quote": ("Read shopping_list get, then call shopping_list quote with its exact menu_ref, "
+                                    "list_ref and selected_requirement_ids for measured ingredients. This reads prices only."),
             "store_actions": {operation: sorted(actions) for operation, actions in STORE_ACTIONS.items()}}
 
 
@@ -184,6 +186,13 @@ class AttachedMathem(RetailMcpClient):
     def _exchange(self, operation, arguments, deadline, write, *, browser=False):
         start = datetime.now(timezone.utc)
         deadline = min(self.deadline, deadline, time.monotonic() + 120)
+        cancellation_expiry = None
+        if operation == "mathem_cancel_submit":
+            pending = (self.store.read().get("pending_cancellation") or {}) if self.store is not None else {}
+            if pending.get("status") != "clicking" or pending.get("order_id") != arguments.get("order_id"):
+                raise RetailPreDispatchError("The exact Mathem cancellation has no active approval")
+            cancellation_expiry = dots.timestamp(pending["expires_at"])
+            deadline = min(deadline, time.monotonic() + (cancellation_expiry - start).total_seconds())
         lifetime = deadline - time.monotonic()
         if lifetime <= 0:
             raise RetailPreDispatchError("Mathem frame expired before dispatch")
@@ -192,6 +201,8 @@ class AttachedMathem(RetailMcpClient):
                  "arguments": arguments, "arguments_sha256": digest(arguments),
                  "emitted_at": start.isoformat(), "expires_at": (start + timedelta(seconds=lifetime)).isoformat(),
                  "effect": "write" if write else "read"}
+        if cancellation_expiry is not None:
+            frame["expires_at"] = min(start + timedelta(seconds=lifetime), cancellation_expiry).isoformat()
         if browser:
             frame.update(operation=operation, browser_binding=self.config["browser_binding"])
             identity = {"browser_binding": frame["browser_binding"], "operation": operation}
@@ -201,7 +212,7 @@ class AttachedMathem(RetailMcpClient):
         if write:
             self.begin_write(frame, operation)
         try:
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline or cancellation_expiry is not None and wall_now() >= cancellation_expiry:
                 raise RetailPreDispatchError("Mathem frame expired before dispatch")
             self.emit(frame)
         except RetailPreDispatchError:
@@ -276,9 +287,8 @@ class AttachedMathem(RetailMcpClient):
 
     def browser_exchange(self, operation, arguments, *, deadline=None, write=False):
         deadline = self.deadline if deadline is None else deadline
-        # submit_checkout already verified the app and the full signed-in
-        # checkout immediately before the core recorded its before_click guard.
-        if operation != "mathem_checkout_submit":
+        # The guarded submissions have already verified the account and fresh page.
+        if operation not in {"mathem_checkout_submit", "mathem_cancel_submit"}:
             self.verify_account(deadline, force=write)
         return self._exchange(operation, arguments, deadline, write, browser=True)
 
@@ -375,6 +385,35 @@ class MathemApplication(Application):
     connection_guidance = ("Use this Dot's connected official Mathem app in ChatGPT. If authorization is required, "
                            "sign in to Mathem privately through the app using OAuth and enable it for this Dot. "
                            "Use the same account in the registered Mathem cloud browser tab.")
+
+    def _quote_selected_ingredients(self, request):
+        from dots_mathem_quote import selected_quote
+
+        return selected_quote(self, request)
+
+    def _orders(self, request):
+        action = request.get("action")
+        if action in {"cancel_confirm", "cancel_reconcile"}:
+            confirmation = request.get("confirmation_id")
+            if not isinstance(confirmation, str) or not confirmation:
+                raise HouseholdError("Use the original Mathem cancellation confirmation_id")
+            state = self.store.read()
+            protected = state.get("protected_results", {}).get(confirmation, {})
+            pending = state.get("pending_cancellation") or {}
+            target = None
+            if protected.get("kind") == "cancellation":
+                target = protected.get("target_id")
+            elif pending.get("confirmation_id") == confirmation:
+                target = pending.get("order_id")
+            if not target or request.get("order_id", target if action == "cancel_reconcile" else None) != target:
+                raise HouseholdError("Use the original Mathem cancellation confirmation and order")
+            frame = state.get("dots_mathem_live_write") or {}
+            if (action == "cancel_reconcile" and pending.get("confirmation_id") == confirmation
+                    and frame.get("operation") == "mathem_cancel_submit" and frame_live(frame)):
+                return {"cancelled": False, "retry_allowed": False, "confirmation_id": confirmation,
+                        "pending_until": frame["expires_at"],
+                        "next": "Reconcile this same order cancellation after the original permit expires."}
+        return super()._orders(request)
 
     def _checkout_authentication_wait(self, pending, deadline):
         from dots_mathem_checkout import HANDOFF_RETURN
@@ -585,6 +624,14 @@ def validate_request(request):
     if operation == "checkout" and (request.get("recovery") or request.get("scheduler") or request.get("occurrence")
                                     or action != "reconcile" and request.get("order_id")):
         raise ValueError("use native Mathem checkout for a new ordinary purchase or its original reconciliation")
+    if operation == "orders" and action in {"cancel_prepare", "cancel_confirm", "cancel_reconcile"}:
+        allowed = {"operation", "action", "order_id", "response_view"}
+        if action != "cancel_prepare":
+            allowed.add("confirmation_id")
+            if not isinstance(request.get("confirmation_id"), str) or not request["confirmation_id"]:
+                raise ValueError("Use the original Mathem cancellation confirmation_id")
+        if request.keys() - allowed or action != "cancel_reconcile" and not request.get("order_id"):
+            raise ValueError("Use the exact Mathem order for this cancellation")
     default = {"cart": "get", "delivery": "list", "orders": "list", "products": "prepare",
                "checkout": "prepare"}.get(operation)
     if operation not in LOCAL_OPERATIONS and (action or default) not in STORE_ACTIONS.get(operation, set()):
@@ -661,8 +708,15 @@ def settle_delivery(app, provider, pending, request):
 
 
 def handle(app, request, provider, identifier):
-    pending = app.store.read().get("dots_mathem_delivery")
+    state = app.store.read()
+    pending = state.get("dots_mathem_delivery")
     op, action = request["operation"], request.get("action")
+    cancellation = state.get("pending_cancellation") or {}
+    if cancellation.get("status") in {"clicking", "uncertain"}:
+        if (op in {"health", "status"} or op == "orders" and action in {None, "list", "get", "cancel_reconcile"}
+                or op == "cart" and action in {None, "get"} or op == "delivery" and action in {None, "list", "options"}):
+            return app.handle(request)
+        raise HouseholdError("Reconcile the original Mathem cancellation before another operation")
     if op == "delivery" and action == "options" and request.get("address_id") not in (None, provider.config["selected_address_id"]):
         raise HouseholdError("Mathem delivery options require the enrolled delivery address")
     if op == "delivery" and action in {"reconcile", "accept_current"}:

@@ -484,10 +484,17 @@ def recovery_allowed(pending, request):
     if operation in ("health", "status") or (operation, action) in {("orders", "list"), ("orders", "get"),
             ("cart", "get"), ("delivery", "list"), ("delivery", "options")}:
         return "inspect"
+    if pending.get("operation") == "mathem_cancel_submit":
+        if (operation == "orders" and action == "cancel_reconcile" and pending.get("confirmation_id")
+                and request.get("confirmation_id") == pending["confirmation_id"]
+                and request.get("order_id", pending["order_id"]) == pending["order_id"]
+                and request.keys() <= {"operation", "action", "confirmation_id", "order_id"}):
+            return "reconcile"
+        return None
     actions = {"manipulate_cart": {("cart", "reconcile_change"), ("cart", "accept_current"), ("cart", "reconcile")},
-               "select_delivery_slot": {("delivery", "reconcile"), ("delivery", "accept_current")}}
-    allowed = actions.get(pending.get("operation"), {("checkout", "reconcile")})
-    return "reconcile" if (operation, action) in allowed else None
+               "select_delivery_slot": {("delivery", "reconcile"), ("delivery", "accept_current")},
+               "mathem_checkout_submit": {("checkout", "reconcile")}}
+    return "reconcile" if (operation, action) in actions.get(pending.get("operation"), ()) else None
 
 
 def claim(binding):
@@ -496,7 +503,7 @@ def claim(binding):
 
 def checked_recovery(pending, state, request):
     mode = recovery_allowed(pending or {}, request)
-    if mode == "inspect":
+    if mode == "inspect" or mode == "reconcile" and pending["operation"] == "mathem_cancel_submit":
         return mode
     op, action = request.get("operation"), request.get("action")
     if not pending or mode != "reconcile":
@@ -533,6 +540,21 @@ def bank_handoff_recorded(snapshot, pending):
             and result.get("confirmation_id") == pending["confirmation_id"]
             and result.get("payment_followup_required") is True
             and result.get("authentication_status") in {"challenge", "awaiting_outcome"})
+
+
+def cancellation_settled(pending, state):
+    # An active order after a lost click is inconclusive. Only the original
+    # cancellation's terminal record releases this register for another write.
+    confirmation = pending["confirmation_id"]
+    order = pending["order_id"]
+    proof = (state.get("protected_results") or {}).get(confirmation) or {}
+    result = proof.get("result") or {}
+    return (not state.get("pending_cancellation") and not dots_mathem.frame_live(state.get("dots_mathem_live_write"))
+            and proof.get("kind") == "cancellation" and proof.get("target_id") == order
+            and result.get("confirmation_id") == confirmation and result.get("order_id") == order
+            and result.get("retry_allowed") is False
+            and (result.get("cancelled") is True or result.get("cancelled") is False
+                 and result.get("status") in {"not_dispatched", "delivered"}))
 
 
 def checkout_not_dispatched(pending, state):
@@ -655,6 +677,17 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
                         guarded_write = state.get("pending_cart_change")
                     elif operation == "select_delivery_slot":
                         guarded_write = (state.get("dots_mathem_delivery") or {}).get("operation_id") == original
+                    elif operation == "mathem_cancel_submit":
+                        cancellation = state.get("pending_cancellation") or {}
+                        active = state.get("dots_mathem_live_write") or {}
+                        request = value.get("request", {})
+                        guarded_write = (
+                            cancellation.get("status") == "clicking" and request.get("action") == "cancel_confirm"
+                            and cancellation.get("confirmation_id") == request.get("confirmation_id")
+                            and cancellation.get("order_id") == request.get("order_id") == frame["arguments"].get("order_id")
+                            and active.get("operation") == operation and active.get("operation_id") == original
+                            and active.get("call_id") == frame["call_id"]
+                        )
                     elif operation == "mathem_checkout_submit":
                         guarded_write = (state.get("pending_checkout") or {}).get("status") == "clicking"
                     else:
@@ -665,7 +698,9 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
                     journal["pending"] = {"request_id": original, "call_id": frame["call_id"],
                                           "operation": operation,
                                           "expires_at": frame["expires_at"]}
-                    if operation == "mathem_checkout_submit":
+                    if operation == "mathem_cancel_submit":
+                        journal["pending"].update(order_id=cancellation["order_id"], confirmation_id=cancellation["confirmation_id"])
+                    elif operation == "mathem_checkout_submit":
                         journal["pending"]["confirmation_id"] = state["pending_checkout"]["confirmation_id"]
                     elif operation == "manipulate_cart":
                         journal["pending"]["cart_operation_id"] = state["pending_cart_change"]["operation_id"]
@@ -692,7 +727,10 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
                                                               state.get("dots_mathem_live_write"))
                 # managed_product_apply_fence prevents checkout until a fresh product
                 # plan succeeds; it is separate from the original exact cart write.
-                if finished and (expired_before_emit or checkout_not_dispatched(journal["pending"], state)
+                if (journal["pending"] or {}).get("operation") == "mathem_cancel_submit":
+                    if cancellation_settled(journal["pending"], state):
+                        journal["pending"] = None
+                elif finished and (expired_before_emit or checkout_not_dispatched(journal["pending"], state)
                                  or (issued or mode == "reconcile") and result.get("ok")):
                     journal["pending"] = None
                 register.publish()
