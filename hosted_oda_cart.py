@@ -671,7 +671,7 @@ def review_cart_prices(record, value, key):
     facts = {"currency": "NOK", "cart_sha256": prices["cart_sha256"], "products": rows,
              "line_amount_basis": prices["line_amount_basis"], "breakdown_ore": amounts,
              "cart_payable_ore": amounts["total"], "observed_at": observed_at.isoformat(),
-             "expires_at": pending["expires_at"]}
+             "expires_at": (observed_at + timedelta(minutes=10)).isoformat()}
     digest = hosted_oda.arguments_digest({"original_menu_review": menu["review_digest"], "frame_id": pending["frame_id"],
                                           "operation_id": record["operation_id"], "account": record["account"],
                                           "plugin_id": record["plugin_id"], "prices": facts})

@@ -131,11 +131,12 @@ class HostedOdaMenuTests(unittest.TestCase):
         return fields
 
     def test_fresh_root_search_keeps_the_saved_ingredient_and_original_query_receipts(self):
-        labels = ("Finrevet fersk ingefær", "revet gulrot", "malt ingefær", "revet ost")
+        labels = ("Finrevet fersk ingefær", "revet gulrot", "malt ingefær", "revet ost",
+                  "fersk ingefær", "gulrøtter", "revne gulrøtter i lake")
         context = {"requirements": [{"item": label, "requirement_id": str(i), "quantity": 1, "unit": "g"}
                                     for i, label in enumerate(labels)]}
         queries = menu.search_arguments(context)["queries"]
-        self.assertEqual(queries, ["ingefær", "gulrot", "malt ingefær", "revet ost"])
+        self.assertEqual(queries, ["ingefær", "gulrot", "malt ingefær", "revet ost", "revne gulrøtter i lake"])
         views = {query: {"scope": {"has_more": False}, "products": []} for query in queries}
         self.assertEqual([row["ingredient"] for row in menu.candidates(context, views)], list(labels))
         old_view = {"scope": {"has_more": True}, "products": []}
@@ -157,9 +158,9 @@ class HostedOdaMenuTests(unittest.TestCase):
         return choices, product
 
     def test_shared_ginger_combines_measured_portions_before_rounding_and_credits_cart_once(self):
-        for needs, credited, expected in [((10, 15), 0, 1), ((65, 55), 1, 2)]:
+        for needs, credited, expected, other in [((10, 15), 0, 1, "ingefær"), ((65, 55), 1, 2, "fersk ingefær")]:
             with self.subTest(needs=needs):
-                choices, product = self.ginger_requirements(*needs)
+                choices, product = self.ginger_requirements(*needs, other=other)
                 def basket(count):
                     data = cart_data({TOMATO: count} if count else {})
                     if count:
@@ -182,7 +183,7 @@ class HostedOdaMenuTests(unittest.TestCase):
                                  (expected, credited, expected - credited))
                 self.assertEqual(line["required"], {"numerator": sum(needs), "denominator": 1})
                 self.assertEqual({row["ingredient"]: row["required"]["numerator"] for row in line["shared_requirements"]},
-                                 {"revet ingefær": needs[0], "ingefær": needs[1]})
+                                 {"revet ingefær": needs[0], other: needs[1]})
                 self.assertEqual(sorted(row["requirement_id"] for row in line["shared_requirements"]), ids)
                 self.assertCountEqual([row["sources"][0]["ingredient_index"] for row in line["shared_requirements"]], [0, 1])
                 self.assertEqual(viewed["quote"]["selection_summary"]["excluded_measured_rows"], 1)
@@ -1043,10 +1044,13 @@ class HostedOdaMenuTests(unittest.TestCase):
         def approve(review):
             return self.step("approve_cart_prices", review_digest=review["review_digest"],
                              approved_cart_total_ore=review["cart_payable_ore"])
-        approved = approve(review)
-        self.assertEqual([t["tool"] for t in approved["hosted_request"]["tools"]], list(cart.READ_TOOLS))
-        with self.assertRaisesRegex(ValueError, "changed after price approval"):
-            self.step("observe_cart_prices", **self.reads(approved, data=cart_data({TOMATO: 2, PASTA: 1})))
+        observed = hosted_oda.response_time(review["observed_at"])
+        self.assertEqual(hosted_oda.response_time(review["expires_at"]), observed + cart.timedelta(minutes=10))
+        with patch.object(cart, "now", return_value=observed + cart.timedelta(minutes=6)):
+            approved = approve(review)
+            self.assertEqual([t["tool"] for t in approved["hosted_request"]["tools"]], list(cart.READ_TOOLS))
+            with self.assertRaisesRegex(ValueError, "changed after price approval"):
+                self.step("observe_cart_prices", **self.reads(approved, data=cart_data({TOMATO: 2, PASTA: 1})))
         newer_read = self.step("review_cart_prices")
         with self.assertRaisesRegex(ValueError, "different hosted Oda frame"):
             self.step("observe_cart_prices", **self.reads(approved, data=filled))

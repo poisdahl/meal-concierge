@@ -317,8 +317,11 @@ def menu_source(state, home, selected_requirement_ids=None, expected_binding=Non
 def produce_query(query):
     # For these fresh roots, grating is done in the kitchen. Keep processed
     # products, blends and preparations such as ground ginger distinct.
-    match = re.fullmatch(r"(?:finrevet|revet|grovrevet) (?:fersk )?(ingefær|gulrot|pepperrot)", query)
-    return match.group(1) if match else query
+    match = re.fullmatch(r"(?:(?:finrevet|revet|grovrevet) )?(?:ferske? )?(ingefær|gulrot|gulrøtter|pepperrot)", query)
+    if not match:
+        return query
+    root = match.group(1)
+    return "gulrot" if root == "gulrøtter" else root
 
 
 def observed_ingredient(row, views):

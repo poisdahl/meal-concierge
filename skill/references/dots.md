@@ -337,7 +337,9 @@ for grated fresh ginger, select ginger root and retain grating as preparation.
 If the observed candidates are a different food, leave the row unresolved.
 Choose the observed SKU for each requirement, including separate rows for
 the same food. When the quote reports `shared_requirements`, show the combined
-quantity and count the shared packages once. Keep each recipe’s amount intact. For a fixed pack with uncertain yield
+quantity and count the shared packages once. Compare all requested rows for
+that food together so the same pack is credited once across their combined need.
+Keep each recipe’s amount intact. For a fixed pack with uncertain yield
 (such as drained beans), give the proposed whole-pack count, its basis and
 the remaining uncertainty in this same review. Check the owner's limits,
 including delivery and fees at checkout. Use only the owner's explicit reply to

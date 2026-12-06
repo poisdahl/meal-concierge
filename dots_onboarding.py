@@ -25,7 +25,8 @@ ODA_LIBRARY_WITHOUT_MENU = (
     "This published register has no saved-menu source. Use its installed commands for existing receipts, "
     "delivery, checkout or eligible order changes. "
     "For a saved-menu operation, reopen its original planning-bound shopping journal if one exists. "
-    "Rebinding this file cannot add a planning home."
+    "If no such journal exists, the owner may authorize retiring the settled register and enrolling a new "
+    "one with --planning-home. Preserve the original receipts and key. Rebinding this file cannot add a planning home."
 )
 ODA_FIRST_SHOPPING_SETUP = (
     "For an ordinary shopping request, reuse the verified account, cart and its original workspace or Library "

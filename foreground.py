@@ -148,7 +148,9 @@ def library_shopping_discovery(state):
                 "library_cart_setup": "library-bind", "library_cart_seed": hosted_oda_library.SEED,
                 "library_cart_scope": "one fixed product in an exclusive empty cart, add then remove",
                 "library_shopping_setup": "library-shopping-bind", "library_shopping_seed": shopping.SEED,
-                "library_shopping_setup_guidance": ODA_FIRST_SHOPPING_SETUP}
+                "library_shopping_setup_guidance": (
+                    "No registration is visible here. If scratch was replaced, recover the original journal first. "
+                    + ODA_FIRST_SHOPPING_SETUP)}
     binding = read_private(path)
     if not isinstance(binding, dict):
         return {"cart_write_unavailable": "Recover the original supported Oda shopping registration"}

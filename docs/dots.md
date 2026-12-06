@@ -1093,8 +1093,9 @@ stage below runs on the selected Oda program with private JSON on stdin:
    plan in `added`, run `review_cart_prices` on the original operation. Return
    the fresh address and cart observations with `observe_cart_prices`. Show the
    changed products with their previous and current prices, discounts, fees and
-   `cart_payable_ore` from `cart_price_review`. Give its local expiry time.
-   After expiry, start a fresh read on the same operation. Check the owner's limit. If they accept, pass the exact
+   `cart_payable_ore` from `cart_price_review`. Give its local expiry time,
+   ten minutes from observing the cart. After expiry, start a fresh read on
+   the same operation. Check the owner's limit. If they accept, pass the exact
    `review_digest` and `approved_cart_total_ore` to `approve_cart_prices` and
    complete its independent read with `observe_cart_prices`. This settles
    the existing addition without adding the goods again. Delivery and purchase
