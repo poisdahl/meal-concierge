@@ -209,8 +209,51 @@ class RegisteredShoppingTests(unittest.TestCase):
         self.assertEqual(pair["shopping"]["menu_shopping_command"], "library-shopping")
         historical = self.shopping("status")
         self.assertEqual(historical["checkpoint_sha256"], checkpoint["checkpoint_sha256"])
+        self.assertNotEqual(upgraded["planning_checkpoint_sha256"], historical["checkpoint_sha256"])
+        repeated, frames = self.host.library_command("library-shopping-upgrade")
+        self.assertEqual(repeated, upgraded)
+        self.assertEqual(frames, ["read_current_library_file"])
+        cold = self.InstalledHost()
+        self.addCleanup(cold.doCleanups)
+        cold.source = source
+        cold.install_household()
+        cold.library_file, cold.version = self.host.library_file, self.host.version
+        recovery = cold.home / "confirmed-checkpoint.json"
+        install.write_json(recovery, checkpoint["library_checkpoint"])
+        rebound, frames = cold.library_command("library-shopping-bind", cold.FILE, "--registration-file", key,
+                                               "--checkpoint-file", recovery)
+        self.assertEqual(frames, ["read_current_library_file"])
+        self.assertEqual(rebound["planning_checkpoint_sha256"], upgraded["planning_checkpoint_sha256"])
+        self.host = cold
+        restored = self.restore_plan(plan, source=source)
         self.operation = str(uuid.uuid4())
-        self.assertEqual(self.shopping("begin_menu", **menu_request)["status"], "menu_search")
+        transfer = self.shopping("restore_planning", checkpoint_sha256=rebound["planning_checkpoint_sha256"],
+                                 original_planning_home=str(plan.home), planning_home=str(restored),
+                                 original_planning_retired=True, **self.receipts)
+        self.assertEqual(transfer["status"], "planning_source_restored")
+        self.operation = str(uuid.uuid4())
+        self.assertEqual(self.shopping("begin_menu", **{**menu_request, "planning_home": str(restored)})["status"],
+                         "menu_search")
+
+    def test_upgrade_returns_checkpoint_action_when_profile_changed_and_never_renews_stale_approval(self):
+        plan = self.planning()
+        self.bind(plan)
+        self.save_menu(plan)
+        self.shopping("checkpoint_planning", planning_home=str(plan.home), **self.receipts)
+
+        def portions(quantity):
+            plan.command("call", str(uuid.uuid4()), body={
+                "operation": "profile", "action": "update", "changes": {"meals": {"portions": quantity}}})
+
+        portions(3)
+        updated, _ = self.host.library_command("library-shopping-upgrade")
+        self.assertNotIn("planning_checkpoint_sha256", updated)
+        self.assertEqual(updated["planning_checkpoint_next"]["action"], "checkpoint_planning")
+        self.assertEqual(updated["planning_checkpoint_next"]["planning_home"], str(plan.home))
+        portions(2)
+        still_stale, frames = self.host.library_command("library-shopping-upgrade")
+        self.assertEqual(still_stale, updated)
+        self.assertEqual(frames, ["read_current_library_file"])
 
     def save_menu(self, plan, portions=2, *, previous=None, week=41, include_tomatoes=False, main_ingredient=None):
         def call(operation, action, *, identifier=None, **fields):
@@ -241,10 +284,10 @@ class RegisteredShoppingTests(unittest.TestCase):
                 "stock_ref": listed["stock_check"]["stock_ref"], "mode": "restore", "isolated_new_cart": True,
                 "authorized_addresses": delivery.ADDRESS}
 
-    def restore_plan(self, plan):
+    def restore_plan(self, plan, *, source=None):
         root = self.host.library_file.parent.resolve()
         backup, restored, program = root / "backup", root / "r", root / "p"
-        source = self.InstalledHost.source
+        source = source or self.InstalledHost.source
         fixture = test_installed_dots.InstalledDotsTests()
         fixture.code = program
         with patch.object(install, "SOURCE", source):

@@ -149,13 +149,15 @@ def empty_journal(planning_home):
             "history": {}, "retired": False, "account": None, "planning_source": source}
 
 
-def enrollment_receipt(binding, key_file, fingerprint):
+def enrollment_receipt(binding, key_file, fingerprint, journal):
     result = {"ok": True, "status": "library_retired" if binding["retired"] else "library_shopping_bound",
               "library_file_id": binding["file"], "registration_file": str(key_file), "registration_sha256": fingerprint,
               "library_version": binding["version"], "library_checkpoint": checkpoint(binding),
               "planning_source_bound": binding["planning_source_bound"], "dispatch": False}
     if not binding["planning_source_bound"] and not binding["retired"]:
         result["next"] = ODA_LIBRARY_WITHOUT_MENU
+    if journal.get("planning_checkpoint") and not journal.get("planning_checkpoint_stale"):
+        result["planning_checkpoint_sha256"] = library.digest(encoded(journal["planning_checkpoint"]))
     return result
 
 
@@ -208,7 +210,25 @@ def bind(state, file_id, registration, plugin, build, stdin, stdout, *, planning
         remember(state, binding, journal, version, data)
     else:
         publish(state, binding, journal, version, stdin, stdout)
-    return enrollment_receipt(binding, key_file, fingerprint)
+    return enrollment_receipt(binding, key_file, fingerprint, journal)
+
+
+def verify_upgrade_receipts(journal, file_id, plugin):
+    """Exercise the target's ordinary historical reader before fencing the issuing build."""
+    def verify(operation, record):
+        cart.verify_record(record)
+        if (record["operation_id"] != operation or record["owner"] != file_id or record["plugin_id"] != plugin
+                or record["status"] not in cart.FINISHED):
+            raise ValueError("a shopping receipt does not belong to this settled register")
+        cart.status_view(record)
+
+    try:
+        for operation, record in journal["history"].items():
+            verify(operation, record)
+        if current := journal["ledger"]["current"]:
+            verify(current["operation_id"], current)
+    except (KeyError, ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("the target build cannot reopen an original Oda shopping receipt; keep the issuing build") from exc
 
 
 def upgrade(state, file_id, registration, plugin, build, stdin, stdout, *, checkpoint_file=None):
@@ -263,11 +283,21 @@ def upgrade(state, file_id, registration, plugin, build, stdin, stdout, *, check
     if existing is None and source != target and version != known["version"]:
         raise ValueError("use the latest confirmed checkpoint to upgrade from a recovered shopping home")
 
-    with hosted_oda_menu.upgraded_planning_source(journal) as planning_source:
-        if source != target or planning_source != journal["planning_source"]:
+    with hosted_oda_menu.upgraded_planning_source(journal) as (planning_source, refreshed):
+        proof = journal.get("planning_checkpoint")
+        stale = proof is not None and refreshed is None
+        if (source != target or planning_source != journal["planning_source"]
+                or refreshed is not None and refreshed != proof or stale != bool(journal.get("planning_checkpoint_stale"))):
             require_settled(journal)
             journal["planning_source"] = planning_source
+            if refreshed is not None:
+                journal["planning_checkpoint"] = refreshed
+            if stale:
+                journal["planning_checkpoint_stale"] = True
+            else:
+                journal.pop("planning_checkpoint_stale", None)
             if source != target:
+                verify_upgrade_receipts(journal, file_id, plugin)
                 journal.setdefault("previous_programs", []).append(library.digest(encoded(source)))
             key_file, fingerprint = recovery_file(state, binding)
             # CAS also fences older clients racing a new purchase. Preserve the
@@ -280,7 +310,13 @@ def upgrade(state, file_id, registration, plugin, build, stdin, stdout, *, check
         if witness is None:
             write_json(marker, ownership_marker(binding))
         remember(state, binding, journal, version, data)
-    return {**enrollment_receipt(binding, key_file, fingerprint), "status": "library_shopping_upgraded"}
+    result = {**enrollment_receipt(binding, key_file, fingerprint, journal), "status": "library_shopping_upgraded"}
+    if refreshed is None and planning_source is not None:
+        result["planning_checkpoint_next"] = {
+            "action": "checkpoint_planning", "planning_home": planning_source["home"],
+            "required_receipts": ["menu_save_request_id", "menu_read_request_id"],
+            "next": "Use the completed save and read receipts for the intended current menu to checkpoint it for recovery."}
+    return result
 
 
 def transfer(state, existing, binding, planning_home, stdin, stdout, checkpoint_file):
@@ -341,7 +377,7 @@ def transfer(state, existing, binding, planning_home, stdin, stdout, checkpoint_
     # this process stops between either of the two local atomic replacements.
     write_json(state / cart.GENERATION_NAME, ownership_marker(binding))
     remember(state, binding, journal, version, data)
-    return {**enrollment_receipt(binding, key_file, fingerprint), "one_product_source_version": previous["version"]}
+    return {**enrollment_receipt(binding, key_file, fingerprint, journal), "one_product_source_version": previous["version"]}
 
 
 def settled_one_product(record):

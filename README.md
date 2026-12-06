@@ -238,7 +238,7 @@ shopping receipts.” The Dot checks for unfinished shopping before switching
 to a compatible release. With Oda, it upgrades the same private shopping
 file, keeps its recovery key and verifies that earlier receipts still open.
 Keep the key in your approved private storage. If an operation is still
-open, the Dot resumes it on the original build before upgrading.
+open, the Dot identifies it so you can resolve it on the original build.
 [Update a Dot household](docs/dots.md#updates-and-troubleshooting)
 
 To update **both program and collection** on a managed service, replace

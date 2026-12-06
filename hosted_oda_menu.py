@@ -131,7 +131,7 @@ def upgraded_planning_source(journal):
     """Keep the enrolled planning household locked through the shopping file replacement."""
     source = journal["planning_source"]
     if source is None:
-        yield None
+        yield None, None
         return
     with planning_household(source["home"], None) as (meta, settings, state):
         identity = planning_identity(meta, settings)
@@ -149,12 +149,20 @@ def upgraded_planning_source(journal):
                     or any(previous.get(key) != meta.get(key) for key in ("home", "code_root", "paths"))
                     or install.program_baseline(previous) != source["installation_sha256"]):
                 raise ValueError("use the in-place update of the original enrolled Oda planning household")
-            if proof:
-                # Retain the actual save/read receipts, ledger and all historical
-                # proof digests. A portable restore now needs a checkpoint from
-                # the new planning build; ordinary saved-menu shopping can resume.
-                journal["planning_checkpoint_stale"] = True
-        yield identity
+        refreshed = None
+        if (proof and not journal.get("planning_checkpoint_stale")
+                and proof["portable_program_sha256"] == source["portable_program_sha256"]
+                and proof["menu_sha256"] == mp.digest(state.get("menu"))):
+            try:
+                candidate = portable_planning_evidence(meta, settings, state, identity,
+                                                      proof["save"]["request_id"], proof["read"]["request_id"])
+            except ValueError:
+                # An updated planner can reject this menu under current dietary
+                # settings. Its old receipts still establish lineage, not approval.
+                candidate = None
+            if candidate == {**proof, "portable_program_sha256": identity["portable_program_sha256"]}:
+                refreshed = candidate
+        yield identity, refreshed
 
 
 def menu_receipt_digest(directory, identifier, action, reference):

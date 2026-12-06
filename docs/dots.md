@@ -556,8 +556,8 @@ For each Oda recipe search, pass the completed hosted search UUID as
 planning `recipes.oda_candidates` call. Use the returned `discovery_ref`
 with `recipes.detail`. If it returns `host_page_required`, use the Dot's
 authorized browser or host reader to open the exact public Oda recipe URL in
-the response. Repeat `recipes.detail` on the original catalog reference with
-the attributed `host_web_transcript` and the storage decision supported by
+the response. Use a new foreground request UUID to repeat `recipes.detail`
+on the original catalog reference with the attributed `host_web_transcript` and the storage decision supported by
 the page and available permissions. See the
 [recipe source instructions](../skill/references/recipe-sources.md) for the
 input fields. Inspect the resulting servings, quantities and method. Use the
@@ -1669,7 +1669,10 @@ For a never-used register, verify its enrollment and checkpoint.
 
 1. Use the **target checkout's installer**. If the register uses a separate
    planning household, update that planning home in place first. Keep the
-   original home, household and planning records.
+   original home, household and planning records. Complete the register
+   upgrade before updating planning a second time. The installer keeps the
+   immediately preceding planning manifest to verify this transition. If
+   that evidence is missing, recover the original planning records.
 2. Run `prepare-program` for the original hosted Oda home. Run the
    `library-shopping-upgrade` command returned by that preparation with the
    Dot's private Library transport. The retained home can supply its own
@@ -1677,9 +1680,18 @@ For a never-used register, verify its enrollment and checkpoint.
    original file ID, the private key file and the confirmed checkpoint.
 3. After the same-file upgrade is confirmed, apply `update` to the hosted
    home with the same `--prepared-program` ID. If interrupted, keep the
-   same file and preparation, inspect their status and resume the indicated
-   step. Preserve the returned checkpoint privately.
-4. From the updated default home, reopen an earlier shopping receipt by UUID
+   same file and preparation. After the Library has accepted the new version,
+   finish the update on that prepared build. Restoring a local installer
+   backup cannot undo the Library write. Preserve the returned checkpoint
+   privately.
+4. For a planning household on scratch, refresh its
+   [private backup](#recover-a-store-free-planning-household) on the updated
+   build. Keep the returned `planning_checkpoint_sha256`, when present,
+   with that backup and its original menu save/read IDs. Use that digest as `checkpoint_sha256` for a future
+   `restore_planning`. If `planning_checkpoint_next` is returned and a
+   menu is saved, follow its `checkpoint_planning` action with the current
+   menu's verified save/read receipts and retain the returned digest.
+5. From the updated default home, reopen an earlier shopping receipt by UUID
    and make a fresh read through the same Oda app. If paired with planning,
    reopen the saved menu and verify Oda recipe discovery there.
 

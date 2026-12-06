@@ -155,7 +155,8 @@ For a paired Dot's Oda catalog card, start with `recipes detail` and its
 `discovery_ref`. If it returns `host_page_required`, open the exact returned URL
 in the Dot's permitted browser or public reader. Verify the title and read every
 ingredient, every step and the displayed serving count. Repeat **`recipes detail`
-on the same card**, with the transcript fields below, using publisher `Oda`, the
+on the same card** with a new foreground request UUID. Supply the transcript
+fields below, using publisher `Oda`, the
 exact returned URL and title, and a quoted yield including the person label
 (e.g. `Porsjoner: 4` if that is what the page displays). Include the full private
 storage assessment. Use the **new** returned `discovery_ref` for planning or

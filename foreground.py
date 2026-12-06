@@ -19,7 +19,7 @@ import cli
 import install
 import installed_dots
 from dots_onboarding import ODA_PAIR_BUSY, ODA_RECIPE_BIND, ODA_RECIPE_SEARCH, preference_question, store_readiness
-from build_identity import verify_release_layout
+from build_identity import read as read_build_identity, verify_release_layout
 from rpc_client import ServiceError
 from runtime_ownership import OwnershipLockTimeout, file_lock
 
@@ -581,7 +581,8 @@ def execute(options):
         import service
 
         build = service.BUILD_IDENTITY
-        expected = install.candidate_identity(runner) if prepared else meta.get("runtime_identity")
+        # read_program_preparation already verified the candidate against its receipt.
+        expected = read_build_identity(runner) if prepared else meta.get("runtime_identity")
         if (build.get("identity_status") != "recorded" or not expected
                 or any(build.get(key) != value for key, value in expected.items())):
             raise ValueError("running build failed installed runtime verification; inspect the original installation")

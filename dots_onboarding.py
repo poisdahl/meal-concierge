@@ -52,7 +52,9 @@ ODA_LIBRARY_RECOVERY = ODA_LIBRARY_PENDING + (
     "the build and attached Oda connection that published the v2 register. Run library-shopping-bind FILE_ID "
     "--registration-file PRIVATE_KEY_FILE and include --checkpoint-file CHECKPOINT_JSON when saved. "
     "Use private file paths and keep key contents out of chat. If the original key is missing, pause shopping "
-    "until its private copy is recovered. Read any pending operation by its original UUID."
+    "until its private copy is recovered. Read any pending operation by its original UUID. To recover a "
+    "settled file directly on a newer build, run library-shopping-upgrade FILE_ID --registration-file "
+    "PRIVATE_KEY_FILE --checkpoint-file CHECKPOINT_JSON using the latest confirmed checkpoint."
 )
 ODA_LIBRARY_UPGRADE = (
     "Reopen the original Oda shopping register on the new build with library-shopping-upgrade. For an "
@@ -203,8 +205,8 @@ def store_readiness(setup, oda_status, mathem_status=None, *, oda_recipes_enable
         result["shopping_storage"] = storage
     elif shopping.get("library_shopping_retired") is True:
         result["shopping_storage"] = {"status": "retired",
-                                      "next_action": "Use library-shopping with the original operation UUID and "
-                                                     "action=status for historical receipt lookup."}
+                                      "next_action": "Use library-shopping on the original published build with the "
+                                                     "original operation UUID and action=status for historical receipt lookup."}
     elif shopping.get("cart_write_unavailable"):
         result["shopping_storage"] = {"status": "unavailable", "reason": shopping["cart_write_unavailable"]}
     return result

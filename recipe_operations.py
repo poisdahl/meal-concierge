@@ -357,7 +357,7 @@ class RecipeOperations:
                     "url": url, "title": title, "persisted": False,
                     "next": "Open the exact Oda URL in the Dot's permitted browser or public reader. Read the "
                             "complete publisher page, including displayed servings, every ingredient and step. "
-                            "Repeat recipes detail on this discovery_ref with transcript.kind=host_web_transcript, "
+                            "Use a new request UUID to repeat recipes detail on this discovery_ref with transcript.kind=host_web_transcript, "
                             "attribution (exact url, publisher Oda, title), pages, quoted interpretation and a full "
                             "storage_decision. Use the returned recipe discovery_ref for planning. If the page is "
                             "unreadable, try another enabled source; do not infer recipe details from search."}

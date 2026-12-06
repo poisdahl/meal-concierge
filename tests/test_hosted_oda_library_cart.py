@@ -94,6 +94,19 @@ class OrdinaryLibraryTests(unittest.TestCase):
         self.assertEqual(self.step("begin_delivery", operation=str(uuid.uuid4()), slot_ref=delivery.SLOT,
                                    authorized_addresses=delivery.ADDRESS)["dispatch"], False)
 
+    def test_upgrade_refuses_unreadable_historical_receipt_before_publication(self):
+        self.shop.begin()
+        self.step("abort")
+        binding = cart.read_private(self.state / cart.LIBRARY_BINDING)
+        journal = shopping.decrypt(binding, binding["version"], self.current["text"].encode())
+        del journal["history"][self.operation]["delivery"]["slot_id"]
+        shopping.publish(self.state, binding, journal, binding["version"], io.BytesIO(), io.StringIO())
+        original = self.current.copy()
+        with self.assertRaisesRegex(ValueError, "cannot reopen an original Oda shopping receipt"):
+            self.upgrade()
+        self.assertEqual(self.current, original)
+        self.assertEqual(binding, cart.read_private(self.state / cart.LIBRARY_BINDING))
+
     def test_upgrade_recovers_lost_confirmation_without_another_replacement(self):
         original = cart.read_private(self.state / cart.LIBRARY_BINDING)
         with patch.object(shopping, "remember", side_effect=OSError("lost local confirmation")), self.assertRaises(OSError):
