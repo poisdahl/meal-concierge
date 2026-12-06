@@ -131,16 +131,36 @@ class MathemQuoteTests(unittest.TestCase):
                              {**row, "name": "Ekologiska ägg", "id": 15}]
 
         self.dot.host.reply_filter = offers
-        with patch.object(dots_mathem.AttachedMathem, "product_dietary_evidence", return_value={}) as details:
+        with patch.object(dots_mathem.AttachedMathem, "product_dietary_evidence", return_value={"allergens": []}) as details:
             for pet in ("Kattmat", "Hundmat", "Kattfoder", "Hundfoder"):
-                for extra in ({}, {"candidate_approvals": [{"requirement_id": self.ids["ägg"], "candidate_refs": [12]}]}):
+                for chosen in (None, 12, 13, 14):
+                    extra = {} if chosen is None else {"candidate_approvals": [
+                        {"requirement_id": self.ids["ägg"], "candidate_refs": [chosen]}]}
                     with self.subTest(product=pet, extra=extra):
                         quote = self.result({**self.request, **extra})
                         self.assertIsNone(quote["merchandise_ore"])
                         row, = quote["items"]
                         self.assertEqual([candidate["product_ref"] for candidate in row["candidates"]], [15])
-                # Explicit reviews may enrich the chosen SKU. Never fetch unselected candidates.
-                self.assertTrue(all(call.args == ("12",) for call in details.call_args_list))
+                details.assert_not_called()
+
+    def test_conflicting_catalog_evidence_for_one_sku_blocks_it_across_selected_rows(self):
+        self.result({"operation": "profile", "action": "update", "changes": {
+            "diet": {"rules": [{"kind": "allergy", "term": "milk"}]}}})
+        def conflict(frame, reply):
+            if frame.get("tool") == "product_search" and frame["arguments"]["queries"] == ["ris"]:
+                row, = reply["structuredContent"]["result"][0]["products"]
+                row.update(name="Ris", description="500 g", allergens=["milk"])  # SKU 12 from both searches.
+
+        self.dot.host.reply_filter = conflict
+        with patch.object(dots_mathem.AttachedMathem, "product_dietary_evidence") as details:
+            for choices in ([], [{"requirement_id": self.ids["ägg"], "candidate_refs": [12]}]):
+                with self.subTest(choices=choices):
+                    quote = self.result({**self.request, "selected_requirement_ids": list(self.ids.values()),
+                                         "candidate_approvals": choices})
+                    self.assertIsNone(quote["merchandise_ore"])
+                    self.assertEqual(quote["priced_merchandise_subtotal_ore"], 0)
+                    self.assertTrue(all(row["status"] == "unresolved" and not row["candidates"] for row in quote["items"]))
+            details.assert_not_called()
 
     def test_foreign_duplicate_unmeasured_and_stale_selections_never_search_or_mutate(self):
         original = self.state.read_bytes()

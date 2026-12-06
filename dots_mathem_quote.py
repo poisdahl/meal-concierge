@@ -33,9 +33,12 @@ def _priced_packages(selection, observed):
             "dietary_assessments": product.get("dietary_assessments", [])}
 
 
-def _eligible(profile, product):
-    return (product["availability"] == "available" and not nonfood_candidate(product)
-            and not any(finding["blocked"] for finding in assess(profile, product)))
+def _ineligible_refs(profile, observations):
+    # Different searches can return the same SKU. Keep a known exclusion
+    # across every occurrence, even if another result carries less detail.
+    return {p["product_ref"] for obs in observations.values() for p in obs.get("products", [])
+            if p["availability"] != "available" or nonfood_candidate(p)
+            or any(finding["blocked"] for finding in assess(profile, p))}
 
 
 def selected_quote(app, request):
@@ -71,6 +74,7 @@ def selected_quote(app, request):
                      ingredient_decisions=decisions, selected_requirement_ids=ids, dietary_profile=state["profile"],
                      price_mode="estimate")
     plan = build_product_plan(**arguments, candidate_approvals=choices)
+    ineligible = _ineligible_refs(state["profile"], observations)
     automatic = []
     for row in plan["requirements"]:
         if row.get("candidate_approval"):
@@ -79,14 +83,18 @@ def selected_quote(app, request):
         hints = {hint["product_ref"] for hint in row.get("product_hints", []) if hint.get("provider") == "mathem"}
         query = ingredient_search(row["identity"], "mathem")
         matches = [product["product_ref"] for product in observed.get("products", [])
-                   if _eligible(state["profile"], product) and
+                   if product["product_ref"] not in ineligible and
                    (product["product_ref"] in hints or product["name"].casefold() == query.casefold()
                     or product["name"].casefold() == (observed.get("scope", {}).get("provider_query") or query).casefold())]
         if len(matches) == 1:
             automatic.append({"requirement_id": row["requirement_id"], "candidate_refs": matches})
     selected = [*choices, *automatic]
     if selected:
-        app._observe_selected_product_diet(state["profile"], observations, selected, app.provider_client.deadline, {"reads": 0})
+        # A detail reread must never turn an existing catalog exclusion into
+        # a quote, even if the detail returns less complete allergen evidence.
+        review = [approval for approval in selected if approval["candidate_refs"][0] not in ineligible]
+        app._observe_selected_product_diet(state["profile"], observations, review, app.provider_client.deadline, {"reads": 0})
+        ineligible.update(_ineligible_refs(state["profile"], observations))
         plan = build_product_plan(**arguments, candidate_approvals=selected)
 
     items = []
@@ -100,7 +108,7 @@ def selected_quote(app, request):
         allocation = (selection or {}).get("shared_package_allocation")
         if allocation and len({foods[ref] for ref in allocation["requirement_ids"]}) != 1:
             priced = None
-        if priced:
+        if priced and priced["product_ref"] not in ineligible:
             item.update(priced)
             if allocation:
                 item["shared_package_allocation"] = allocation
@@ -109,7 +117,7 @@ def selected_quote(app, request):
             item.update(status="unresolved", merchandise_ore=None, reasons=reasons or ["package_price_or_allocation_unverified"],
                         candidates=[{"product_ref": p["product_ref"], "name": p["name"], "display": p["display"],
                                      "availability": p["availability"]} for p in observed.get("products", [])
-                                     if not observed.get("unavailable_reason") and _eligible(state["profile"], p)])
+                                     if not observed.get("unavailable_reason") and p["product_ref"] not in ineligible])
         items.append(item)
     latest = app.store.read()
     if build_list(latest)["list_ref"] != saved["list_ref"] or latest["profile"] != state["profile"]:
