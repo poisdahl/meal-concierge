@@ -123,6 +123,15 @@ class CancellationTests(unittest.TestCase):
         self.assertIsNone(self.fixture.store.read().get("pending_cancellation"))
         self.assertFalse(self.writes)
 
+    def test_pending_cancellation_keeps_existing_delivery_address_guard(self):
+        with self.fixture.store.locked() as state:
+            state["pending_cancellation"] = {"status": "uncertain"}
+        self.shop.config = {"selected_address_id": 123}
+        with self.assertRaisesRegex(HouseholdError, "enrolled delivery address"):
+            native.handle(self.app, {"operation": "delivery", "action": "options", "address_id": 999},
+                          self.shop, "unused")
+        self.assertFalse(self.writes)
+
     def test_unmodifiable_tracking_never_offers_cancellation(self):
         self.shop.tracking = "paid_and_not_modifiable"
         self.assertFalse(self.request("cancel_prepare", order_id="123456")["available"])

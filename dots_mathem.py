@@ -713,10 +713,10 @@ def handle(app, request, provider, identifier):
     op, action = request["operation"], request.get("action")
     cancellation = state.get("pending_cancellation") or {}
     if cancellation.get("status") in {"clicking", "uncertain"}:
-        if (op in {"health", "status"} or op == "orders" and action in {None, "list", "get", "cancel_reconcile"}
-                or op == "cart" and action in {None, "get"} or op == "delivery" and action in {None, "list", "options"}):
-            return app.handle(request)
-        raise HouseholdError("Reconcile the original Mathem cancellation before another operation")
+        inspection = (op in {"health", "status"} or op == "orders" and action in {None, "list", "get", "cancel_reconcile"}
+                      or op == "cart" and action in {None, "get"} or op == "delivery" and action in {None, "list", "options"})
+        if not inspection:
+            raise HouseholdError("Reconcile the original Mathem cancellation before another operation")
     if op == "delivery" and action == "options" and request.get("address_id") not in (None, provider.config["selected_address_id"]):
         raise HouseholdError("Mathem delivery options require the enrolled delivery address")
     if op == "delivery" and action in {"reconcile", "accept_current"}:

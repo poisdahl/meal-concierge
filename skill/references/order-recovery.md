@@ -7,8 +7,9 @@ are not confirmation of a new purchase or order change.
 
 On a ChatGPT Dot, follow the issuing store command and its original journal.
 Hosted Oda uses the discovered shopping command, native MENY uses its checkout,
-edit and cancellation actions, and native Mathem supports reconciliation of its
-original checkout and read-only access to existing orders. [Dots store workflows](dots.md).
+edit and cancellation actions, and native Mathem can reconcile its original
+checkout and cancel an eligible existing order. For an interrupted Mathem
+cancellation use `orders.cancel_reconcile` with the original confirmation ID. [Dots store workflows](dots.md).
 
 ## Choose the operation
 

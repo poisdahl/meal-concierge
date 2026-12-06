@@ -455,7 +455,9 @@ build. Supply `library_file_id`, the absolute private `registration_file` and
 `checkpoint_file`. This restores the saved Mathem plan and command history
 without starting another purchase. If a write is pending, inspect its original
 receipt, cart or delivery and reconcile that exact attempt. For an interrupted
-payment use `checkout.reconcile` with the original confirmation ID. Keep the
+payment use `checkout.reconcile` with the original confirmation ID. For an
+interrupted cancellation use `orders.cancel_reconcile` with its original
+cancellation confirmation ID. Keep the
 original account and browser tab available for card authentication.
 
 For a planned program update, reconcile outstanding shopping on the original
