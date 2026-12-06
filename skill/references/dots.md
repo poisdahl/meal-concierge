@@ -85,9 +85,11 @@ When the owner selects Oda, continue from the planning household. Explain
 that this Dot shops through Oda’s official ChatGPT app. Reuse the connected
 entry or follow **Connect a store app in ChatGPT** for Oda. Follow **Oda cart
 reads** in the installed guide. Open the separate
-hosted Oda home and complete its fresh cart read. Verify the signed-in browser
-and app agree on the designated account and cart. Use the actual connected
-app's details link if its ID is unavailable. Follow **Oda product and recipe
+hosted Oda home and complete its fresh cart read through the app. This read
+and app catalog searches do not require a signed-in Oda browser. Before changing
+the cart or checking out, verify that the signed-in browser and app agree on the
+designated account and cart. Use the actual connected app's details link if its
+ID is unavailable. Follow **Oda product and recipe
 searches** in the installed guide to link the original homes. Offer to
 include Oda recipes in the household's sources. Use the completed catalog
 response with `recipes.oda_candidates` and read each chosen `recipes.detail`.
