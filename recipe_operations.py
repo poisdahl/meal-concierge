@@ -376,6 +376,9 @@ class RecipeOperations:
         if (not isinstance(servings, dict) or "estimated_portions" in servings
                 or not isinstance(servings.get("quote"), str) or source_yield(servings["quote"])[1] is None):
             raise RecipeError(f"quote the displayed number of person servings and its label on the {publisher} page")
+        if provider == "mathem" and interpretation.get("language") in (None, "", "und"):
+            # Use the /se/ page locale for Swedish measures, as in the structured-page reader.
+            transcript = {**transcript, "interpretation": {**interpretation, "language": "sv-SE"}}
         result = self._import_preview({"source_kind": "transcript", "transcript": transcript,
                                        "storage_decision": request.get("storage_decision")})
         if result.get("status") == "storage_decision_required":

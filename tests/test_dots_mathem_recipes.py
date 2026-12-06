@@ -27,9 +27,9 @@ class MathemHostRecipeTests(unittest.TestCase):
         self.transcript = {
             "kind": "host_web_transcript",
             "attribution": {"url": self.url, "publisher": "Mathem", "title": "Rissoppa"},
-            "pages": [{"page": 1, "text": "Rissoppa\nPortioner: 4\n200 g ris\nKoka riset."}],
-            "interpretation": {"name": "Rissoppa", "language": "sv", "yield": {"page": 1, "quote": "Portioner: 4"},
-                               "ingredients": [{"page": 1, "quote": "200 g ris"}],
+            "pages": [{"page": 1, "text": "Rissoppa\nPortioner: 4\n200 g ris\n2 msk Olivolja\nKoka riset."}],
+            "interpretation": {"name": "Rissoppa", "yield": {"page": 1, "quote": "Portioner: 4"},
+                               "ingredients": [{"page": 1, "quote": "200 g ris"}, {"page": 1, "quote": "2 msk Olivolja"}],
                                "steps": [{"page": 1, "quote": "Koka riset."}]}}
         self.decision = {"storage": "full", "basis": "private_use", "evidence": "Synthetic private test recipe."}
 
@@ -59,7 +59,7 @@ class MathemHostRecipeTests(unittest.TestCase):
         self.assertEqual(plan["status"], "planned", plan)
         self.app.handle({"operation": "menu", "action": "save", "planner_ref": plan["save_ref"]})
         items = self.app.handle({"operation": "shopping_list"})["items"]
-        self.assertEqual([(row["item"], row["display_amount"]) for row in items], [("ris", "100 g")])
+        self.assertEqual({row["item"]: row["display_amount"] for row in items}, {"ris": "100 g", "olivenolje": "15 ml"})
 
     def test_recovery_respects_provider_scope_source_identity_and_access_denials(self):
         managed = Application(self.store, self.provider, None)
