@@ -1,5 +1,6 @@
 """Selected Mathem catalog quotes use saved amounts and cannot change the cart."""
 import unittest
+from unittest.mock import patch
 import uuid
 
 import dots_mathem
@@ -95,6 +96,51 @@ class MathemQuoteTests(unittest.TestCase):
         self.assertEqual(incompatible["status"], "needs_review")
         self.assertIsNone(incompatible["merchandise_ore"])
         self.assertTrue(all(f["effect"] == "read" for f in self.dot.host.frames))
+
+    def test_selected_details_block_a_conflict_in_both_automatic_and_reviewed_quotes(self):
+        self.result({"operation": "profile", "action": "update", "changes": {
+            "diet": {"rules": [{"kind": "allergy", "term": "milk"}]}}})
+        original = self.state.read_bytes()
+        for extra in ({}, {"candidate_approvals": [{"requirement_id": self.ids["ägg"], "candidate_refs": [12]}]}):
+            with self.subTest(extra=extra), patch.object(dots_mathem.AttachedMathem, "product_dietary_evidence",
+                                                        return_value={"allergens": ["mjölk"]}) as details:
+                quote = self.result({**self.request, **extra})
+                self.assertEqual(details.call_count, 1)
+                self.assertEqual(details.call_args.args, ("12",))
+                self.assertIsNotNone(details.call_args.kwargs["deadline"])
+                self.assertIsNone(quote["merchandise_ore"])
+                self.assertEqual(quote["items"][0]["candidates"], [])
+        with patch.object(dots_mathem.AttachedMathem, "product_dietary_evidence",
+                          return_value={"unavailable": "detail_time_budget_exhausted"}):
+            pending = self.result(self.request)
+            self.assertIsNone(pending["merchandise_ore"])
+            self.assertIn("product_detail_pending", pending["items"][0]["reasons"])
+        self.assertEqual(self.state.read_bytes(), original)
+
+    def test_candidate_review_skips_unavailable_blocked_and_swedish_pet_food(self):
+        self.result({"operation": "profile", "action": "update", "changes": {
+            "diet": {"rules": [{"kind": "allergy", "term": "milk"}]}}})
+        pet = "Kattmat"
+        def offers(frame, reply):
+            if frame.get("tool") == "product_search":
+                rowset = reply["structuredContent"]["result"][0]["products"]
+                row = rowset[0]
+                rowset[:] = [{**row, "name": pet},
+                             {**row, "name": "Ägg", "availability": False, "id": 13},
+                             {**row, "name": "Ägg", "allergens": ["milk"], "id": 14},
+                             {**row, "name": "Ekologiska ägg", "id": 15}]
+
+        self.dot.host.reply_filter = offers
+        with patch.object(dots_mathem.AttachedMathem, "product_dietary_evidence", return_value={}) as details:
+            for pet in ("Kattmat", "Hundmat", "Kattfoder", "Hundfoder"):
+                for extra in ({}, {"candidate_approvals": [{"requirement_id": self.ids["ägg"], "candidate_refs": [12]}]}):
+                    with self.subTest(product=pet, extra=extra):
+                        quote = self.result({**self.request, **extra})
+                        self.assertIsNone(quote["merchandise_ore"])
+                        row, = quote["items"]
+                        self.assertEqual([candidate["product_ref"] for candidate in row["candidates"]], [15])
+                # Explicit reviews may enrich the chosen SKU. Never fetch unselected candidates.
+                self.assertTrue(all(call.args == ("12",) for call in details.call_args_list))
 
     def test_foreign_duplicate_unmeasured_and_stale_selections_never_search_or_mutate(self):
         original = self.state.read_bytes()

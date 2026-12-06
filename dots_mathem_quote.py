@@ -1,7 +1,8 @@
 """Current Mathem catalog prices for selected measured rows of a saved list."""
 from core import HouseholdError
+from dietary_assessment import assess
 import menu_planning as mp
-from product_planner import MAX_REQUIREMENTS, build_product_plan, ingredient_search
+from product_planner import MAX_REQUIREMENTS, build_product_plan, ingredient_search, nonfood_candidate
 from shopping_lists import build_list, effective_ingredient_decisions
 
 
@@ -30,6 +31,11 @@ def _priced_packages(selection, observed):
             "merchandise_ore": product["merchandise_ore"], "coverage_status": selection.get("coverage_status", "exact"),
             "counts_toward_total": selection.get("counts_toward_cart_and_totals", True),
             "dietary_assessments": product.get("dietary_assessments", [])}
+
+
+def _eligible(profile, product):
+    return (product["availability"] == "available" and not nonfood_candidate(product)
+            and not any(finding["blocked"] for finding in assess(profile, product)))
 
 
 def selected_quote(app, request):
@@ -73,13 +79,15 @@ def selected_quote(app, request):
         hints = {hint["product_ref"] for hint in row.get("product_hints", []) if hint.get("provider") == "mathem"}
         query = ingredient_search(row["identity"], "mathem")
         matches = [product["product_ref"] for product in observed.get("products", [])
-                   if product["availability"] == "available" and
+                   if _eligible(state["profile"], product) and
                    (product["product_ref"] in hints or product["name"].casefold() == query.casefold()
                     or product["name"].casefold() == (observed.get("scope", {}).get("provider_query") or query).casefold())]
         if len(matches) == 1:
             automatic.append({"requirement_id": row["requirement_id"], "candidate_refs": matches})
-    if automatic:
-        plan = build_product_plan(**arguments, candidate_approvals=[*choices, *automatic])
+    selected = [*choices, *automatic]
+    if selected:
+        app._observe_selected_product_diet(state["profile"], observations, selected, app.provider_client.deadline, {"reads": 0})
+        plan = build_product_plan(**arguments, candidate_approvals=selected)
 
     items = []
     foods = {row["requirement_id"]: ingredient_search(row["identity"], "mathem") for row in plan["requirements"]}
@@ -100,7 +108,8 @@ def selected_quote(app, request):
             reasons = [u["reason"] for u in plan["unresolved_requirements"] if u.get("requirement_id") == key]
             item.update(status="unresolved", merchandise_ore=None, reasons=reasons or ["package_price_or_allocation_unverified"],
                         candidates=[{"product_ref": p["product_ref"], "name": p["name"], "display": p["display"],
-                                     "availability": p["availability"]} for p in observed.get("products", [])])
+                                     "availability": p["availability"]} for p in observed.get("products", [])
+                                     if not observed.get("unavailable_reason") and _eligible(state["profile"], p)])
         items.append(item)
     latest = app.store.read()
     if build_list(latest)["list_ref"] != saved["list_ref"] or latest["profile"] != state["profile"]:
