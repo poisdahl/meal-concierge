@@ -34,8 +34,8 @@ You can start with menus and shopping lists and connect a store when you want to
 
 ### Set up with your agent
 
-Paste this into an agent that can run commands on the computer where you want
-your household. For a ChatGPT Dot or Grok Bot, use its own private conversation.
+Paste this message as written into an agent that can run commands on the
+computer where you want your household. For a ChatGPT Dot or Grok Bot, use its own private conversation.
 If Codex is setting up Hermes, for example, add “For my Hermes profile on my
 home server.” The [agent table](#agent-support) shows where to start.
 
@@ -44,8 +44,9 @@ Set up Meal Concierge for me from https://github.com/poisdahl/meal-concierge
 Use the project guides for installation, connection and verification only.
 Verify the target computer and household. Ask if the profile or group is unclear.
 Reuse an existing household with its current version, data, settings and guide.
-For a new installation, use the highest published stable program tag
-(vMAJOR.MINOR.PATCH) unless I name an exact release. Pin its full commit.
+For a new installation, look up the published stable program releases on GitHub.
+Choose the highest version number automatically unless I name an exact release.
+Skip recipe collections. Use the full commit the selected tag points to.
 Use the host guide in that checkout’s docs/ directory. Tell me if either
 the release or guide cannot be verified.
 
@@ -232,9 +233,10 @@ Send this to the agent that maintains your household. For a Dot, use its private
 ```text
 Update the Meal Concierge program for my existing household from
 https://github.com/poisdahl/meal-concierge. Ask if the target is unclear.
-Use the exact published program tag I request, or the highest stable program
-tag (vMAJOR.MINOR.PATCH) by default. Pin its full commit. Check my running
-build and any unfinished shopping first.
+Use the exact published program release I request. Otherwise, look up the
+published stable program releases and choose the highest version number.
+Skip recipe collections. Use the full commit the selected tag points to. Check my
+running build and any unfinished shopping first.
 If my build is ahead, keep it. If local changes or an open operation need
 attention, explain what needs resolving before switching builds.
 Use the maintenance and host instructions from the selected release.
@@ -277,9 +279,10 @@ tag, commit, any local changes and anything unknown. This is a version check onl
 For an availability check, send this message.
 
 ```text
-Check whether https://github.com/poisdahl/meal-concierge has a newer published
-stable program tag (vMAJOR.MINOR.PATCH). Compare it with the verified running
-build of my household and report both. This is a version check only.
+Find the highest version number among the published stable program releases
+at https://github.com/poisdahl/meal-concierge. Skip recipe collections. Compare
+it with my household’s verified running build and report both versions.
+This is a version check only.
 ```
 
 ## Add or update the recipe collection
