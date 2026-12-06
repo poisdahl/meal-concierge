@@ -45,8 +45,9 @@ Use the project guides for installation, connection and verification only.
 Verify the target computer and household. Ask if the profile or group is unclear.
 Reuse an existing household with its current version, data, settings and guide.
 For a new installation, use the highest published stable program tag
-(vMAJOR.MINOR.PATCH) unless I name one. Pin its full commit and use the host guide from that checkout’s
-docs/ directory. Tell me if you cannot verify the release or find the guide.
+(vMAJOR.MINOR.PATCH) unless I name an exact release. Pin its full commit.
+Use the host guide in that checkout’s docs/ directory. Tell me if either
+the release or guide cannot be verified.
 
 Before creating a household, offer Oda or MENY (Norway), Mathem (Sweden) or
 planning without a store. For unfinished setup, use my previous answers.
@@ -59,9 +60,9 @@ Check the skill and tools from the agent I’ll use. Report its running tag,
 full commit, any local changes and anything you couldn’t verify.
 ```
 
-If the agent cannot reach GitHub, add the exact published program tag and the
-path to its clean Git checkout on the target computer to your message. Setup still needs
-access to the host and its dependencies. [Release selection and requirements](docs/runtime.md#choose-a-program-release).
+If the target computer cannot reach GitHub, give the agent a clean checkout,
+its path on that computer, and the published tag and full commit you verified
+online. The installer still needs access to its dependencies. [Release selection and requirements](docs/runtime.md#choose-a-program-release).
 
 To upgrade an existing household, use the [update prompt](#update-meal-concierge).
 
@@ -231,7 +232,7 @@ Send this to the agent that maintains your household. For a Dot, use its private
 ```text
 Update the Meal Concierge program for my existing household from
 https://github.com/poisdahl/meal-concierge. Ask if the target is unclear.
-Select the latest published stable program tag (vMAJOR.MINOR.PATCH) and pin
+Select the highest published stable program tag (vMAJOR.MINOR.PATCH) and pin
 its full commit. Check my running build and any unfinished shopping first.
 If my build is ahead, keep it. If local changes or an open operation need
 attention, explain what needs resolving before switching builds.

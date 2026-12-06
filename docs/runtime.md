@@ -26,12 +26,23 @@ For a new installation or a requested program update, use the
    guide for version-specific requirements. Keep the selected commit even if
    an older tagged guide still says to obtain “latest main”.
 
-Look up the selected tag in the official repository and record its full commit.
+If the target cannot reach GitHub, you can use a checkout supplied for an
+**exact release**. Verify its published tag and full commit on a connected
+computer and give those values to the installing agent. Set `program_tag` to that tag.
+In the supplied checkout, compare both `git rev-parse "refs/tags/${program_tag}^{commit}"` and
+`git rev-parse HEAD` with that recorded commit. Check that `git status --porcelain`
+is empty. When both hashes and the clean status match, use that checkout and
+skip the remote lookup and clone below. If publication or identity is unknown,
+report what remains unverified.
+
+For a connected installation, look up the selected tag in the official
+repository and record its full commit.
 For an annotated tag, use the commit on the line ending in `^{}`. For a
-lightweight tag, use the single hash returned.
+lightweight tag, use the single hash returned. Replace `vMAJOR.MINOR.PATCH`
+with the selected published tag.
 
 ```sh
-program_tag='vMAJOR.MINOR.PATCH'  # Replace with the selected published tag
+program_tag='vMAJOR.MINOR.PATCH'
 git ls-remote --exit-code https://github.com/poisdahl/meal-concierge.git \
   "refs/tags/$program_tag" "refs/tags/$program_tag^{}"
 ```
@@ -40,7 +51,7 @@ Clone the same tag into a new directory outside the household data. Choose a
 writable path on the intended host.
 
 ```sh
-source_dir="$HOME/meal-concierge-$program_tag"  # Choose a new writable directory
+source_dir="$HOME/meal-concierge-$program_tag"
 git clone --branch "$program_tag" --depth 1 \
   https://github.com/poisdahl/meal-concierge.git "$source_dir"
 cd "$source_dir"
@@ -238,12 +249,8 @@ Start with [bounded maintenance](maintenance.md): read only the relevant update
 sections, reuse installation details and verify the defined checks rather than
 running a full product audit.
 
-> Update my existing Meal Concierge installation to the latest published stable
-> program release using docs/runtime.md#choose-a-program-release. Pin its tag to
-> a full commit; do not install main. Preserve my data, login and recipes. Follow
-> docs/maintenance.md and my agent’s update steps, refresh the connection if needed, and perform the
-> bounded verification. Report the release tag and running commit. Leave the
-> collection unchanged unless I request its update.
+The [program update prompt](https://github.com/poisdahl/meal-concierge#update-meal-concierge)
+is in the project's README. The procedure below updates the existing service.
 
 [Choose the target program release](#choose-a-program-release) first; use an exact
 published version when requested. If the same unmodified build is already running,
