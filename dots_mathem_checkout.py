@@ -217,7 +217,7 @@ class DotsMathemBrowser:
             return None
         result = self.exchange("mathem_card_status", {
             "instructions": "Read the original tab in place. Return {url,challenge_visible}. Use null for an external URL. "
-                            "Observe only the URL and whether the challenge is visible. Keep bank details private."},
+                            "Never enter or return BankID, bank credentials or other bank details."},
             deadline=deadline)
         fields(result, "url challenge_visible")
         if (result["url"] != SITE + "checkout/threeDS/?paymentId=" + context["payment_id"]

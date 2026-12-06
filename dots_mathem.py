@@ -380,14 +380,19 @@ class MathemApplication(Application):
         from dots_mathem_checkout import HANDOFF_RETURN
 
         result = super()._checkout_authentication_wait(pending, deadline)
-        if result.get("authentication_required"):
+        if not result:
+            return result
+        if result["authentication_required"]:
             result["next"] = (
                 "Hand over the matching bank challenge privately on the original Mathem tab. "
-                f"{HANDOFF_RETURN} With a fresh command UUID, call checkout.reconcile using the original "
-                "confirmation_id. Keep the tab open and never submit again. Verify the paid order "
-                "and matching signed-in receipt before reporting payment. Record this evidence before "
-                "a planned cancellation when time permits."
+                f"{HANDOFF_RETURN} Keep BankID and bank credentials out of chat. "
+                "Keep the tab open and never submit again."
             )
+        result["next"] += (
+            " With a fresh command UUID, call checkout.reconcile using the original confirmation_id. "
+            "Verify the paid order and matching signed-in receipt before reporting payment. "
+            "Record this evidence before a planned cancellation when time permits."
+        )
         return result
 
     def _store_readiness(self, checkout_payment=None):

@@ -606,7 +606,6 @@ class LibraryTests(unittest.TestCase):
     def prepare_checkout(self):
         from core import StateStore
         from dots_mathem_checkout import DotsMathemBrowser, SITE
-        from service import Application
         from test_dots_mathem_checkout import CheckoutTests
         from test_meal_concierge_mathem import MathemGuardedCheckoutTests
 
@@ -627,7 +626,8 @@ class LibraryTests(unittest.TestCase):
         def application(state, config, provider):
             provider.store = StateStore(state, native.settings_for(config))
             fixture.shop.finish_browser_frame = provider.finish_browser_frame
-            return Application(provider.store, fixture.shop,
+            fixture.shop.enrollment_verified_at = None
+            return native.MathemApplication(provider.store, fixture.shop,
                                DotsMathemBrowser(fixture.shop, provider.browser_exchange, tab_id="tab"))
         self.enterContext(patch.object(native, "application", application))
         class BrowserHost(Host):
@@ -639,9 +639,12 @@ class LibraryTests(unittest.TestCase):
                 if frame["effect"] == "write":
                     if self.disposition == "lost":
                         raise TaskLost()
-                    value = {"clicked": False, "before_click": frame["arguments"]["approved_observation"],
-                             "url": page.observation["url"], "host_result": "blocked_before_dispatch",
-                             "owner_handoff_started": self.disposition != "definite_stop"}
+                    if self.disposition == "bank_challenge":
+                        value = page.exchange(frame["operation"], frame["arguments"], write=True)
+                    else:
+                        value = {"clicked": False, "before_click": frame["arguments"]["approved_observation"],
+                                 "url": page.observation["url"], "host_result": "blocked_before_dispatch",
+                                 "owner_handoff_started": self.disposition != "definite_stop"}
                 else:
                     value = page.exchange(frame["operation"], frame["arguments"])
                 return {"reply_to": frame["call_id"], "browser_binding": frame["browser_binding"],
@@ -670,6 +673,33 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse(ambiguous["ok"], ambiguous)
         self.assertEqual(ambiguous["library_pending"]["confirmation_id"], retry["confirmation_id"])
         self.assertEqual(self.call(self.home, retry, host=host)["status"], "original_write_pending")
+
+    def test_private_bank_handoff_reopens_historical_receipt_then_reads_original_purchase(self):
+        fixture, host, bound, confirm = self.prepare_checkout()
+        host.disposition = "bank_challenge"
+        command = str(uuid.uuid4())
+        submitted = self.call(self.home, confirm, command, host=host)
+        self.assertTrue(submitted["result"]["authentication_required"], submitted)
+        self.assertIn("Return control", submitted["result"]["next"])
+        new = self.fresh("bank-return")
+        self.reopen(new, bound)
+        historical = self.run_at(new, "library-receipt", {"request_id": command}, host=host)
+        self.assertTrue(historical["historical"])
+        self.assertEqual(historical["result"], submitted["result"])
+        fixture.shop.orders.append(fixture.order())
+        fixture.shop.tracking = "paid_and_modifiable"
+        fixture.shop.cart = {"items": [], "subtotal": 0, "delivery": None}
+        reconcile = {**confirm, "action": "reconcile"}
+        waiting = self.call(new, reconcile, host=host)
+        self.assertEqual(waiting["status"], "original_write_pending")
+        self.assertIn("checkout.reconcile", waiting["next"])
+        self.assertFalse(waiting["dispatch"])
+        with patch("dots_mathem_library.wall_time", return_value=10**11), patch.object(
+                native, "wall_now", return_value=datetime.now(timezone.utc) + timedelta(hours=1)):
+            result = self.call(new, reconcile, host=host)
+        self.assertTrue(result["result"]["confirmed"], result)
+        self.assertIsNone(result["library_pending"])
+        self.assertEqual(sum(frame.get("operation") == "mathem_checkout_submit" for frame in host.frames), 1)
 
     def test_checkout_survives_lost_scratch_after_payment_click(self):
         fixture, host, bound, confirm = self.prepare_checkout()

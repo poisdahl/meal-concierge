@@ -602,8 +602,16 @@ def run(home, action, value, build, reader, stdin, stdout, emit):
             if pending and not duplicate:
                 mode = recovery_allowed(pending, value.get("request", {}))
                 if mode is None or mode == "reconcile" and wall_time() <= dots.timestamp(pending["expires_at"]).timestamp():
-                    return {"ok": False, "status": "original_write_pending", "pending": pending,
-                            "library_checkpoint": register.current, "dispatch": False}
+                    waiting = {"ok": False, "status": "original_write_pending", "pending": pending,
+                               "library_checkpoint": register.current, "dispatch": False}
+                    if (mode == "reconcile" and pending["operation"] == "mathem_checkout_submit"
+                            and pending.get("confirmation_id")
+                            and value["request"].get("confirmation_id") == pending["confirmation_id"]):
+                        waiting["next"] = (
+                            "Keep the original tab open. After pending.expires_at, call checkout.reconcile with "
+                            "a fresh command UUID and the same confirmation_id to verify the merchant receipt."
+                        )
+                    return waiting
             publication_failed = False
             issued = False
             expired_before_emit = False
