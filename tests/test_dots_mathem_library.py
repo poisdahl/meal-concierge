@@ -639,8 +639,10 @@ class LibraryTests(unittest.TestCase):
                 if frame["effect"] == "write":
                     if self.disposition == "lost":
                         raise TaskLost()
-                    if self.disposition == "bank_challenge":
+                    if self.disposition in {"bank_challenge", "unknown_redirect"}:
                         value = page.exchange(frame["operation"], frame["arguments"], write=True)
+                        if self.disposition == "unknown_redirect":
+                            value["url"] = None
                     else:
                         value = {"clicked": False, "before_click": frame["arguments"]["approved_observation"],
                                  "url": page.observation["url"], "host_result": "blocked_before_dispatch",
@@ -698,6 +700,16 @@ class LibraryTests(unittest.TestCase):
         result = self.call(new, reconcile, host=host)
         self.assertTrue(result["result"]["confirmed"], result)
         self.assertIsNone(result["library_pending"])
+        self.assertEqual(sum(frame.get("operation") == "mathem_checkout_submit" for frame in host.frames), 1)
+
+    def test_acknowledged_click_with_unknown_redirect_waits_for_original_permit(self):
+        _, host, _, confirm = self.prepare_checkout()
+        host.disposition = "unknown_redirect"
+        submitted = self.call(self.home, confirm, host=host)
+        self.assertEqual(submitted["result"]["authentication_status"], "unavailable", submitted)
+        waiting = self.call(self.home, {**confirm, "action": "reconcile"}, host=host)
+        self.assertEqual(waiting["status"], "original_write_pending")
+        self.assertFalse(waiting["dispatch"])
         self.assertEqual(sum(frame.get("operation") == "mathem_checkout_submit" for frame in host.frames), 1)
 
     def test_checkout_survives_lost_scratch_after_payment_click(self):

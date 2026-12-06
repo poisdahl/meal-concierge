@@ -521,7 +521,8 @@ def bank_handoff_recorded(snapshot, pending):
     """A persisted post-click receipt allows an early read of the same payment."""
     state = snapshot["state"]
     current = state.get("pending_checkout") or {}
-    if state.get("dots_mathem_live_write") or current.get("confirmation_id") != pending["confirmation_id"]:
+    if (state.get("dots_mathem_live_write") or not current.get("authentication_context")
+            or current.get("confirmation_id") != pending["confirmation_id"]):
         return False
     encoded = snapshot["calls"].get(pending["request_id"] + ".receipt.json")
     if encoded is None:
@@ -531,7 +532,7 @@ def bank_handoff_recorded(snapshot, pending):
     return (receipt.get("ok") is True and receipt.get("request_id") == pending["request_id"]
             and result.get("confirmation_id") == pending["confirmation_id"]
             and result.get("payment_followup_required") is True
-            and result.get("authentication_status") in {"challenge", "awaiting_outcome", "unavailable"})
+            and result.get("authentication_status") in {"challenge", "awaiting_outcome"})
 
 
 def checkout_not_dispatched(pending, state):
