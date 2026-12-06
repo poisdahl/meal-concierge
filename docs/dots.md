@@ -362,8 +362,9 @@ Local Chrome and the store app have separate sessions.
    and the original `confirmation_id`. Wait for Mathem's paid order tracking
    and matching signed-in SEK receipt before reporting payment. A saved command
    receipt can be reopened with its UUID, but contains only the earlier result.
-   If the private Library register returns `original_write_pending`, resume
-   that reconciliation after `pending.expires_at`.
+   A recorded bank handoff can be reconciled immediately, including after reopening
+   the private register. If the submission was interrupted and the register returns
+   `original_write_pending`, resume that reconciliation after `pending.expires_at`.
    If the owner plans to cancel, capture the purchase evidence first when time
    allows. For cancellation use Mathem directly, then check the same order
    with `orders.get`. Report cancellation and any refund separately. If the owner

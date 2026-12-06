@@ -87,7 +87,8 @@ send **Klar** or **Ferdig** (Done) only if the chat still shows **Waiting for
 you**. On return, resume immediately. Use a fresh command UUID for
 `checkout.reconcile` with the original `confirmation_id` and verify paid tracking
 and the matching signed-in receipt. Reopening the old command UUID only shows
-its historical result. Before a planned cancellation through Mathem,
+its historical result. If a lost submission returns `original_write_pending`,
+resume the same reconciliation after `pending.expires_at`. Before a planned cancellation through Mathem,
 record the purchase evidence when time permits. Check the same order afterward.
 On scratch, bind its
 private Library file before the first native command following enrollment.

@@ -690,13 +690,12 @@ class LibraryTests(unittest.TestCase):
         fixture.shop.tracking = "paid_and_modifiable"
         fixture.shop.cart = {"items": [], "subtotal": 0, "delivery": None}
         reconcile = {**confirm, "action": "reconcile"}
-        waiting = self.call(new, reconcile, host=host)
-        self.assertEqual(waiting["status"], "original_write_pending")
-        self.assertIn("checkout.reconcile", waiting["next"])
-        self.assertFalse(waiting["dispatch"])
-        with patch("dots_mathem_library.wall_time", return_value=10**11), patch.object(
-                native, "wall_now", return_value=datetime.now(timezone.utc) + timedelta(hours=1)):
-            result = self.call(new, reconcile, host=host)
+        self.assertEqual(self.call(new, {**reconcile, "confirmation_id": "different"}, host=host)["status"],
+                         "original_write_pending")
+        self.assertEqual(self.call(new, {**reconcile, "order_id": "123456"}, host=host)["status"],
+                         "original_write_pending")
+        self.assertEqual(self.call(new, confirm, host=host)["status"], "original_write_pending")
+        result = self.call(new, reconcile, host=host)
         self.assertTrue(result["result"]["confirmed"], result)
         self.assertIsNone(result["library_pending"])
         self.assertEqual(sum(frame.get("operation") == "mathem_checkout_submit" for frame in host.frames), 1)
@@ -709,6 +708,10 @@ class LibraryTests(unittest.TestCase):
         new = self.fresh("checkout-recovery")
         reopened = self.reopen(new, bound)
         self.assertEqual(reopened["pending"]["operation"], "mathem_checkout_submit")
+        waiting = self.call(new, {**confirm, "action": "reconcile"}, host=host)
+        self.assertEqual(waiting["status"], "original_write_pending")
+        self.assertIn("checkout.reconcile", waiting["next"])
+        self.assertFalse(waiting["dispatch"])
         last = self.temp / "pending-checkpoint.json"
         last.write_bytes(dots.encoded(reopened["library_checkpoint"]))
         with patch.dict(self.build, source_commit="7"*40), self.assertRaisesRegex(ValueError, "original build"):
