@@ -63,7 +63,7 @@ publisher but the agent can open the actual page, it can import the observed
 recipe with its publisher, original link and quoted ingredient and method
 evidence. If reading still fails, the agent explains which source is missing.
 You can choose from the sourced dishes it found or ask it to fill a gap with
-clearly labelled original recipes.
+clearly labelled agent-created recipes.
 You can still give it recipe links and text when automatic web search is off.
 See [recipe search](recipe-search.md#choose-a-backend).
 

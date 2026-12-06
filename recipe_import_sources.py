@@ -379,8 +379,8 @@ def _firecrawl_page(url: str) -> bytes:
         addresses = socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)
         if not addresses or len(addresses) > 32 or any(not _public_address(a[4][0]) for a in addresses):
             raise RecipeImportSourceError("public recipe URLs cannot resolve to nonpublic addresses")
-    except _SourceReadLimited:
-        raise
+    except socket.gaierror as exc:
+        raise _SourceReadLimited("public recipe URL DNS is unavailable") from exc
     except (OSError, ValueError) as exc:
         raise RecipeImportSourceError("public recipe URL DNS is unavailable or nonpublic") from exc
     data = firecrawl_request("scrape", {"url": checked, "formats": ["rawHtml"],

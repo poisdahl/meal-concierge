@@ -137,6 +137,35 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.assertNotIn("plugin_id", damaged)
         self.assertEqual(status()["recipe_source"]["status"], "requires_recovery")
 
+    def test_busy_hosted_home_keeps_the_same_pair_until_a_fresh_read(self):
+        from runtime_ownership import file_lock
+
+        self.call("setup", "apply", keep_current=False, changes={"store_choice": "oda", "recipe_sources": {"oda": True}})
+        receipt = self.cart_receipt()
+        self.bind(receipt, True)
+        original = (self.plan / dots_oda_recipes.PAIR).read_bytes()
+        with file_lock(self.shop / ".installer.lock"):
+            tools = self.execute(self.plan, self.plan_release, "tools")
+            self.assertEqual(tools["oda_recipe_source"]["status"], "busy")
+            self.assertNotIn("bind_command", tools["oda_recipe_source"])
+            self.assertNotIn("details link", tools["oda_setup"])
+            pending = self.call("setup", "show")["result"]
+            readiness = pending["store_readiness"]
+            self.assertEqual(readiness["connection_check"]["pairing"], "busy")
+            self.assertEqual(readiness["recipe_source"]["status"], "busy")
+            self.assertNotIn("oda-recipes-bind", pending["guide"]["oda_on_this_dot"])
+            self.assertNotIn("existing_library_recovery", readiness["shopping_storage"])
+            queried = self.call("recipes", "discover", source="oda", query="middag", projection="summary")
+            self.assertIn("Another command", queried["result"]["sources"][0]["reason"])
+            self.assertIn("Another command", self.call("recipes", "oda_candidates")["error"])
+            self.assertEqual(self.bind(receipt, True)["status"], "busy")
+        restored = self.execute(self.plan, self.plan_release, "tools")["oda_recipe_source"]
+        self.assertEqual((restored["status"], restored["request_id"]), ("verified", receipt))
+        self.assertEqual((self.plan / dots_oda_recipes.PAIR).read_bytes(), original)
+        with patch.object(install, "completed_manifest", side_effect=RuntimeError("synthetic manifest error")):
+            damaged = dots_oda_recipes.pair_status(self.plan, self.plan / "state", self.build)
+            self.assertEqual(damaged["status"], "unavailable")
+
     def test_readiness_recovers_the_existing_shopping_journal_after_local_metadata_loss(self):
         import hosted_oda_cart as cart
         import hosted_oda_library_cart as shopping
@@ -151,6 +180,7 @@ class DotsOdaRecipesTests(unittest.TestCase):
         self.assertEqual(empty["status"], "requires_registration")
         self.assertIn("--planning-home", empty["next_action"])
         self.assertIn("known first enrollment", empty["next_action"])
+        self.assertIn("If custody is unknown at first enrollment, ask once", empty["next_action"])
         self.assertIn("fresh scratch directory cannot establish first use", empty["next_action"])
         recovery = empty["existing_library_recovery"]
         self.assertIn("library-shopping-bind FILE_ID --registration-file PRIVATE_KEY_FILE", recovery)
@@ -269,7 +299,8 @@ class DotsOdaRecipesTests(unittest.TestCase):
             result = self.call("recipes", "discover", source="oda", query="middag", projection=projection)
             source = next(row for row in result["result"]["sources"] if row["source"] == "oda")
             self.assertEqual(source["status"], "ineligible")
-            self.assertIn("verified hosted Oda recipe source", source["reason"])
+            self.assertIn("Finish connecting Oda on this host", source["reason"])
+            self.assertIn("On a Dot, follow store_readiness.connection_check", source["reason"])
 
     def test_explicit_no_store_suspends_legacy_pair_until_oda_is_selected_again(self):
         cart = self.cart_receipt()

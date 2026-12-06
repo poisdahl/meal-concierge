@@ -160,8 +160,8 @@ sources. Keep the defaults or describe changes. New households start with an
 
 Meal-plan requests normally create editable saved proposals, with recipe sources
 and adaptations marked. Each published dish links to its source. If a requested
-source cannot be read, the agent explains the gap before offering original
-recipes. An original dish is labelled in the menu.
+source cannot be read, the agent explains the gap before offering to create
+a recipe. The menu labels each agent-created dish.
 
 For a one-off shop with flexible dates, ask for delivery options. The agent
 shows any existing reservation, the earliest window it finds and tomorrow's

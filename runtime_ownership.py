@@ -32,6 +32,10 @@ def effective_owner(uid=None, gid=None):
             os.setegid(old_gid)
 
 
+class OwnershipLockBusy(RuntimeError):
+    """Another owner currently holds the requested nonblocking lock."""
+
+
 class OwnershipLockTimeout(RuntimeError):
     """Another owner held the lock through the requested wait."""
 
@@ -60,7 +64,7 @@ def file_lock(path, uid=None, gid=None, *, read_only=False, wait_seconds=0):
                 if remaining <= 0:
                     if wait_seconds:
                         raise OwnershipLockTimeout(f'target still owned: {path}') from exc
-                    raise RuntimeError(f'target already owned: {path}') from exc
+                    raise OwnershipLockBusy(f'target already owned: {path}') from exc
                 time.sleep(min(0.1, remaining))
         yield
     finally:

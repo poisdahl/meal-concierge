@@ -333,8 +333,13 @@ fields before the shared import/save workflow.
 
 ## Supplied text and host transcriptions
 
-`read_transcript` accepts `kind: pasted_text`, `photo_transcript` or
-`pdf_transcript`, one to 20 uniquely numbered `pages`, and an `interpretation`.
+`read_transcript` accepts `kind` values `pasted_text`, `photo_transcript`,
+`pdf_transcript` and `host_web_transcript`, one to 20 uniquely numbered
+`pages`, and an `interpretation`. Use `host_web_transcript` for a complete
+publisher recipe the host actually opened. Include the public HTTPS URL,
+publisher and original title in `attribution`, quote the source in the
+interpretation, and supply the full storage decision. For automatic discovery,
+pass `web_discovery=true` and preserve the original `search_context`.
 Each page supplies `page` and `text`; an unreadable page supplies an explicit
 `issue`. Combined source text and issues are limited to 64 KiB of UTF-8.
 The reader does not open files or perform OCR. Photo/PDF text must come from

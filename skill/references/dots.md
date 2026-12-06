@@ -40,7 +40,7 @@ new quantities through adaptation. Check that the saved servings, cooking
 steps, time estimates and measured shopping requirements describe the same
 version. If a requested source is inaccessible, try a supported full-page read or
 use another enabled source within the request. Explain any remaining gap before
-offering an original dish, and label original recipes in the menu. Keep dry lentils distinct from cooked drained lentils when matching
+offering to create a dish, and label agent-created recipes in the menu. Keep dry lentils distinct from cooked drained lentils when matching
 packages.
 
 At first setup present the store question and all four choices in the owner's
@@ -95,8 +95,9 @@ and save the measured menu and shopping list before shopping. On scratch, bind t
 plan to the ordinary shopping register. Reuse the identified account, cart and
 original journal. For known first use, create the private register and retain
 its separate key in approved private storage as part of the shopping request.
-Resolve a specific custody, competing shopper or storage uncertainty with the
-owner if needed. If the hosted directory is missing,
+Reuse the owner's existing designation of the cart for exclusive use. If
+custody is unknown at first enrollment, ask once whether another shopper will
+use it during this operation. Resolve any uncertainty about private storage. If the hosted directory is missing,
 recover the original workspace or follow **Ordinary Oda shopping with a
 private Library file**. Keep using an already open shopping journal for
 eligible operations while the original planning pairing is checked. For

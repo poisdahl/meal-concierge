@@ -575,6 +575,11 @@ def package_description_digest(description):
     return hosted_oda.arguments_digest(text)
 
 
+def package_label_for_review(description):
+    text = _display_text(description, maximum=300)
+    return text if text and text.isprintable() else None
+
+
 def price_independent_identity(product, actual, expected, description_digest):
     if actual["name"] != expected["name"]:
         return False

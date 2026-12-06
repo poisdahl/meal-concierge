@@ -188,7 +188,7 @@ the bank and enabled websites when setting up Oda. Link the two homes using
 the [verified recipe search workflow](#oda-product-and-recipe-searches).
 If a source the owner requested still needs pairing or cannot be read, explain
 what is missing while choosing the menu. Use another enabled source or offer
-original dishes for the owner to choose. Label original dishes when presented.
+to create recipes for the remaining slots. Label each agent-created dish when presented.
 Ranking follows the household's source preferences. Present the reopened
 menu and quantified shopping list inline, including publisher links, changed
 portions and significant substitutions.
@@ -460,7 +460,7 @@ entry. Reuse the ID from trusted host connection metadata when available.
 If it is missing, ask once for the connected app's details link from the
 owner's ChatGPT Plugins page. They can copy the personal details link in the
 web client or the personal desktop link beginning with `app://-/plugins/dev-`.
-Pass the copied link intact to the installer. Keep the original planning installation. For saved-menu shopping,
+Pass the copied link intact as one quoted installer argument. Keep the original planning installation. For saved-menu shopping,
 checkout, delivery reservations and order changes, keep Oda state under the
 canonical `/workspace/shared`, or enroll an exclusive cart in a
 [private Oda shopping register](#ordinary-oda-shopping-with-a-private-library-file).
@@ -470,7 +470,7 @@ match the selected address ID from the attached app to the address edit link in
 the signed-in cloud browser and verify the approved ordinary cart or exact order.
 
 ```sh
-./install.sh install --manager external --provider oda --oda-plugin ACTUAL_PLUGIN_ID \
+./install.sh install --manager external --provider oda --oda-plugin 'ACTUAL_PLUGIN_ID_OR_COPIED_DETAILS_LINK' \
   --household 'My Oda household' \
   --home /workspace/shared/meal-concierge-oda/household \
   --code-root /workspace/shared/meal-concierge-oda/program
@@ -1005,7 +1005,7 @@ cart that you control for the whole operation. The cart can contain up to 64 uni
 ungrouped product lines and must have no delivery slot selected. Existing
 packages of the chosen products count toward the menu's needs. Existing
 unrelated items stay in the cart. The runner reviews up to 64 measured menu
-requirements together, with one distinct fixed-size product per requirement.
+requirements together. Each uses a measured fixed-size product. Compatible rows for the same food can share one package.
 The full quote can cover up to 192 packages. The runner splits the product
 searches internally. The saved shopping list and its recorded pantry
 decisions determine the quantities.
@@ -1098,9 +1098,10 @@ stage below runs on the selected Oda program with private JSON on stdin:
    `review_digest` and `approved_cart_total_ore` to `approve_cart_prices` and
    complete its independent read with `observe_cart_prices`. This settles
    the existing addition without adding the goods again. Delivery and purchase
-   retain their own checks. If identity, quantities or the approved terms
-   change, follow the journal's reported next step. In restore mode, use
-   `remove` only after reading
+   retain their own checks. If the amount changes again, start a fresh price
+   review. If products or quantities differ, use `recheck` on the original
+   operation and explain the discrepancy. Use `remove` for a supported
+   restoration only if the owner requests it. In restore mode, use it after reading
    the original result and verifying the new quantities independently. Invoke
    the resulting inverse once. Check both `restored_lines_match` and
    `restoration_amounts_match` before reporting that the original cart and
@@ -1224,9 +1225,11 @@ on Oda’s site.
 On a Dot with writable scratch, keep the ordinary Oda shopping journal
 in one unshared Library file. Reuse the verified account, cart and original
 journal. When first use is established and the private file and key can be
-retained, set them up as part of the ordinary shopping request. Ask about
-a specific uncertainty, such as another shopper using the cart or where to
-retain the private key. A conditional write coordinates everyone using that
+retained, set them up as part of the ordinary shopping request. Reuse the
+owner's designation of this cart for exclusive use during the operation. If
+that is unknown at first enrollment, ask once whether another shopper will
+use it before finishing. An account read alone cannot establish custody.
+Resolve any uncertainty about where to retain the private key. A conditional write coordinates everyone using that
 file. Oda can also be changed by shoppers outside this register.
 When designating a different file, settle the original operation, retire
 its registration and verify retirement. Retain it for receipt lookup.

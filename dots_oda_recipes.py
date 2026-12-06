@@ -1,5 +1,5 @@
 """Read-only Oda recipe evidence for a separately enrolled Dots planning home."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import argparse
 from pathlib import Path
 import os
@@ -7,14 +7,18 @@ import os
 import hosted_oda
 import install
 from core import HouseholdError, StateStore
-from dots_onboarding import ODA_PAIR_PENDING, ODA_RECIPE_OFF, ODA_RECIPE_SEARCH
+from dots_onboarding import ODA_PAIR_BUSY, ODA_PAIR_PENDING, ODA_RECIPE_OFF, ODA_RECIPE_SEARCH
 from on_demand import _private_directory, _read_file, _json
-from runtime_ownership import file_lock
+from runtime_ownership import OwnershipLockBusy, file_lock
 
 
 PAIR = "dots-oda-recipe-source.json"
 PAGES = "dots_oda_recipe_pages"
 MAX_PAGES = 8
+
+
+class HostedHomeBusy(HouseholdError):
+    """The original hosted Oda home is in use during a planning read."""
 
 
 def _ledger(state, *, create=False):
@@ -36,7 +40,11 @@ def hosted_home(home, build):
     if not home.is_absolute() or home != home.resolve(strict=True):
         raise ValueError("use the canonical private hosted Oda home")
     _private_directory(home)
-    with file_lock(home / ".installer.lock", read_only=True):
+    with ExitStack() as locks:
+        try:
+            locks.enter_context(file_lock(home / ".installer.lock", read_only=True))
+        except OwnershipLockBusy as exc:
+            raise HostedHomeBusy(ODA_PAIR_BUSY) from exc
         meta = install.completed_manifest(home)
         root, release = Path(meta["code_root"]), Path(meta["release"])
         paths = {k: Path(meta["paths"][k]) for k in ("state", "config")}
@@ -135,6 +143,8 @@ def pair_status(home, state, build):
                 shopping = {"cart_write_unavailable": "Recover the original Oda shopping journal"}
             return {"status": "verified", "request_id": record["cart_receipt"], "observed_at": cart["response"]["observed_at"],
                     "hosted_home": remote["home"], "plugin_id": remote["plugin"], "shopping": shopping}
+    except HostedHomeBusy:
+        return {"status": "busy", "next": ODA_PAIR_BUSY}
     except (argparse.ArgumentTypeError, KeyError, OSError, TypeError, ValueError, RuntimeError):
         return {"status": "unavailable", "next": "Reopen the original private planning and hosted Oda homes on matching program releases and restore their original registration."}
 

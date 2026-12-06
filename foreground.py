@@ -18,7 +18,7 @@ sys.path.insert(0, str(SOURCE))
 import cli
 import install
 import installed_dots
-from dots_onboarding import ODA_RECIPE_BIND, ODA_RECIPE_SEARCH, preference_question, store_readiness
+from dots_onboarding import ODA_PAIR_BUSY, ODA_RECIPE_BIND, ODA_RECIPE_SEARCH, preference_question, store_readiness
 from build_identity import verify_release_layout
 from rpc_client import ServiceError
 from runtime_ownership import OwnershipLockTimeout, file_lock
@@ -426,6 +426,9 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                 setup = result.get("setup") or state["setup"]
                 result["store_readiness"] = store_readiness(setup, oda_status, mathem_status,
                                                            oda_recipes_enabled=state["profile"]["recipes"]["sources"]["oda"])
+                if result["store_readiness"]["connection_check"].get("pairing") == "busy" and "guide" in result:
+                    result["guide"]["oda_on_this_dot"] = ODA_PAIR_BUSY
+                    result["guide"]["store_connections_on_this_dot"]["oda"] = ODA_PAIR_BUSY
                 if result.get("configuration_required") and result["current"].get("store_choice") is not None:
                     result["question"] = preference_question(result["current"], state["schedule"])
                 changes = arguments.get("changes") or {}
@@ -608,8 +611,12 @@ def execute(options):
             directory = receipt_directory(state)
             if options.action == "oda-recipes-bind":
                 import dots_oda_recipes
-                return dots_oda_recipes.bind(home, state, settings, build, options.hosted_home,
-                                             options.receipt, enable=options.enable_recipes), 0
+                try:
+                    return dots_oda_recipes.bind(home, state, settings, build, options.hosted_home,
+                                                 options.receipt, enable=options.enable_recipes), 0
+                except dots_oda_recipes.HostedHomeBusy:
+                    return {"ok": False, "status": "busy", "next": "After the hosted Oda command finishes, repeat "
+                            "the same bind with its original home and cart read receipt."}, 1
             if options.action == "receipt":
                 return receipt_view(read_receipt(directory, options.request_id), options.request_id)
             if options.action in {"library-bind", "library-cart", "library-shopping-bind", "library-shopping"}:
@@ -655,11 +662,16 @@ def execute(options):
                 import dots_mathem_library
                 import dots_oda_recipes
 
+                source = dots_oda_recipes.pair_status(home, state, build)
+                oda_guide = ODA_CONNECTION_GUIDE
+                if source["status"] == "busy":
+                    oda_guide = ODA_PAIR_BUSY
+                else:
+                    source.update(bind_command=ODA_RECIPE_BIND, discovery=ODA_RECIPE_SEARCH)
                 return {"ok": True, "provider": "none", "household": settings["household"], "build": build,
                         "operations": sorted(TOOLS), "products_actions": ["record_ingredients"],
-                        "oda_setup": ODA_CONNECTION_GUIDE, "store_connections": STORE_GUIDES.copy(),
-                        "oda_recipe_source": {**dots_oda_recipes.pair_status(home, state, build),
-                            "bind_command": ODA_RECIPE_BIND, "discovery": ODA_RECIPE_SEARCH},
+                        "oda_setup": oda_guide, "store_connections": {**STORE_GUIDES, "oda": oda_guide},
+                        "oda_recipe_source": source,
                         "catalog": {"provider": "meny", "scope": "public_catalog", "actions": MENY_CATALOG_ACTIONS},
                         "native_meny": installed_dots.discovery(home, meta, SOURCE, build),
                         "native_mathem": dots_mathem_library.discovery(home, build),
@@ -707,8 +719,11 @@ def execute(options):
                 service_options = service.parser().parse_args(install.service_args(meta)[4:])
                 note_runtime_open(state)
                 app = service.build_application(service_options, settings)
-                if oda_status()["status"] == "verified":
+                pair = oda_status()
+                if pair["status"] == "verified":
                     app.planning_recipe_source = dots_oda_recipes.RecipeSource(home, state, app.store, build)
+                elif pair["status"] == "busy" and app.store.read()["setup"].get("store_choice") in (None, "oda"):
+                    app.planning_recipe_source_retry = pair["next"]
                 return app
 
             outputs = {"image_output": options.image_output, "delivery_output": options.delivery_output}

@@ -2,6 +2,10 @@
 
 
 ODA_RECIPE_BIND = "oda-recipes-bind --hosted-home PATH --receipt CART_READ_UUID"
+ODA_PAIR_BUSY = (
+    "Another command is using the hosted Oda home. After it finishes, rerun planning tools or call setup show "
+    "with a new request UUID to check the same home and pairing."
+)
 ODA_PAIR_PENDING = (
     "Pairing with this planning household is pending. A cart read directly in the attached app confirms app access only. "
     "Reopen the known hosted Oda home or follow tools.oda_setup for first enrollment. Use its installed cart get "
@@ -18,7 +22,8 @@ ODA_RECIPE_SEARCH = (
 ODA_RECIPE_OFF = ("Oda recipes are off. If requested, enable them in the planning home with setup apply, "
                   "keep_current=false and changes.recipe_sources.oda=true. " + ODA_RECIPE_SEARCH)
 ODA_LIBRARY_WITHOUT_MENU = (
-    "Use library-shopping for approved individual items. This published register has no saved-menu source. "
+    "This published register has no saved-menu source. Use its installed commands for existing receipts, "
+    "delivery, checkout or eligible order changes. "
     "For a saved-menu operation, reopen its original planning-bound shopping journal if one exists. "
     "Rebinding this file cannot add a planning home."
 )
@@ -26,7 +31,9 @@ ODA_FIRST_SHOPPING_SETUP = (
     "For an ordinary shopping request, reuse the verified account, cart and its original workspace or Library "
     "journal. If this is known first enrollment for that cart, create the owner-only shopping file and retain "
     "its recovery key separately in the household's approved private storage as part of setup. No separate "
-    "file-creation or routine cart-use question is needed. A fresh scratch directory cannot establish first "
+    "file-creation or routine cart-use question is needed. Reuse the owner's existing designation of the cart "
+    "for exclusive use during this operation. If custody is unknown at first enrollment, ask once whether "
+    "anyone else will use the cart. A fresh scratch directory cannot establish first "
     "use or exclusive custody. If an existing journal, another shopper or the private recovery destination "
     "is in doubt, resolve that specific issue before making changes. For saved-menu shopping, include "
     "--planning-home /absolute/original/planning/home on the first library-shopping-bind."
@@ -126,6 +133,10 @@ def store_readiness(setup, oda_status, mathem_status=None, *, oda_recipes_enable
         return result
 
     pair = oda_status() if oda_status else {"status": "unpaired"}
+    if pair["status"] == "busy":
+        result["connection_check"] = {"status": "busy", "pairing": "busy", "next_action": ODA_PAIR_BUSY}
+        result["recipe_source"] = {"status": "busy", "next_action": ODA_PAIR_BUSY}
+        return result
     if pair["status"] != "verified":
         result["connection_check"] = {
             "status": "unverified",

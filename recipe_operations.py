@@ -666,7 +666,10 @@ class RecipeOperations:
 
     def _ineligible_recipe_reason(self, source, state):
         if source == "oda" and self.provider == "none" and state["setup"].get("store_choice") == "oda":
-            return "Oda is selected. Check store_readiness.connection_check to link or recover the verified hosted Oda recipe source."
+            if retry := getattr(self, "planning_recipe_source_retry", None):
+                return retry
+            return ("Oda is selected, but its recipes are unavailable. Finish connecting Oda on this host. "
+                    "On a Dot, follow store_readiness.connection_check for the hosted Oda recipe source.")
         return f"select {source.upper()} to use its recipes"
 
     def _compact_discovery(self, request):
@@ -853,7 +856,7 @@ class RecipeOperations:
                 raise _InvalidRecipeCursor("the local recipe bank is disabled; start a new search")
             bank_offset = cursor["offset"]
             enabled = ["internal"]  # Continuation never repeats optional network searches.
-        per_source = min(5, max(1, math.ceil(total_limit / len(enabled))))
+        per_source = min(5, max(1, math.ceil(total_limit / len(enabled)))) if enabled else 0
         recipe_profile = state["profile"]["recipes"]
         # Every source is asked for the same share. A preferred source is listed
         # first in each round and an occasional one last, so the occasional
@@ -3363,7 +3366,8 @@ class RecipeOperations:
         if action == "oda_candidates":
             linked = getattr(self, "planning_recipe_source", None)
             if not linked or not linked.enabled:
-                raise RecipeError("connect the hosted Oda recipe source and enable Oda recipes in setup")
+                raise RecipeError(getattr(self, "planning_recipe_source_retry", None)
+                                  or "connect the hosted Oda recipe source and enable Oda recipes in setup")
             return linked.candidates(self, request)
         if action == "web_search":
             from web_recipes import search_web

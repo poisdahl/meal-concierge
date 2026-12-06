@@ -605,7 +605,8 @@ def can_review_cart_prices(record):
             and "restores_operation_id" not in record and "partial_add_quantities" not in menu
             and isinstance(record.get("add_response"), dict) and record["add_response"].get("is_error") is False
             and all(isinstance(menu.get(source), dict) and menu[source].get("quantities_match") is True
-                    for source in ("add_reply_prices", "cart_review")))
+                    for source in ("add_reply_prices", "cart_review"))
+            and menu["add_reply_prices"].get("product_identity_match") is not False)
 
 
 def review_cart_prices(record, value, key):
@@ -623,9 +624,10 @@ def review_cart_prices(record, value, key):
     if action == "approve_cart_prices":
         if (not review or review.get("approved") or review["review_digest"] != value["review_digest"]
                 or type(value["approved_cart_total_ore"]) is not int
-                or review["cart_payable_ore"] != value["approved_cart_total_ore"]
-                or now() >= hosted_oda.response_time(review["expires_at"])):
+                or review["cart_payable_ore"] != value["approved_cart_total_ore"]):
             raise ValueError("approve the current Oda basket price review and its exact cart payable in øre")
+        if now() >= hosted_oda.response_time(review["expires_at"]):
+            raise ValueError("the Oda basket price review expired; run review_cart_prices again on the same operation")
         review["approved"] = True
         record["price_read"] = frame(record)
         return
@@ -658,7 +660,10 @@ def review_cart_prices(record, value, key):
     snapshot = hosted_oda_menu.cart_snapshot(cart, baseline=menu.get("baseline_cart"))
     amounts = prices["breakdown_ore"]
     quoted = hosted_oda_menu.quoted_cart_lines(menu["quote"], menu.get("baseline_cart"))
-    rows = [{"product_id": int(identity), "name": row["name"], "quantity": row["quantity"],
+    labels = {str(line["product"]["id"]): hosted_oda_menu.package_label_for_review(line["product"].get("description"))
+              for group in cart["groups"] for line in group["items"]}
+    rows = [{"product_id": int(identity), "name": row["name"], "package_description": labels[identity],
+             "quantity": row["quantity"],
              "reviewed_package_price_ore": quoted[identity]["package_price_ore"],
              "reviewed_line_amount_ore": quoted[identity]["amount_ore"],
              "package_price_ore": row["package_price_ore"], "line_amount_ore": row["amount_ore"]}
@@ -891,6 +896,9 @@ def status_view(record):
         if not linked_undo:
             fields += ("observed_at", "quote", "review_digest", "add_reply_prices", "cart_review", "cart_url",
                        "partial_add_quantities", "cart_price_review")
+            if record["status"] == "added":
+                result["cart_recovery_guidance"] = ("Recheck the original cart on this operation if the products or quantities differ. "
+                                                    "Explain any difference. Use remove only for a verified restoration at the owner's request.")
             if can_review_cart_prices(record):
                 result["cart_price_review_start"] = "review_cart_prices"
                 if "price_read" in record:

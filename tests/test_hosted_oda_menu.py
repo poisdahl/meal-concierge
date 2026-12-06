@@ -1030,6 +1030,8 @@ class HostedOdaMenuTests(unittest.TestCase):
         review = self.step("observe_cart_prices", **facts)["cart_price_review"]
         self.assertEqual(review["line_amount_basis"], "subtotal_after_product_discounts")
         tomato = next(row for row in review["products"] if row["product_id"] == TOMATO)
+        self.assertEqual(tomato["package_description"], next(line["product"]["description"] for line in filled["groups"][0]["items"]
+                                                             if line["product"]["id"] == TOMATO))
         self.assertEqual(tomato["reviewed_line_amount_ore"], 2 * TOMATO_PRICE)
         self.assertEqual(tomato["package_price_ore"], tomato["reviewed_package_price_ore"] + 100)
         total = review["cart_payable_ore"]
@@ -1052,7 +1054,7 @@ class HostedOdaMenuTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact cart payable"):
             approve(review)
         with patch.object(cart, "now", return_value=hosted_oda.response_time(newer["expires_at"])), \
-                self.assertRaisesRegex(ValueError, "exact cart payable"):
+                self.assertRaisesRegex(ValueError, "expired; run review_cart_prices again"):
             approve(newer)
         settled = self.step("observe_cart_prices", **self.reads(approve(newer), data=filled))
         self.assertEqual((settled["status"], settled["dispatch"], settled["cart_price_review"]["approved"]),
@@ -1122,8 +1124,11 @@ class HostedOdaMenuTests(unittest.TestCase):
                 actual = original if partial else filled
                 self.step("observe", **self.reads(receipt, data=actual))
                 if changed_product:
-                    with self.assertRaisesRegex(ValueError, "insufficient matching product evidence"):
-                        self.step("observe_cart_prices", **self.reads(self.step("review_cart_prices"), data=actual))
+                    status = self.step("status")
+                    self.assertNotIn("cart_price_review_start", status)
+                    self.assertIn("owner's request", status["cart_recovery_guidance"])
+                    with self.assertRaisesRegex(ValueError, "verified, complete"):
+                        self.step("review_cart_prices")
                 else:
                     with self.assertRaisesRegex(ValueError, "complete saved-menu keep addition"):
                         self.step("review_cart_prices")
