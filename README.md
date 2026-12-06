@@ -80,8 +80,10 @@ This table describes the managed store runtimes.
 Managed store installations use your Norwegian mobile number from their private
 configuration for Vipps checkout. On Dots, checkout for all three stores runs in
 the Dot's signed-in cloud browser. Use the official Vipps form for the mobile number
-and approve payment requests privately in the Vipps app. Follow the
-[Dots store guide](docs/dots.md#store-availability) for the cloud browser and
+and approve payment requests privately in the Vipps app. For Oda on Dots, after a private
+browser handoff, select **Return control**. If the chat still shows **Waiting
+for you**, send **Ferdig** (Done) so the Dot can check the order with Oda.
+Follow the [Dots store guide](docs/dots.md#store-availability) for the cloud browser and
 handoff steps.
 
 Enter passwords, payment details and required approvals in the trusted store

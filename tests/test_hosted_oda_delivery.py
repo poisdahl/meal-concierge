@@ -635,6 +635,7 @@ class HostedOdaDeliveryTest(unittest.TestCase):
         sent = self.step("observe_vipps_addition", **facts)
         self.assertTrue(sent["dispatch"])
         self.assertEqual(sent["hosted_request"]["native_browser"]["action"], "submit_vipps_addition")
+        self.assertNotIn("checkout_followup", sent)
         request, gateway = self.vipps_gateway(sent)
         with self.assertRaisesRegex(ValueError, "phone request control"):
             self.step("request_vipps_phone", **request, gateway=gateway)
@@ -678,6 +679,7 @@ class HostedOdaDeliveryTest(unittest.TestCase):
         submit = self.step("observe_delivery", **facts)
         self.assertTrue(submit["dispatch"])
         self.assertEqual(submit["hosted_request"]["native_browser"]["action"], "submit_saved_card_checkout")
+        self.assertNotIn("checkout_followup", submit)
         self.assertEqual(submit["hosted_request"]["native_browser"]["attempt_id"], self.identifier)
         protected = journal.read_private(self.directory / "ledger.json", journal.JOURNAL_LIMIT)
         self.assertEqual(protected["checkout_recovery_version"], CHECKOUT_RECOVERY_JOURNAL_VERSION)
@@ -980,6 +982,7 @@ class HostedOdaDeliveryTest(unittest.TestCase):
         ready = self.step("observe_delivery", **facts)
         self.assertTrue(ready["owner_handoff_ready"])
         self.assertFalse(ready["dispatch"])
+        self.assertIn("Return control", ready["checkout_followup"])
         self.clock.return_value += timedelta(minutes=3)
         read = self.step("recheck_checkout", confirmation=self.checkout_confirmation("linked"))
         receipt = self.receipt_observation(read, "linked")

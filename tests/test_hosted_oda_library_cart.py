@@ -418,6 +418,40 @@ class OrdinaryLibraryTests(unittest.TestCase):
         self.assertFalse(historical["handoff"]["owner_completion_current"])
         self.assertNotIn("hosted_request", historical)
 
+    def test_vipps_handoff_followup_and_original_purchase_receipt_survive_reopen(self):
+        submitted = self.shop.submit_vipps()
+        guidance = submitted["checkout_followup"]
+        for step in ("Return control", "Waiting for you", "Ferdig", "recheck_checkout",
+                     "observe_checkout_order", "before a planned cancellation"):
+            self.assertIn(step, guidance)
+
+        fresh = self.home("after-handoff")
+        self.bind(registration=self.secret, state=fresh)
+        pending = self.step("status", state=fresh)
+        self.assertEqual(pending["checkout_followup"], guidance)
+        self.assertFalse(pending["dispatch"])
+        self.assertNotIn("hosted_request", pending)
+        self.assertNotIn("checkout_order", pending)
+
+        read = self.step("recheck_checkout", state=fresh, confirmation=self.shop.checkout_confirmation("new"))
+        self.assertIn("checkout_followup", read)
+        receipt = self.shop.receipt_observation(read, "new")
+        receipt["browser"]["payment_label"] = "Betalt med Vipps"
+        early = self.step("observe_checkout_order", state=fresh, **receipt)
+        self.assertEqual(early["status"], "checkout_readback")
+        self.assertEqual(self.step("status")["checkout_order"]["order_id"], "new")
+
+        self.shop.clock.return_value += timedelta(minutes=1)
+        read = self.step("recheck_checkout", state=fresh)
+        receipt = self.shop.receipt_observation(read, "new")
+        receipt["browser"]["payment_label"] = "Betalt med Vipps"
+        recorded = self.step("observe_checkout_order", state=fresh, **receipt)
+        self.assertEqual(recorded["status"], "checkout_confirmed")
+        reopened = self.step("status")
+        self.assertEqual(reopened["checkout_order"]["order_id"], "new")
+        self.assertEqual(reopened["checkout_order"]["payment_observation"], "paid")
+        self.assertNotIn("checkout_followup", reopened)
+
     def test_lost_checkout_publication_ack_keeps_original_fenced(self):
         start = self.step("begin_saved_card_checkout", slot_ref=delivery.SLOT, authorized_addresses=delivery.ADDRESS)
         review = self.step("observe_delivery", **self.shop.checkout_observation(start))
