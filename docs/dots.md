@@ -1325,6 +1325,18 @@ its registration and verify retirement. Retain it for receipt lookup.
 A new empty home cannot
 discover a different private register that another shopper still controls.
 
+After a reinstall, check the original hosted home, shopping enrollment receipt,
+ownership marker, and any approved private backup. A successful Oda account
+or cart read verifies the connection alone. Library filenames alone cannot
+identify which cart a register controls. Report which evidence you found.
+If shopping enrollment is still unknown, ask whether another installation,
+including a Dot on another ChatGPT account, has used this same Oda cart.
+Use its original register or verified retirement record to resolve custody.
+A deleted installation or an empty cart cannot establish retirement. Once
+prior registrations for this cart are accounted for and retired, proceed
+with ordinary enrollment below. Preserve historical files. If ownership
+remains uncertain, keep store actions read-only.
+
 If the original hosted directory is unavailable, first identify the journal
 the cart already used. Workspace shopping requires its original retained
 workspace. If the original shopping journal is already open, continue eligible

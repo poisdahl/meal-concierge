@@ -125,6 +125,12 @@ Save the measured menu and shopping list before shopping. On scratch, bind the s
 plan to the ordinary shopping register. Reuse the identified account, cart and
 original journal. For known first use, create the private register and retain
 its separate key in approved private storage as part of the shopping request.
+After reinstalling, check the original shopping enrollment receipt, ownership
+marker and approved backup. A cart-read receipt or a similar Library filename
+cannot identify a shopping register. If the binding is unknown, ask about
+other installations using this Oda cart, including Dots on another ChatGPT
+account. Follow the installed guide to distinguish first enrollment, verified
+retirement and recovery before requesting a key location.
 Reuse the owner's existing designation of the cart for exclusive use. If
 custody is unknown at first enrollment, ask once whether another shopper will
 use it during this operation. Resolve any uncertainty about private storage. If the hosted directory is missing,
