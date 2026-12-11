@@ -16,7 +16,7 @@ checkpoints so the owner can recover both. Keep one writing task per project.
 Start with `setup show`. Reuse the saved store choice. If it is unset during
 first-time setup, offer Oda, Mathem, MENY or planning without a store. Save an
 explicit choice with `setup apply` and `changes.store_choice`. Review other
-household preferences separately. Keeping household defaults leaves an
+household preferences separately. Reviewing or keeping preferences leaves an
 unanswered store choice open. Show only the relevant part of
 `store_readiness.next` in the user's language. With a skipped or unavailable
 store connection, continue planning in the same household.

@@ -60,6 +60,22 @@ class FirstRunSetup(unittest.TestCase):
         self.assertEqual(skipped["store_readiness"]["shopping"], "shopping_list")
         self.assertNotIn("https://", skipped["store_readiness"]["next"])
 
+    def test_custom_preferences_can_finish_before_choosing_a_store(self):
+        configured = self.call("setup", "apply", keep_current=False, changes={"people": 3, "portions": 4})
+        self.assertTrue(configured["configured"])
+        self.assertEqual(configured["store_readiness"]["connection"], "not_selected")
+        self.assertEqual((configured["current"]["people"], configured["current"]["portions"]), (3, 4))
+
+    def test_resumed_store_choice_pending_does_not_block_duet_preferences(self):
+        legacy = self.application().handle({"operation": "setup", "action": "apply", "keep_current": False,
+                                            "changes": {"people": 3, "portions": 4}, "review_store_choice": True})
+        self.assertTrue(legacy["setup"]["store_choice_pending"])
+        resumed = self.call("setup", "apply", keep_current=True)
+        self.assertTrue(resumed["configured"])
+        self.assertNotIn("store_choice_pending", resumed["setup"])
+        self.assertEqual(resumed["store_readiness"]["connection"], "not_selected")
+        self.assertEqual((resumed["current"]["people"], resumed["current"]["portions"]), (3, 4))
+
     def test_selected_retailer_guides_setup_and_survives_a_store_switch(self):
         oda = self.choose("oda")
         self.assertTrue(oda["configuration_required"])
@@ -102,8 +118,9 @@ class FirstRunSetup(unittest.TestCase):
             self.receipts, request_id, reply(started["read"], unavailable=True), "store-result", self.application, BUILD,
         )
         self.assertEqual((unavailable["status"], code), ("store_read_unavailable", 1))
-        self.assertIn("https://oda.com/mcp", unavailable["next"])
-        self.assertIn("public catalog browsing", unavailable["next"])
+        self.assertIn("public catalog", unavailable["next"])
+        self.assertIn("after the connection or task access changes", unavailable["next"])
+        self.assertNotIn("Customize", unavailable["next"])
         replay, code = foreground.receipt_view(foreground.read_receipt(self.receipts, request_id), request_id)
         self.assertEqual((replay["status"], replay["next"], code), (unavailable["status"], unavailable["next"], 1))
         self.assertEqual(self.call("setup", "show")["current"]["store_choice"], "oda")

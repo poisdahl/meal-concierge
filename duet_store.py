@@ -195,8 +195,11 @@ def complete(frame, reply):
         raise ValueError("The original read expired or its observation time is invalid. Use a new request for a fresh read.")
     common = fixed.keys() | {"observed_at"}
     if reply.keys() == common | {"unavailable"} and reply["unavailable"] is True:
-        next_step = (setup_guides()[frame["provider"]] if frame["transport"] == "connector" else
-                     "Continue with the saved shopping list. Retry a public read later if the retailer is available.")
+        next_step = "Continue with the saved shopping list. Retry a public read later if the retailer is available."
+        if frame["transport"] == "connector":
+            next_step = ("Keep the saved store choice and use the retailer's public catalog or continue planning. "
+                         "If the owner wants to set up the connector, see this retailer under store_connections in "
+                         "`duet tools`. Try a fresh catalog read after the connection or task access changes.")
         return {"ok": False, "status": "store_read_unavailable", "provider": frame["provider"],
                 "next": next_step}
     required = common | {"arguments", "result"} | ({"account_before", "account_after"} if frame["account_check"] else set())
