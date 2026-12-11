@@ -12,12 +12,14 @@ the receipt from the original checkpoint after recovery. Preserve competing
 checkpoints so the owner can recover both. Keep one writing task per project.
 
 Use `store UUID` and `store-result UUID` for read-only frames. For Oda or
-Mathem, use the official connector only if the exact task can call it. Keep
-the original connection and selected address for the whole read. Submit
-actual structured tool results, or record unavailable. For public product
-rows, use Duet's own cloud browser and the observed original product page.
+Mathem, verify an actual catalog call from the new Duet task after the owner
+connects the official entry. Keep the original connection and selected
+address for the whole read. Submit actual structured tool results, or record
+unavailable. For public product rows, use Duet's own cloud browser and the
+observed original product page.
 Keep the scope, timestamp and evidence shown by the runner. Historical
 observations do not establish the current cart, order or delivery selection.
+[Connect Oda or Mathem](../../docs/duet.md#connect-oda-or-mathem-in-claude)
 
 Use a saved merchant handoff for the exact shopping list, date, payment scope
 or order the user named. The owner can complete that step on the merchant
@@ -25,6 +27,7 @@ site, or continue through the existing managed installation. Recheck merchant
 state if the original action could have gone through. Preserve approved store,
 account, cart, date and spending scope. Never improvise a native retailer
 mutation from an observed product, connector read or saved handoff.
+[Sign in to the retailer in Duet](../../docs/duet.md#sign-in-to-the-retailer-in-duets-cloud-browser)
 
 Export the exact menu revision as a task PDF through
 `recipe_delivery export_pdf`. Verify the actual artifact before providing a

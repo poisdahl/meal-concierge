@@ -58,8 +58,10 @@ Before creating a household, offer Oda or MENY (Norway), Mathem (Sweden) or
 planning without a store. For unfinished setup, use my previous answers.
 Show any household settings still to review and ask what to keep or change.
 Reuse the selected store connection or guide me through its official sign-in
-privately. Verify access with a read-only check of my cart. For planning only,
-use the installed tools to show me a menu and its shopping list.
+privately. Verify access with a read-only check of my cart. In Duet, verify
+Oda or Mathem with a read-only catalog tool call first and use the retailer
+guide for cloud-browser sign-in. For planning only, use the installed tools to
+show me a menu and its shopping list.
 
 Check the skill and tools from the agent I’ll use. Report its running tag,
 full commit, any local changes and anything you couldn’t verify.
@@ -102,10 +104,12 @@ its household connection can act with the store account’s permissions.
 
 ### Stores and payment
 
-On Claude Duet, you can research products in its cloud browser and use
-supported reads when the official Oda or Mathem connector is available in the
-task. For cart changes, delivery, checkout or order changes, follow the
-merchant handoff or reopen the original managed installation. [Duet retailer guide](docs/duet.md#retailers)
+On Claude Duet, connect Oda or Mathem in Claude and verify the connection in
+your Duet task with a read-only catalog call. Use Duet's cloud browser for
+retailer sign-in, including Oda checkout and MENY shopping. For cart changes,
+delivery, checkout or order changes, follow the merchant handoff or reopen the
+original managed installation.
+[Connect Oda or Mathem](docs/duet.md#connect-oda-or-mathem-in-claude) · [Sign in to the retailer](docs/duet.md#sign-in-to-the-retailer-in-duets-cloud-browser)
 
 Use Meal Concierge **without a store** for recipes, inspiration, menus and a
 normal shopping list. No store account or browser is required in this mode.

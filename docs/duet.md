@@ -117,14 +117,13 @@ menu receipt and reproduced the shopping-list and PDF checksums.
 ## Retailers
 
 Duet's cloud browser loaded public product pages for all three retailers in
-the pilot. The runner accepted one observed product per store. The Oda and
-Mathem listings in Claude showed their official
-endpoints and tool inventory, with both connections marked disconnected.
-There was no authenticated connector call, cart change, checkout, payment or
-order change in those tests. A direct Oda request from the Python task got
-a proxy 403 before reaching the store. The cloud browser could not open the
-task's numeric loopback OAuth callback. Use the host's official connection or
-cloud browser. Keep sign-in and approval on the retailer's private surface.
+the pilot, and Meal Concierge accepted one public observation per store.
+After the owner connected Oda in Claude, a fresh Duet task successfully
+called the official Oda `product_search` tool. Mathem's directory connector
+and endpoint were verified. Its authenticated Duet calls are unverified.
+A direct Oda request from the Python task received a proxy 403, and the
+cloud browser could not reach the task's local OAuth callback. Use the
+Claude-hosted connector for MCP and the cloud browser for retailer pages.
 
 | Store | Search and read | Cart, delivery, checkout and changes |
 |---|---|---|
@@ -132,23 +131,84 @@ cloud browser. Keep sign-in and approval on the retailer's private surface.
 | Mathem (SEK) | Same read types through the official Mathem connection when available, or public products in the cloud browser. | Continue in the signed-in Mathem shop for delivery, card checkout, bank challenge and order changes. For assisted store actions use the original [managed Mathem household](runtime.md#2-connect-the-store-optional). |
 | MENY (NOK) | `store` supports observed public browser products. `call` also accepts the ordinary public MENY `catalog` reads if direct public HTTPS is reachable. | Use the original signed-in cart, checkout or order page. Use MENY's payment method and approve Vipps on your phone when selected. For assisted store actions use the original [managed MENY household](runtime.md#2-connect-the-store-optional). |
 
-For Oda or Mathem, open **Customize → Connectors** in Claude and find the
-official retailer. Use the provider's private connection and consent screens.
-If the connection exists but the Duet task cannot call its tools, keep planning
-or use public browsing. The account owner controls access. Before private
-reads, match the original selected delivery-address ID and account.
-[Official Oda connection](https://oda.com/mcp) · [Official Mathem connection](https://www.mathem.se/mcp)
+### Connect Oda or Mathem in Claude
 
-A product search or cart read starts with `duet store UUID` on stdin.
-For example:
+1. In the Claude account you use for Duet, open **Customize → Connectors** and
+   search for **Oda** or **Mathem**. Open the retailer's official entry and
+   choose **Connect**. Check the endpoint against the retailer's guide before
+   approving access. [Claude connector directory](https://support.claude.com/en/articles/14328846-browse-skills-connectors-and-plugins-in-one-directory)
+2. Sign in and review access on the retailer's private OAuth page. Back in
+   Claude, check that the entry shows **Connected**. The official URLs are
+   `https://oda.com/mcp` for Oda and `https://www.mathem.se/mcp` for Mathem.
+   If you need to add the URL manually and your account allows custom web
+   connectors, use **Add** in **Connectors**, choose a custom web connector,
+   and enter the corresponding URL with OAuth.
+   [Oda setup](https://oda.com/mcp) · [Mathem setup](https://www.mathem.se/mcp) · [Custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+3. Start a fresh Duet task under that same Claude account. Ask it to call the
+   official retailer's `product_search` for “havregryn” and report the
+   actual tool result. A **Connected** entry confirms the account setup.
+   A returned tool result confirms the task can use it. If the tool is absent
+   or unavailable, use the public product pages in Duet's cloud browser.
+
+### Sign in to the retailer in Duet's cloud browser
+
+The MCP authorization and retailer website sign-in are separate. In a private
+Duet task ask to open the store in **Duet's cloud browser**. Open the
+[Oda shop](https://oda.com/no/) for Oda checkout, or the
+[MENY shop](https://meny.no/) for MENY. For Mathem use the
+[Mathem shop](https://www.mathem.se/se/).
+
+If the store shows its sign-in screen, complete Duet's secure sign-in form or
+take control of the cloud browser and sign in directly. Return control to the
+same Duet task after sign-in. Verify the signed-in shop and saved delivery
+address there before using the cart or picking a window. Keep passwords,
+one-time codes and payment details on the retailer's private surface.
+[Duet authentication and browser control](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet)
+
+Oda checkout opens in the retailer's website. When using Vipps, review the
+merchant's amount and approve it on your phone. Verify the order on the
+merchant's confirmation page or in the original account before retrying an
+interrupted payment. [Oda MCP and checkout](https://oda.com/mcp)
+
+The managed MENY integration combines public catalog reads with a signed-in
+browser for account reads and ordinary storefront actions. Use that
+installation for assisted MENY cart changes, delivery and checkout, or use
+the owner handoff on Duet. [Managed store setup](runtime.md#2-connect-the-store-optional)
+
+### Switch the retailer for a new shop
+
+Keep using the same Duet planning project and shopping list. Record the new
+store choice with `setup apply`. To switch to MENY, send this setup request.
+
+```bash
+request=$(python3 -c 'import uuid; print(uuid.uuid4())')
+printf '%s\n' '{"operation":"setup","action":"apply","keep_current":false,"changes":{"store_choice":"meny"}}' | duet call "$request"
+```
+
+Use that provider in the next `store` request. Each store uses its own
+signed-in account, cart, saved address and delivery windows. Resolve
+unfinished checkout or order changes in the store where they started.
+
+### Read a store and prepare a handoff
+
+A product search or cart read starts with a new request ID and `duet store`.
+For the Oda connector, run the indicated tool in Duet.
+
+```bash
+request=$(python3 -c 'import uuid; print(uuid.uuid4())')
+printf '%s\n' '{"provider":"oda","operation":"catalog","action":"products","transport":"connector","query":"havregryn","limit":3}' | duet store "$request"
+```
+
+For a MENY browser read, use the following request body.
 
 ```json
 {"provider":"meny","operation":"catalog","action":"products","transport":"browser","query":"havregryn","limit":5}
 ```
 
-Use the precise frame returned by the program. Inspect the product details in
-Duet's cloud browser. Submit one JSON object to `duet store-result UUID` with
-the frame's `read_id`, `provider`, `transport`, `origin`, `tool`,
+Use the precise frame returned by the program. For a browser read, inspect
+the product details in Duet's cloud browser. Submit one JSON object to
+`duet store-result "$request"` using the same request ID that opened the read
+frame. Include its `read_id`, `provider`, `transport`, `origin`, `tool`,
 `arguments_sha256`, the `arguments` actually used and a fresh UTC
 `observed_at`. The browser `result` is
 `{"query":"havregryn","currency":"NOK","products":[{"name":"…","url":"…"}]}`.
