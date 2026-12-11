@@ -11180,7 +11180,11 @@ class FlowTests(unittest.TestCase):
         app.confirmation_policy = "standing"
         changed = app.handle({"operation": "checkout", "action": "submit", "idempotency_key": "new-total"})
         self.assertTrue(changed["confirmation_required"])
+        confirm = {**request, "action": "confirm", "confirmation_id": changed["confirmation_id"]}
+        self.assertTrue(app.handle(confirm)["confirmation_required"])
         self.assertEqual(shop.checkout_clicks, 1)
+        self.assertTrue(app.handle({**confirm, "meny_retry_authorized": True})["awaiting_user_payment"])
+        self.assertEqual(shop.checkout_clicks, 2)
 
     def test_meny_late_order_after_fresh_review_prevents_second_click(self):
         app, shop, request = self._meny_timeout()

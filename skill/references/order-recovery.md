@@ -19,8 +19,10 @@ within the existing approval. For `owner_retry_available`, explain once that
 the first request might still complete and another could duplicate the order
 or charge. If the owner accepts that risk for this attempt, reconcile its
 exact ID with `meny_retry_authorized=true`. This releases only a fresh review.
-Use a new confirmation and request key. Recheck any changed terms with the
-owner. Stop for matching orders. Leave final Vipps approval to the owner.
+Use a new confirmation and request key. If a new review warns that the terms
+changed, explain the new terms and remaining risk. Only after fresh approval
+use `meny_retry_authorized=true` on `confirm` for that new ID. Stop for
+matching orders. Leave final Vipps approval to the owner.
 
 ## Choose the operation
 

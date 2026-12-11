@@ -21,7 +21,7 @@ def _large_findings(rows):
 def _finding_overview(rows, confirmation_id):
     counts = {}
     examples = []
-    for row in rows:
+    for row in sorted(rows, key=lambda finding: not finding["blocked"]):
         condition = row["condition"]
         counts[condition] = counts.get(condition, 0) + 1
         if condition != "compatible_label" and len(examples) < 5:
@@ -29,28 +29,41 @@ def _finding_overview(rows, confirmation_id):
     return {"finding_count": len(rows), "condition_counts": counts,
             "blocked_count": sum(row["blocked"] for row in rows), "examples": examples,
             "findings_paged": True,
-            "next_action": {"operation": "checkout", "action": "review_findings",
-                            "confirmation_id": confirmation_id, "offset": 0},
-            "review_guidance": "Read the full assessment before reporting review. Examples are incomplete. A conflict requires a different product."}
+            **({"next_action": {"operation": "checkout", "action": "review_findings",
+                                "confirmation_id": confirmation_id, "offset": 0}} if confirmation_id else {}),
+            "review_guidance": ("Replace conflicting products before confirming. Examples show conflicts first."
+                                if counts.get("conflict") else
+                                "Examples are incomplete. Read all pages before reporting review.")}
 
 
 def checkout_view(result):
     """Project only the outward response. Never edit the reviewed or journaled data."""
+    def rows_in(value):
+        yield from value.get("findings", [])
+        for key in ("summary", "authorized_summary"):
+            yield from ((value.get(key) or {}).get("dietary_assessment") or {}).get("findings", [])
+
+    notice = result.get("notice") or {}
+    sections = (result, result.get("payload") or {}, notice.get("payload") or {})
+    if not _large_findings(row for section in sections for row in rows_in(section)):
+        return result
+
     def project(value, token):
         output = dict(value)
         for key in ("summary", "authorized_summary"):
             summary = output.get(key) or {}
             assessment = summary.get("dietary_assessment") or {}
             rows = assessment.get("findings", [])
-            if _large_findings(rows):
+            if rows:
                 output[key] = {**summary, "dietary_assessment": _finding_overview(rows, token)}
-        if _large_findings(output.get("findings", [])):
+        if output.get("findings"):
             output["findings_overview"] = _finding_overview(output.pop("findings"), token)
         return output
 
-    token = result.get("confirmation_id")
+    token = result.get("confirmation_id") or result.get("manual_review_id")
     output = project(result, token)
-    notice = output.get("notice")
+    if result.get("payload"):
+        output["payload"] = project(result["payload"], token)
     if notice and notice.get("payload"):
         output["notice"] = {**notice, "payload": project(notice["payload"], notice.get("confirmation_id", token))}
     return output
@@ -60,6 +73,8 @@ def checkout_findings_page(pending, request):
     from core import HouseholdError
     from dietary_assessment import digest
     token = request.get("confirmation_id")
+    if token and ((pending or {}).get("recovery") or {}).get("confirmation_id") == token:
+        pending = pending["recovery"]
     if not token or not pending or pending.get("confirmation_id") != token:
         raise HouseholdError("Review findings require the current checkout confirmation_id")
     assessment = pending.get("dietary_assessment") or {}
@@ -68,6 +83,27 @@ def checkout_findings_page(pending, request):
     if (type(offset) is not int or not 0 <= offset < max(1, len(rows))
             or type(limit) is not int or not 1 <= limit <= 100):
         raise HouseholdError("Review offset must select a current finding and limit must be 1 to 100")
+    # Bind continuation to this exact assessment. A caller cannot jump to the
+    # final row and receive a digest without fetching the preceding material.
+    def cursor(index, part):
+        return f"{part}." + digest([token, assessment["assessment_digest"], index, part])
+
+    supplied = request.get("review_cursor")
+    part = 0
+    if supplied is not None or offset:
+        if not isinstance(supplied, str) or not re.fullmatch(r"[0-9]{1,9}\.[a-f0-9]{64}", supplied):
+            raise HouseholdError("Follow the previous review page's next_action")
+        part = int(supplied.split(".")[0])
+        if supplied != cursor(offset, part):
+            raise HouseholdError("Review position or evidence changed. Restart the review")
+
+    def continuation(result, end, fragment=0):
+        if end >= len(rows):
+            return {**result, "next_offset": None, "assessment_digest": assessment.get("assessment_digest")}
+        return {**result, "next_offset": end, "next_action": {
+            "operation": "checkout", "action": "review_findings", "confirmation_id": token,
+            "offset": end, "limit": limit, "review_cursor": cursor(end, fragment)}}
+
     # Rules on the same product usually have identical evidence. Send it once per page.
     page, evidence, size = [], {}, 0
     for row in rows[offset:offset + limit]:
@@ -77,17 +113,27 @@ def checkout_findings_page(pending, request):
         added = len(json.dumps(item)) + 2
         if key not in evidence:
             added += len(json.dumps(row["evidence"])) + len(key) + 6
-        if page and size + added > CHECKOUT_REVIEW_BUDGET:
-            break
+        if size + added > CHECKOUT_REVIEW_BUDGET:
+            if page:
+                break
+            # A single Unicode-heavy label may itself exceed the page budget.
+            raw = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+            chunk = raw[part:part + CHECKOUT_REVIEW_BUDGET]
+            while len(json.dumps(chunk)) > CHECKOUT_REVIEW_BUDGET:
+                chunk = chunk[:len(chunk) // 2]
+            position = part + len(chunk)
+            complete = position == len(raw)
+            return continuation({
+                "confirmation_id": token, "offset": offset, "total": len(rows),
+                "finding_fragment": chunk, "fragment_complete": complete,
+                "next": "Join consecutive fragments for this offset as one JSON finding before review.",
+            }, offset + int(complete), 0 if complete else position)
         evidence[key] = row["evidence"]
         page.append(item)
         size += added
-    end = offset + len(page)
-    result = {"confirmation_id": token, "offset": offset, "total": len(rows), "findings": page,
-              "evidence": evidence, "next_offset": end if end < len(rows) else None}
-    if end == len(rows):
-        result["assessment_digest"] = assessment.get("assessment_digest")
-    return result
+    return continuation({"confirmation_id": token, "offset": offset, "total": len(rows),
+                         "findings": page, "evidence": evidence}, offset + len(page))
+
 
 MENU_PRESENTATION_GUIDANCE = {
     "when": "In the first message presenting this proposed, saved or revised meal plan, not only after shopping. State whether it is saved.",

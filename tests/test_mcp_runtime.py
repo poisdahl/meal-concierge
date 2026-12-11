@@ -298,6 +298,8 @@ async def sdk_checks(root, process):
         assert "checkout_payment" in schemas["meal_concierge_checkout"]["properties"]
         assert "switch_payment" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
         assert "retire_attempt" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
+        assert "review_findings" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
+        assert {"review_cursor", "meny_retry_authorized"} <= schemas["meal_concierge_checkout"]["properties"].keys()
         assert {"expected_checkout_digest", "owner_authorization"} <= schemas["meal_concierge_checkout"]["properties"].keys()
         order_properties = schemas["meal_concierge_orders"]["properties"]
         assert {"remove_prepare", "remove_confirm", "remove_reconcile"} <= set(order_properties["action"]["enum"])
@@ -519,6 +521,10 @@ async def sdk_checks(root, process):
         await call(client, "cart", action="change", operations=[{"productId": "10", "quantity": 2}])
         manual = await call(client, "checkout", action="prepare")
         assert manual["manual_checkout_required"] and not manual["confirmed"] and manual["currency"] == "SEK"
+        page = await call(client, "checkout", action="review_findings", confirmation_id=manual["manual_review_id"])
+        assert page["total"] == len(manual["summary"]["dietary_assessment"]["findings"]), page
+        assert page["next_offset"] is None
+        assert page["assessment_digest"] == manual["summary"]["dietary_assessment"]["assessment_digest"]
         observed = await call(client, "cart", action="get")
         cleared = await call(client, "cart", action="clear", cart_digest=observed["cart_digest"])
         assert cleared["cleared"]

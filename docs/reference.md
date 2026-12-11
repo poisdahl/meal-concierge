@@ -738,6 +738,28 @@ replacement still needs its own review and final phone approval. Recheck
 changed terms with the owner. A matching late order stops a replacement
 without establishing which attempt placed it.
 
+#### MENY retry transitions
+
+The application owns the browser operation while observing the handoff and
+merchant history. It compares the saved checkout again under the state lock
+before changing the journal. The selector in `payment_attempts.py` makes
+no provider calls. A matching receipt, ambiguous history or an unelapsed
+deadline prevents release.
+
+| Observation | Journal and next step |
+|---|---|
+| Live handoff before the deadline | Leave the attempt pending and preserve the browser page. |
+| Handoff still open after the deadline | Retain the observation before navigating. Record the warning on the exact attempt after checking orders. |
+| Eligible release | Keep a protected result for the old confirmation and request key. Save matching evidence locally and clear the pending slot. |
+| Replacement review | Check the prior order baseline and recent merchant history. Remember late matches even if they disappear from the open list. Changed terms require fresh approval. |
+| Replacement dispatch | Link the replacement while recording `clicking` before the provider call. Undo the link only on positive evidence of no dispatch. Leave ambiguous calls pending. |
+
+Dietary paging happens after checkout decisions. The full assessment stays
+in the review. The regression fixture with 48 items and eight rules exceeds
+2 MiB unprojected and checks an initial response below 45 KB. Following the
+continuations must reconstruct the same 384 findings. The read path has no
+authority to purchase or record an owner decision.
+
 If MENY reports that the selected delivery reservation has expired, list the
 same date and select the same window once to renew it before preparing checkout
 again. Meal Concierge selects only the exact keep-delivery control for an

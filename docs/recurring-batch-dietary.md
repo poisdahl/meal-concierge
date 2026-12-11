@@ -183,7 +183,9 @@ Legacy `avoid` values are preferences; explicit exclusions use `diet.rules`.
 
 For a large assessment, `findings_paged=true` replaces the inline list with
 counts, examples and a read-only `next_action`. Use checkout `review_findings`
-with that exact `confirmation_id` and follow `next_offset` until null. Each
+with that exact `confirmation_id` and follow each `next_action` including its
+`review_cursor` until `next_offset` is null. Join consecutive `finding_fragment`
+parts for a single oversized finding before reviewing it. Each
 `evidence_ref` points into that page's `evidence` map. Review the relevant
 items across all pages before using the last page's `assessment_digest`.
 A new confirmation requires a new review. Reading pages never grants approval.

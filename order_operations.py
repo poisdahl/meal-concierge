@@ -2478,7 +2478,7 @@ class OrderOperations:
             if notice['status'] == 'sent' and (outcome != 'sent' or notice.get('sender_receipt') != receipt):
                 raise HouseholdError('a verified sent notice cannot be overwritten')
             notice.update(status=outcome, delivered=outcome == 'sent', sender_receipt=receipt)
-            return deepcopy(notice)
+            return {key: deepcopy(value) for key, value in notice.items() if key != "payload"}
 
     def _dietary_checkout_gate(self, pending, request=None):
         from dietary_assessment import covered
@@ -2579,7 +2579,9 @@ class OrderOperations:
     def _checkout(self, request):
         if request.get("action") == "review_findings":
             from agent_views import checkout_findings_page
-            return checkout_findings_page(self.store.read().get("pending_checkout"), request)
+            pending = (getattr(self, "_manual_review", None) if self.provider == "mathem" and self.browser is None
+                       else self.store.read().get("pending_checkout"))
+            return checkout_findings_page(pending, request)
         if request.get('action') == 'notice_result':
             return self._checkout_notice_result(request)
         return self._checkout_result_notice(self._checkout_operation(request))
@@ -2633,11 +2635,11 @@ class OrderOperations:
     def _checkout_operation(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action", "prepare")
         if "meny_retry_authorized" in request and (
-                type(request["meny_retry_authorized"]) is not bool or action != "reconcile"
+                type(request["meny_retry_authorized"]) is not bool or action not in {"reconcile", "confirm"}
                 or self.provider != "meny" or not isinstance(request.get("confirmation_id"), str)
                 or not request["confirmation_id"] or request.get("scheduler") or request.get("occurrence")
                 or any(request.get(field) for field in ("vipps_approval_completed", "vipps_request_not_received", "owner_payment_completed"))):
-            raise HouseholdError("MENY retry requires an interactive reconciliation of one exact confirmation")
+            raise HouseholdError("MENY retry requires one exact interactive confirmation or reconciliation")
         if any(key in request for key in ("expected_checkout_digest", "owner_authorization")) and action != "retire_attempt":
             raise HouseholdError("Local retirement evidence is available only for retire_attempt")
         if "first_meal_date" in request and action != "prepare":
@@ -3137,8 +3139,12 @@ class OrderOperations:
                 if not cart_only and isinstance(plan, Mapping) and plan.get("provider") == self.provider and plan.get("menu_ref") == self._cart_menu_ref(state.get("menu")):
                     summary["menu_shortfall"] = self._menu_shortfall(plan, summary)
                 summary["dietary_assessment"] = self._checkout_dietary(summary, deadline)
+                # Manual Mathem has no confirmation journal. Keep one read-only
+                # snapshot in memory so a large review can still be paged.
+                manual_id = "manual-" + secrets.token_urlsafe(24)
+                self._manual_review = {"confirmation_id": manual_id, "dietary_assessment": summary["dietary_assessment"]}
                 return {
-                    "provider": "mathem", "currency": "SEK", "confirmed": False,
+                    "manual_review_id": manual_id, "provider": "mathem", "currency": "SEK", "confirmed": False,
                     "manual_checkout_required": True,
                     "checkout_url": "https://www.mathem.se/se/cart/",
                     "summary": summary,
@@ -5771,21 +5777,32 @@ class OrderOperations:
         signature = checkout_intent_signature(pending["summary"])
         day = self._meny_delivery_day(pending["summary"])
         retry_of = None
-        for token, record in self.store.read()["protected_results"].items():
+        for token, record in self.store.read().get("protected_results", {}).items():
             attempt = record.get("meny_attempt")
             if not attempt or attempt.get("replacement_id"):
                 continue
             same = signature and record.get("intent_signature") == signature
-            if not same and day and attempt.get("delivery_date") and day != attempt["delivery_date"]:
+            previous_day = attempt.get("delivery_date")
+            if day and previous_day and day != previous_day:
                 continue
+            if not same and not (day and previous_day):
+                # Legacy undated attempts must not interfere with unrelated shops.
+                if attempt["delivery_display"] != (pending["summary"].get("delivery") or {}).get("display"):
+                    continue
             if pending.get("automatic_checkout"):
                 raise HouseholdError("An earlier MENY attempt needs interactive review before a replacement")
-            if self._meny_matching_late_orders(token, attempt, deadline, pending["orders_before"]):
+            matches = self._meny_matching_late_orders(token, attempt, deadline, pending["orders_before"])
+            if matches and (same or attempt["summary"]["order_lines"] == pending["summary"].get("order_lines")):
                 raise HouseholdError("A matching MENY order appeared. Check its receipt and payment before ordering again")
-            if not same and (request or {}).get("action") != "confirm":
+            if not same and not (pending.get("meny_changed_terms_review_for") == token
+                                 and (request or {}).get("meny_retry_authorized") is True):
+                with self.store.locked() as state:
+                    if canonical(state.get("pending_checkout")) != canonical(pending):
+                        raise HouseholdError("MENY checkout changed during review")
+                    state["pending_checkout"]["meny_changed_terms_review_for"] = token
                 return {"confirmed": False, "confirmation_required": True,
                         "confirmation_id": pending["confirmation_id"], "summary": pending["summary"],
-                        "next": "This delivery has an earlier unresolved MENY payment. The terms changed. Review the new terms and duplicate risk with the owner before confirming this new ID."}
+                        "next": "An earlier MENY order for this day may have succeeded. Review the changed terms and duplicate risk with the owner. Only after explicit approval, confirm this new ID with meny_retry_authorized=true."}
             retry_of = token
         return retry_of
 

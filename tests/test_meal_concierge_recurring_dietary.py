@@ -334,9 +334,16 @@ class RecurringDietaryTests(unittest.TestCase):
         blocked = self.call('confirm', confirmation_id=token)
         self.assertTrue(blocked['dietary_review_required'])
         self.assertEqual(blocked['findings_overview']['finding_count'], 384)
+        with self.assertRaises(HouseholdError):
+            self.call('review_findings', confirmation_id=token, offset=383)
         offset, rows = 0, []
+        continuation = overview['next_action']
         while offset is not None:
-            page = self.call('review_findings', confirmation_id=token, offset=offset)
+            page = self.app.handle(continuation)
+            if offset == 0:
+                with self.assertRaises(HouseholdError):
+                    self.app.handle({**page['next_action'], 'offset': 383})
+            continuation = page.get('next_action')
             self.assertLess(len(json.dumps(page)), 45000)
             for row in page['findings']:
                 row['evidence'] = page['evidence'][row.pop('evidence_ref')]
@@ -350,6 +357,32 @@ class RecurringDietaryTests(unittest.TestCase):
             with self.assertRaises(HouseholdError):
                 self.call('review_findings', **supplied)
         self.assertEqual(self.browser.checkout_clicks, 0)
+
+    def test_large_single_finding_and_recovery_are_readable_without_skipping_evidence(self):
+        import json
+        from agent_views import checkout_findings_page, checkout_view
+        from dietary_assessment import assess, digest
+        finding = assess({'rules': [{'kind': 'allergy', 'term': 'egg'}]},
+            {'name': 'Food', 'dietary_evidence': {'ingredients': '豆' * 8000}})[0]
+        assessment = {'findings': [finding], 'assessment_digest': digest([finding])}
+        child = {'confirmation_id': 'child', 'dietary_assessment': assessment}
+        pending = {'confirmation_id': 'parent', 'recovery': child}
+        original = {'confirmation_id': 'child', 'payload': {'summary': {'dietary_assessment': assessment},
+                    'findings': [finding], 'message': 'Exact delivery text'}}
+        response = checkout_view(original)
+        self.assertEqual(response['payload']['message'], 'Exact delivery text')
+        self.assertLess(len(json.dumps(response)), 45000)
+        request = response['payload']['findings_overview']['next_action']
+        fragments = []
+        while request:
+            page = checkout_findings_page(pending, request)
+            self.assertLess(len(json.dumps(page)), 45000)
+            fragments.append(page['finding_fragment'])
+            request = page.get('next_action')
+            self.assertEqual('assessment_digest' in page, not request)
+        self.assertGreater(len(fragments), 1)
+        self.assertEqual(json.loads(''.join(fragments)), finding)
+        self.assertEqual(original['payload']['findings'], [finding])
 
     def test_detail_cannot_erase_changed_search_exclusion_at_confirm(self):
         self.profile(diet={'rules': [{'kind': 'allergy', 'term': 'milk'}]})
