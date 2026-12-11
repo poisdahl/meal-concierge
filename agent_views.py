@@ -7,13 +7,16 @@ from typing import Any
 
 MCP_MENU_WIRE_BUDGET = 45_000
 CHECKOUT_REVIEW_BUDGET = 40_000
+# Direct clients expect inline assessments for ordinary carts. Reserve ample
+# room below the service frame for cart data, notices and other summary fields.
+CHECKOUT_INLINE_BUDGET = 256 * 1024
 
 
-def _large_findings(rows):
+def _large_findings(rows, budget):
     size = 0
     for row in rows:
         size += len(json.dumps(row, ensure_ascii=True)) + 2
-        if size > CHECKOUT_REVIEW_BUDGET:
+        if size > budget:
             return True
     return False
 
@@ -36,7 +39,7 @@ def _finding_overview(rows, confirmation_id):
                                 "Examples are incomplete. Read all pages before reporting review.")}
 
 
-def checkout_view(result):
+def checkout_view(result, *, agent=True):
     """Project only the outward response. Never edit the reviewed or journaled data."""
     def rows_in(value):
         yield from value.get("findings", [])
@@ -45,7 +48,8 @@ def checkout_view(result):
 
     notice = result.get("notice") or {}
     sections = (result, result.get("payload") or {}, notice.get("payload") or {})
-    if not _large_findings(row for section in sections for row in rows_in(section)):
+    budget = CHECKOUT_REVIEW_BUDGET if agent else CHECKOUT_INLINE_BUDGET
+    if not _large_findings((row for section in sections for row in rows_in(section)), budget):
         return result
 
     def project(value, token):

@@ -268,7 +268,7 @@ class PreparedReplan(TypedDict):
 
 def rpc(operation: str, **arguments: Any) -> dict[str, Any]:
     try:
-        if operation in {"status", "menu", "products", "cart", "orders", "recipes"}:
+        if operation in {"status", "menu", "products", "cart", "orders", "recipes", "checkout"}:
             arguments["response_view"] = "agent"
         return service_rpc(operation, **arguments)
     except ServiceError as exc:

@@ -619,8 +619,8 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                 attach_experience(result["recipe"], events, discovery_ref=result.get("discovery_ref"))
         if operation == "checkout" and action != "review_findings":
             from agent_views import checkout_view
-            result = checkout_view(result)
-        if response_view == "agent" and operation != "products":
+            result = checkout_view(result, agent=response_view == "agent")
+        if response_view == "agent" and operation not in {"products", "checkout"}:
             result = project_agent_result(
                 operation, action, result, offset=view_offset,
                 limit=view_limit, section=view_section,

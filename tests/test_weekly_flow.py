@@ -218,6 +218,15 @@ class WeeklyFlowTests(unittest.TestCase):
         prepared = self.call('submit', idempotency_key='digest-order')
         assessment = prepared['summary']['dietary_assessment']
         self.assertEqual(len(assessment['findings']), 105)
+        compact = self.call('submit', idempotency_key='digest-order', response_view='agent')
+        overview = compact['summary']['dietary_assessment']
+        self.assertEqual(overview['finding_count'], 105)
+        request = overview['next_action']
+        while request:
+            page = self.app.handle(request)
+            request = page.get('next_action')
+        self.assertEqual(page['assessment_digest'], assessment['assessment_digest'])
+        self.assertEqual(self.browser.checkout_clicks, 0)
         with self.assertRaisesRegex(HouseholdError, 'dietary review changed'):
             self.call('submit', idempotency_key='digest-order', dietary_review_digest='wrong')
         result = self.call('submit', idempotency_key='digest-order', dietary_review_digest=assessment['assessment_digest'])
