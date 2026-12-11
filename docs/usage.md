@@ -22,6 +22,8 @@ plan and recipe sources. Keep the suggested settings or describe your changes.
 On a ChatGPT Dot, complete this first preference review in the planning
 household before enrolling the store. Your agent then guides you through any
 sign-in the store requires. You can revisit your preferences at any time.
+In Claude Duet, keep the project checkpoint and the saved operation UUID.
+Both help a later task reopen the same result. [Using Meal Concierge in Duet](duet.md)
 
 Reset only the settings you name. For agent tools, profile `reset` requires
 explicit `paths` such as `["meals.portions"]`; `["*"]` resets the entire profile,

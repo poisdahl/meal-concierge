@@ -26,6 +26,14 @@ from runtime_ownership import OwnershipLockTimeout, file_lock
 
 TOOLS = frozenset({"health", "status", "setup", "profile", "recipes", "menu", "shopping_list",
                    "feedback", "recipe_delivery", "recipe_pack", "schedule", "products", "catalog"})
+DUET_TOOLS = TOOLS | {"recurring"}
+DUET_DELIVERY = {"status", "lookup", "get", "read", "export_pdf", "copy_pdf"}
+DUET_STORE_GUIDES = {
+    "oda": "Use the official Oda connector if it is available in this Duet task, or Duet's cloud browser on oda.com.",
+    "mathem": "Use the official Mathem connector if it is available in this Duet task, or Duet's cloud browser on mathem.se.",
+    "meny": "Use the public MENY catalog or Duet's cloud browser on meny.no.",
+    "none": "Continue with recipes, menus and shopping lists.",
+}
 RECEIPT_LIMIT = 8 * 1024 * 1024
 
 
@@ -293,6 +301,13 @@ def receipt_view(record, identifier):
     if record.get("target"):
         receipt["original_target"] = record["target"]
     if "response" not in record:
+        if frame := record.get("duet_read"):
+            from hosted_oda import response_time
+
+            live = datetime.now(timezone.utc) < response_time(frame["expires_at"])
+            return {**receipt, "ok": False, "status": "store_read_pending" if live else "store_read_expired",
+                    **({"read": frame, "dispatch": False} if live else {}),
+                    "recovery": "Complete the original read if you have its fresh observation. Otherwise start a new read."}, 1
         if record.get("hosted_read"):
             from hosted_oda import response_time
 
@@ -304,6 +319,8 @@ def receipt_view(record, identifier):
                 "recovery": "Inspect the original operation before any retry."}, 1
     response = replay_value(record["response"])
     result = response.get("result") or {}
+    if response.get("status") in {"store_read_observed", "owner_handoff"}:
+        return {**response, **receipt, "status": "historical_" + response["status"]}, record["exit_code"]
     if record.get("operation") == "catalog" and result.get("scope") == "public_catalog":
         return {**response, **receipt, "status": "historical_public_catalog"}, record["exit_code"]
     if result.get("output_path"):
@@ -312,13 +329,16 @@ def receipt_view(record, identifier):
                 return {**response, **receipt}, record["exit_code"]
         except OSError:
             pass
+        recovery = ("Use recipe_delivery copy_pdf with historic_file.export_id and a new output path."
+                    if record.get("action") in {"export_pdf", "copy_pdf"}
+                    else "Export the same frozen part to a new path with a new read-only request.")
         return {**receipt, "ok": False, "status": "output_unavailable", "historic_file": result,
-                "recovery": "Export the same frozen part to a new path with a new read-only request."}, 1
+                "recovery": recovery}, 1
     return {**response, **receipt}, record["exit_code"]
 
 
-def validate_request(request):
-    if request["operation"] not in TOOLS or any(key.startswith("_") for key in request):
+def validate_request(request, *, operations=TOOLS):
+    if request["operation"] not in operations or any(key.startswith("_") for key in request):
         raise ValueError("use a discovered public operation and public arguments only")
     action = request.get("action")
     if action is not None and not isinstance(action, str):
@@ -329,6 +349,16 @@ def validate_request(request):
         from meny_public import validate
 
         validate(request)
+
+
+def validate_duet_request(request):
+    validate_request({**request, "response_view": request.get("response_view", "agent")}, operations=DUET_TOOLS)
+    operation, action = request["operation"], request.get("action")
+    if operation == "recipe_delivery":
+        if action is not None and action not in DUET_DELIVERY:
+            raise ValueError("Duet supports recipe export and existing delivery receipts. Open the original sender for delivery actions.")
+    if operation == "schedule" and action not in (None, "show"):
+        raise ValueError("Set a planning reminder in Duet and use schedule show to read the household's preferences.")
 
 
 def delivery_acknowledgement(directory, app, arguments, received_file):
@@ -375,11 +405,58 @@ def delivery_acknowledgement(directory, app, arguments, received_file):
     return {**arguments, "evidence": f"host-attested {evidence['transport']} {receipt} | downloaded PDF sha256:{part['sha256']}"}
 
 
+def duet_pdf(directory, identifier, request, output, app):
+    from menu_planning import exact_menu, menu_ref
+    from recipe_assets import RecipeAssets, read_local_file
+    from recipe_delivery import render_menu, render_pdf
+    from delivery_operations import MAX_FILE
+    from core import HouseholdError
+
+    if output is None:
+        raise ValueError("Pass --delivery-output with a new task output file.")
+    fields = {"operation", "action", "response_view"}
+    exports = app.store.directory / "duet-exports"
+    if request["action"] == "export_pdf":
+        if request.keys() != fields | {"menu_ref"}:
+            raise ValueError("Export the exact menu_ref from menu get.")
+        menu = exact_menu(app.store.read(), request["menu_ref"])
+        assets = RecipeAssets(app.store.directory / "recipe-assets")
+        body = render_pdf(render_menu(menu, assets, images=True))
+        if not 0 < len(body) <= MAX_FILE or not body.startswith(b"%PDF-"):
+            raise ValueError("The menu PDF is invalid or exceeds the supported export size.")
+        exports.mkdir(mode=0o700, exist_ok=True)
+        original_path(exports, directory=True)
+        with (exports / f"{identifier}.pdf").open("xb") as target:
+            target.write(body)
+            target.flush()
+            os.fsync(target.fileno())
+        metadata = {"export_id": identifier, "menu_ref": menu_ref(menu), "bytes": len(body),
+                    "sha256": hashlib.sha256(body).hexdigest(), "content_type": "application/pdf",
+                    "filename": "menu.pdf", "sent": False}
+    else:
+        if request.keys() != fields | {"export_id"}:
+            raise ValueError("Use the original saved PDF's export_id.")
+        original = request_id(request["export_id"])
+        receipt = read_receipt(directory, original) or {}
+        if receipt.get("action") != "export_pdf" or not receipt.get("response", {}).get("ok"):
+            raise ValueError("The original successful Duet PDF export was not found.")
+        metadata = {key: value for key, value in receipt["response"]["result"].items() if key != "output_path"}
+        original_path(exports, directory=True)
+        body = read_local_file(exports, f"{original}.pdf", maximum=MAX_FILE)
+        if len(body) != metadata["bytes"] or hashlib.sha256(body).hexdigest() != metadata["sha256"]:
+            raise HouseholdError("The original export failed its checksum.")
+    with output.open("xb") as target:
+        target.write(body)
+        target.flush()
+        os.fsync(target.fileno())
+    return {**metadata, "output_path": str(output.absolute())}
+
+
 def call(directory, identifier, request, outputs, make_application, build, *, received_file=None,
-         oda_status=None, mathem_status=None):
+         oda_status=None, mathem_status=None, duet=False):
     from service import HouseholdError, validate_request_value
 
-    validate_request(request)
+    (validate_duet_request if duet else validate_request)(request)
     validate_request_value(request)
     delivery_accepted = (request["operation"] == "recipe_delivery" and request.get("action") in {"ack", "reconcile"}
                          and request.get("outcome") == "accepted")
@@ -427,14 +504,23 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
             result = app.handle({"operation": operation, **arguments})
             if ((operation == "setup" or result.get("configuration_required"))
                     and app.provider == "none" and isinstance(result.get("guide"), dict)):
-                result["guide"]["oda_on_this_dot"] = ODA_CONNECTION_GUIDE
-                result["guide"]["store_connections_on_this_dot"] = STORE_GUIDES.copy()
+                if duet:
+                    result["guide"]["store_connections_on_duet"] = DUET_STORE_GUIDES.copy()
+                else:
+                    result["guide"]["oda_on_this_dot"] = ODA_CONNECTION_GUIDE
+                    result["guide"]["store_connections_on_this_dot"] = STORE_GUIDES.copy()
             if (operation in {"setup", "status"} or result.get("configuration_required")) and app.provider == "none":
                 state = app.store.read()
                 setup = result.get("setup") or state["setup"]
-                result["store_readiness"] = store_readiness(setup, oda_status, mathem_status,
-                                                           oda_recipes_enabled=state["profile"]["recipes"]["sources"]["oda"])
-                if result["store_readiness"]["connection_check"].get("pairing") == "busy" and "guide" in result:
+                if duet:
+                    store = setup.get("store_choice")
+                    route = "shopping_list" if store in {None, "none"} else "owner_handoff"
+                    result["store_readiness"] = {"selected_store": store, "shopping": route,
+                                                 "connection": "unverified", "next": DUET_STORE_GUIDES.get(store)}
+                else:
+                    result["store_readiness"] = store_readiness(setup, oda_status, mathem_status,
+                                                               oda_recipes_enabled=state["profile"]["recipes"]["sources"]["oda"])
+                if not duet and result["store_readiness"]["connection_check"].get("pairing") == "busy" and "guide" in result:
                     result["guide"]["oda_on_this_dot"] = ODA_PAIR_BUSY
                     result["guide"]["store_connections_on_this_dot"]["oda"] = ODA_PAIR_BUSY
                 if result.get("configuration_required") and result["current"].get("store_choice") is not None:
@@ -442,7 +528,7 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                 changes = arguments.get("changes") or {}
                 chose_oda = operation == "setup" and (changes.get("store_choice") == "oda" or
                             arguments.get("action") == "select_store" and arguments.get("store_choice") == "oda")
-                if (setup.get("store_choice") == "oda" and (chose_oda or result.get("configuration_required"))
+                if (not duet and setup.get("store_choice") == "oda" and (chose_oda or result.get("configuration_required"))
                         and not state["profile"]["recipes"]["sources"]["oda"] and not setup.get("oda_recipes_reviewed")):
                     offer = "Would you like to include Oda recipes in your meal plans? They are currently off."
                     answer = "Record the answer with setup apply, keep_current=false and changes.recipe_sources.oda set to true or false."
@@ -463,7 +549,18 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
         except (HouseholdError, TypeError, ValueError, OverflowError, UnicodeError, RecursionError) as exc:
             raise ServiceError(str(exc), outcome="unknown" if getattr(exc, "outcome_unknown", False) else None) from exc
 
-    response, code = cli.perform(request, send, **outputs)
+    if duet and request["operation"] == "recipe_delivery" and request.get("action") in {"export_pdf", "copy_pdf"}:
+        from core import HouseholdError
+
+        try:
+            if outputs["image_output"] is not None:
+                raise ValueError("A PDF export requires --delivery-output only.")
+            output = duet_pdf(directory, identifier, request, outputs["delivery_output"], app)
+            response, code = {"ok": True, "result": output}, 0
+        except (HouseholdError, ValueError, OSError, TypeError, argparse.ArgumentTypeError) as exc:
+            response, code = {"ok": False, "error": str(exc)}, 1
+    else:
+        response, code = cli.perform(request, send, **outputs)
     if code == 0 and outputs.get("delivery_output") is not None:
         info = outputs["delivery_output"].stat(follow_symlinks=False)
         record["output_identity"] = [info.st_dev, info.st_ino]
@@ -547,7 +644,65 @@ def hosted_complete(directory, identifier, reply, plugin, build):
     return ending, code
 
 
+def duet_store_command(directory, identifier, value, action, app, build):
+    from core import HouseholdError
+    from duet_checkpoints import encode
+    import duet_store
+
+    record = read_receipt(directory, identifier)
+    path = directory / f"{identifier}.json"
+    if action == "store":
+        if not isinstance(value.get("operation"), str):
+            raise ValueError("Use a discovered retail operation.")
+        digest = hashlib.sha256(encode(value)).hexdigest()
+        if record is not None:
+            if not record.get("duet") or record["input_sha256"] != digest:
+                raise ValueError("Request ID belongs to a different input.")
+            return receipt_view(record, identifier)
+        record = {"format": 1, "duet": True, "request_id": identifier, "input_sha256": digest,
+                  "operation": value["operation"], "action": value.get("action"),
+                  "build": {key: build.get(key) for key in ("source_commit", "release_tag", "source_modified")}}
+        try:
+            if value["operation"] == "handoff":
+                response = duet_store.handoff(value, app())
+            else:
+                record["duet_read"] = duet_store.start(value)
+                record["source_sha256"] = build["source_sha256"]
+                install.write_json(path, record)
+                return {"ok": True, "status": "awaiting_store_read", "request_id": identifier,
+                        "read": record["duet_read"], "dispatch": False}, 0
+        except (HouseholdError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+            raise ValueError("Invalid Duet store request. Use the discovered retailer scope and exact arguments.") from exc
+    else:
+        if not record or not (record.get("duet_read") or record.get("reply_sha256")):
+            return {"ok": False, "status": "store_read_not_found", "request_id": identifier,
+                    "next": "Find the original Duet store read before completing it."}, 1
+        if "response" in record:
+            if record["reply_sha256"] != hashlib.sha256(encode(value)).hexdigest():
+                raise ValueError("This read already has a different original observation.")
+            return receipt_view(record, identifier)
+        if record["source_sha256"] != build["source_sha256"]:
+            raise ValueError("Open the program that issued the original read, or start a new read.")
+        try:
+            response = duet_store.complete(record["duet_read"], value)
+        except (HouseholdError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+            raise ValueError("The original store observation is incomplete or incompatible.") from exc
+        record["reply_sha256"] = hashlib.sha256(encode(value)).hexdigest()
+        del record["duet_read"]
+    response.update(request_id=identifier)
+    code = 0 if response["ok"] else 1
+    record.update(response=response, exit_code=code)
+    install.write_json(path, record)
+    return response, code
+
+
 def execute(options):
+    duet = getattr(options, "host", "dots") == "duet"
+    if duet and (options.action not in {"tools", "call", "receipt", "store", "store-result"}
+                 or getattr(options, "received_delivery_file", None) is not None):
+        raise ValueError("Use the Duet checkpoint runner for the discovered tools and receipts.")
+    if not duet and options.action in {"store", "store-result"}:
+        raise ValueError("Open the original Duet household for these retailer tools.")
     if options.action == "call":
         request = cli.read_request(sys.stdin.buffer)
         request.setdefault("response_view", "agent")
@@ -558,6 +713,15 @@ def execute(options):
         if len(data) > cli.MAX_INPUT:
             raise ValueError("hosted Oda reply exceeds the size limit")
         reply = _json(data)
+    elif options.action in {"store", "store-result"}:
+        from on_demand import _json
+
+        data = sys.stdin.buffer.read(cli.MAX_INPUT + 1)
+        if len(data) > cli.MAX_INPUT:
+            raise ValueError("Duet observation exceeds the size limit.")
+        store_input = _json(data)
+        if not isinstance(store_input, dict):
+            raise ValueError("Use one JSON object for this Duet store command.")
     home = options.home.expanduser().resolve(strict=True)
     original_path(home, directory=True)
     inspecting_native_receipt = options.action in {"native-meny", "native-mathem"} and options.native_action == "receipt"
@@ -588,6 +752,8 @@ def execute(options):
             raise ValueError("running build failed installed runtime verification; inspect the original installation")
         settings = service.config(Path(meta["paths"]["config"]))
         plugin = install.hosted_oda_plugin(meta, settings)
+        if duet and (settings["provider"] != "none" or plugin is not None):
+            raise ValueError("Use the verified Duet planning household.")
         if options.action != "receipt" and settings["provider"] != "none" and plugin is None:
             raise ValueError("the foreground runner requires store-free or hosted Oda installation")
         if options.action == "complete-hosted" and plugin is None:
@@ -614,7 +780,7 @@ def execute(options):
                 raise ValueError("read a native MENY receipt from a verified store-free installation")
             return cold_receipt(home, options.library_file_id, options.registration, options.request_id), 0
         if options.action == "call" and plugin is None:
-            validate_request(request)
+            (validate_duet_request if duet else validate_request)(request)
         state = Path(meta["paths"]["state"])
         with install.data_ownership(meta):
             original_path(state, directory=True)
@@ -664,6 +830,16 @@ def execute(options):
             if options.action == "tools":
                 guides = {"dots": str(SOURCE / "docs/dots.md"), "reference": str(SOURCE / "docs/reference.md"),
                           "maintenance": str(SOURCE / "docs/maintenance.md"), "runtime": str(SOURCE / "docs/runtime.md")}
+                if duet:
+                    from duet_store import capabilities
+
+                    guides.pop("dots")
+                    guides["duet"] = str(SOURCE / "docs/duet.md")
+                    return {"ok": True, "provider": "none", "household": settings["household"], "build": build,
+                            "operations": sorted(DUET_TOOLS), "products_actions": ["record_ingredients"],
+                            "recipe_delivery_actions": sorted(DUET_DELIVERY), "schedule_actions": ["show"],
+                            "store_connections": DUET_STORE_GUIDES, "retailers": capabilities(), "guides": guides,
+                            "skill": str(SOURCE / "skill/SKILL.md")}, 0
                 if plugin is not None:
                     from hosted_oda import TOOLS as ODA_TOOLS
 
@@ -719,7 +895,7 @@ def execute(options):
                 selection = hosted_oda.tool_request(request)
                 directory = receipt_directory(state, create=True)
                 return hosted_call(directory, options.request_id, request, plugin, build, selection=selection)
-            directory = receipt_directory(state, create=True)
+            directory = receipt_directory(state, create=options.action != "store-result")
             import dots_oda_recipes
             from functools import cache
 
@@ -737,6 +913,8 @@ def execute(options):
                 service_options = service.parser().parse_args(install.service_args(meta)[4:])
                 note_runtime_open(state)
                 app = service.build_application(service_options, settings)
+                if duet:
+                    return app
                 pair = oda_status()
                 if pair["status"] == "verified":
                     app.planning_recipe_source = dots_oda_recipes.RecipeSource(home, state, app.store, build)
@@ -744,16 +922,20 @@ def execute(options):
                     app.planning_recipe_source_retry = pair["next"]
                 return app
 
+            if options.action in {"store", "store-result"}:
+                return duet_store_command(directory, options.request_id, store_input, options.action, make_application, build)
+
             outputs = {"image_output": options.image_output, "delivery_output": options.delivery_output}
             return call(directory, options.request_id, request, outputs, make_application, build,
                         received_file=getattr(options, "received_delivery_file", None),
-                        oda_status=oda_status, mathem_status=mathem_status)
+                        oda_status=oda_status, mathem_status=mathem_status, duet=duet)
 
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", required=True, type=Path, help="absolute private installation home")
+    parser.add_argument("--host", choices=["dots", "duet"], default="dots", help=argparse.SUPPRESS)
     subparsers = parser.add_subparsers(dest="action", required=True)
     subparsers.add_parser("tools", help="show available operations, installed skill and build")
     source = subparsers.add_parser("oda-recipes-bind", help="link a verified hosted Oda recipe source to this planning home")
@@ -766,6 +948,8 @@ def main():
     command.add_argument("--received-delivery-file", type=Path,
                          help="verify a PDF retrieved from the requesting conversation before accepting its receipt")
     subparsers.add_parser("receipt").add_argument("request_id", type=request_id)
+    subparsers.add_parser("store").add_argument("request_id", type=request_id)
+    subparsers.add_parser("store-result").add_argument("request_id", type=request_id)
     subparsers.add_parser("complete-hosted").add_argument("request_id", type=request_id)
     cart = subparsers.add_parser("hosted-cart", help="prepare and apply an approved hosted Oda cart, delivery or checkout operation")
     cart.add_argument("request_id", type=request_id)

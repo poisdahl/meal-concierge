@@ -1,0 +1,207 @@
+# Claude Duet
+
+Run Meal Concierge inside a private Duet cloud task. Use the same private
+project folder from each task. Meal Concierge stores your recipe bank,
+preferences, menus, shopping lists and operation receipts in verified
+checkpoints. Your program installation lives on the task's local disk.
+
+## Set up with Claude Duet
+
+Open the [Duet app](https://claude.ai/duet) and start a task in the private
+context you will use for your household. The task needs Bash, Python 3.11 or
+later, uv, a writable private project folder and access to the pinned program
+dependencies. The installer provisions its pinned Python 3.12 runtime itself.
+Duet access depends on your Claude account, region and organization.
+[Claude Duet setup](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet)
+
+> Set up Meal Concierge in this private Duet task using docs/duet.md in the
+> verified Meal Concierge checkout. Reopen my original project if it exists.
+> Ask about my store choice and household preferences, then show a saved menu
+> and shopping list. Report the running commit and checkpoint. Use only the
+> cloud task and the named private project folder.
+
+Use an exact stable program commit with both `duet.py` and `docs/duet.md`.
+For a development build, use the full reviewed commit supplied by the owner.
+If the latest stable tag predates this integration, use a supplied reviewed
+commit that includes it. Record the actual commit in the setup receipt.
+[Program releases](runtime.md#choose-a-program-release)
+
+In the verified, clean Git checkout on task-local disk, pick a new directory
+under the project's file mount. Keep this path private and reuse it exactly.
+The following examples use the Duet mount observed at `/mnt/project-files`.
+
+For a new checkout, clone `https://github.com/poisdahl/meal-concierge.git`
+onto task-local storage and run `git checkout --detach "$verified_commit"`.
+Read the guide from that checkout.
+
+```bash
+project=/mnt/project-files/meal-concierge
+scratch=$(mktemp -d /tmp/meal-duet.XXXXXXXX)
+duet() { python3 -I -B ./duet.py --project "$project" --scratch "$scratch" "$@"; }
+duet init --household "My household"
+duet tools
+```
+
+For an existing store-free installation, use the owner's exact offline
+installer backup in place of `--household`.
+`duet init --backup /private/path/to/installer-backup` copies the backed-up
+state and adopts the built-in recipe bank. Leave the original backup in its
+private location. A connected runtime stays with its original store, account,
+credentials, order history, and recovery tools.
+[Complete private backup](runtime.md#complete-private-data-backup-and-relocated-restore)
+
+The installed skill and `duet tools` describe the available operations.
+On first use, call `setup show` and ask which preferences to keep or change.
+Use a UUID for each new call. For example:
+
+```bash
+request=$(python3 -c 'import uuid; print(uuid.uuid4())')
+printf '%s\n' '{"operation":"setup","action":"show"}' | duet call "$request"
+duet receipt "$request"
+```
+
+Then use `setup apply`, the ordinary recipe and menu tools, and
+`shopping_list get`. Save the returned checkpoint and the UUID of any result
+you want to reopen. Follow `next_offset` through all shopping-list pages.
+[Using Meal Concierge](usage.md) · [Operation reference](reference.md)
+
+## Reopen, update, and recover
+
+Use `duet history` to discover the visible lineage and exact build commit.
+In a genuinely new task, make new task-local scratch and check out the commit
+in that revision. Reuse the last confirmed checkpoint SHA-256 when available.
+It can be an ancestor of the current revision.
+
+```bash
+duet --expect "$last_checkpoint" resume
+duet receipt "$original_request_uuid"
+```
+
+Keep one writing task per project. A successful command returns only after
+reading back the published archive and manifest. Incomplete staging files are
+kept outside the lineage. The platform's file mount can still lose or delay
+visibility of files. A task that sees a missing ancestor, a damaged current
+archive, or competing successors stops. An earlier checksum is a freshness
+witness for the files the original task confirmed.
+
+- If a call was interrupted and its original scratch still exists, use
+  `duet recover` there. Inspect `duet receipt UUID` afterward. A recovered
+  checkpoint alone does not establish that the original operation completed.
+- If installation stopped before creating the scratch session, preserve that
+  scratch and inspect project history. Resume an existing checkpoint or repeat
+  the original setup in fresh scratch if the project has no published state.
+- If scratch is gone, resume the latest verified project checkpoint and
+  inspect the original UUID. A missing receipt gives no evidence of an
+  external action. For an owner-operated merchant step, check the merchant
+  first. A store read can be repeated as a fresh read with a new UUID.
+- For competing revisions, preserve the original project. Run `duet history`
+  and `duet extract CHECKPOINT /private/new-backup-directory` for each branch.
+  Compare the preserved households and choose which data to carry forward
+  before initializing a new private project from that installer backup.
+  Keep both original branches and reconcile any merchant outcomes separately.
+- To update, inspect the exact current checkpoint, stop other writing tasks and
+  check out a verified newer descendant commit. Use fresh scratch and
+  `duet --expect "$current_checkpoint" update`. The update writes a successor
+  only after restoring, installing and checking the candidate build. The
+  original checkpoint remains available for inspection.
+
+In Duet cloud tests, the task could write, read and rename files on its project
+mount. Directory fsync and hard links returned `Errno 95`. A local advisory
+lock only coordinates processes on that task's computer. Keep a separate
+private copy of important checkpoint files. Treat cross-task reopening as
+the durability check for an important save.
+
+In a separate Duet task, a fresh installation reopened the original synthetic
+menu receipt and reproduced the shopping-list and PDF checksums.
+
+## Retailers
+
+Duet's cloud browser loaded public product pages for all three retailers in
+the pilot. The runner accepted one observed product per store. The Oda and
+Mathem listings in Claude showed their official
+endpoints and tool inventory, with both connections marked disconnected.
+There was no authenticated connector call, cart change, checkout, payment or
+order change in those tests. A direct Oda request from the Python task got
+a proxy 403 before reaching the store. The cloud browser could not open the
+task's numeric loopback OAuth callback. Use the host's official connection or
+cloud browser. Keep sign-in and approval on the retailer's private surface.
+
+| Store | Search and read | Cart, delivery, checkout and changes |
+|---|---|---|
+| Oda (NOK) | `store` supports public browser products. With the official connector available in the task, request products, recipes, cart, delivery slots and order reads. | `handoff` opens the exact store route for owner review and action. Oda handles saved card or Vipps. For assisted store writes and recovery, continue in the original [managed Oda household](runtime.md#2-connect-the-store-optional). |
+| Mathem (SEK) | Same read types through the official Mathem connection when available, or public products in the cloud browser. | Continue in the signed-in Mathem shop for delivery, card checkout, bank challenge and order changes. For assisted store actions use the original [managed Mathem household](runtime.md#2-connect-the-store-optional). |
+| MENY (NOK) | `store` supports observed public browser products. `call` also accepts the ordinary public MENY `catalog` reads if direct public HTTPS is reachable. | Use the original signed-in cart, checkout or order page. Use MENY's payment method and approve Vipps on your phone when selected. For assisted store actions use the original [managed MENY household](runtime.md#2-connect-the-store-optional). |
+
+For Oda or Mathem, open **Customize → Connectors** in Claude and find the
+official retailer. Use the provider's private connection and consent screens.
+If the connection exists but the Duet task cannot call its tools, keep planning
+or use public browsing. The account owner controls access. Before private
+reads, match the original selected delivery-address ID and account.
+[Official Oda connection](https://oda.com/mcp) · [Official Mathem connection](https://www.mathem.se/mcp)
+
+A product search or cart read starts with `duet store UUID` on stdin.
+For example:
+
+```json
+{"provider":"meny","operation":"catalog","action":"products","transport":"browser","query":"havregryn","limit":5}
+```
+
+Use the precise frame returned by the program. Inspect the product details in
+Duet's cloud browser. Submit one JSON object to `duet store-result UUID` with
+the frame's `read_id`, `provider`, `transport`, `origin`, `tool`,
+`arguments_sha256`, the `arguments` actually used and a fresh UTC
+`observed_at`. The browser `result` is
+`{"query":"havregryn","currency":"NOK","products":[{"name":"…","url":"…"}]}`.
+Include a `package` label or integer `price_minor` only when the product
+page shows it. A shop's public price may differ from the signed-in cart.
+
+For a connector read use `"transport":"connector"`. A private cart,
+delivery or order read also needs `"selected_address_id"` from the original
+account. Return the actual structured response under `result` and the
+before/after selected-address tool results under `account_before` and
+`account_after`. Project those two fields to the original IDs and selection
+flags. Never include address text, card or sign-in data.
+If the tool is absent, blocked, or returned only prose, submit
+`"unavailable":true` in place of the result, arguments and account fields. The program
+reports host-supplied observations and distinguishes expired and historical
+reads. Check the same shop and account again before any consequential step.
+
+For a cart handoff, read the current `shopping_list` and pass its `list_ref`:
+
+```json
+{"provider":"oda","operation":"handoff","action":"cart","list_ref":"<current list_ref>"}
+```
+
+The handoff includes the first shopping-list page. Use `next_offset` with
+fresh `shopping_list get` calls and verify each page has the same `list_ref`.
+
+Use `delivery` with a `date`, `checkout` with the `date`, `payment`
+(`vipps` or `card` as supported) and `maximum_total_minor`, or
+`edit_order`/`cancel_order` with the original `order_id`. The program
+retains the exact handoff scope and gives the merchant link. The owner carries
+out the step in the merchant site or uses the original managed installation.
+For uncertain outcomes, reopen the original account, cart or order. A
+handoff, a listed tool, an empty cart or a bank prompt alone does not confirm an
+order, cancellation or payment. Only report what the retailer confirms.
+
+## PDF export and routines
+
+Read the saved menu with `menu get`, then call
+`recipe_delivery export_pdf` with its exact `menu_ref`. Pass
+`--delivery-output` to the `call` command with a new task output path, such
+as `/mnt/data/menu.pdf` when that folder is available. The result has an
+`export_id`, filename, length and checksum. Link the file in the current
+Duet task when its file attachment surface exposes it. To bring the same
+frozen PDF into a later task, use `recipe_delivery copy_pdf` with
+`export_id`, a new request UUID and a new output file.
+Email and delivery acceptance require the original verified sender workflow.
+
+Duet supports user-created reminders and routines. A useful first routine is a
+reminder to review the saved menu, with the original private project as
+context. Test one occurrence by resuming and opening the original menu
+receipt. That reads the project without adding a checkpoint. The checkpoint
+runner installs no background job and can't place orders or send recipes on
+a schedule.
+[Duet routines and approvals](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet)
+
+The README icon is a pixel-art rendering of the [Claude Duet app mark](https://play.google.com/store/apps/details?id=com.anthropic.aibo).

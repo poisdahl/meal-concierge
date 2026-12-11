@@ -1,0 +1,271 @@
+import hashlib
+import io
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+import uuid
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from core import initial_state
+import duet
+import duet_checkpoints as checkpoints
+import duet_store
+import foreground
+from install import write_json
+from recipes import RecipeStore
+
+
+BUILD = {"source_commit": "a" * 40, "source_sha256": "b" * 64, "release_tag": None}
+
+
+class Checkpoints(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.household = str(uuid.uuid4())
+        self.scratch = self.root / "scratch"
+        self.backup = self.root / "offline"
+        (self.backup / "state").mkdir(parents=True)
+        self.config = {"household": "Synthetic kitchen", "provider": "none"}
+        write_json(self.backup / "config.json", self.config)
+        write_json(self.backup / "backup.json", {"format": 1, "complete": True})
+        write_json(self.backup / "state/state.json", initial_state(self.config))
+        RecipeStore(self.backup / "state/recipes.sqlite3", self.config["household"]).search(limit=1)
+
+    def record(self, parent=None):
+        local_zip = self.root / f"{uuid.uuid4()}.zip"
+        archive = checkpoints.create_archive(self.backup, local_zip)
+        record = {"format": 1, "household_id": self.household, "parent": parent, "archive": archive, "build": BUILD}
+        name = checkpoints.manifest_id(record)
+        local_json = self.root / f"{name}.json"
+        local_json.write_bytes(checkpoints.encode(record))
+        checkpoints.publish_file(self.project, f"backup-{archive}.zip", local_zip, archive)
+        checkpoints.publish_file(self.project, f"checkpoint-{name}.json", local_json, name)
+        return name, record
+
+    def runner(self, expected=None):
+        return duet.Household(SimpleNamespace(project=self.project, scratch=self.scratch, expect=expected))
+
+    def test_sequential_checkpoint_preserves_hidden_receipts_and_rejects_stale_copy(self):
+        first, _ = self.record()
+        (self.backup / "state/.original-receipt").write_bytes(b"original")
+        second, record = self.record(first)
+        (self.project / ".partial-abandoned").write_bytes(b"truncated archive")
+        self.assertEqual(checkpoints.latest(checkpoints.history(self.project), first), second)
+        extracted = self.root / "extracted"
+        checkpoints.extract(self.project, record, extracted)
+        self.assertEqual((extracted / "state/.original-receipt").read_bytes(), b"original")
+        self.assertEqual((extracted / "state/recipes.sqlite3").read_bytes(),
+                         (self.backup / "state/recipes.sqlite3").read_bytes())
+        (self.project / f"checkpoint-{second}.json").unlink()
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "previously confirmed"):
+            self.runner(second).head()
+
+    def test_competing_children_survive_and_stop_normal_resume(self):
+        first, _ = self.record()
+        (self.backup / "state/.choice").write_text("A")
+        child_a, info_a = self.record(first)
+        (self.backup / "state/.choice").write_text("B")
+        child_b, info_b = self.record(first)
+        self.assertNotEqual(child_a, child_b)
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "one current revision"):
+            self.runner().head()
+        for branch, info in (("A", info_a), ("B", info_b)):
+            destination = self.root / branch
+            checkpoints.extract(self.project, info, destination)
+            self.assertEqual((destination / "state/.choice").read_text(), branch)
+
+    def test_damaged_head_does_not_fall_back_to_its_parent(self):
+        first, _ = self.record()
+        (self.backup / "state/.new").write_text("new")
+        second, record = self.record(first)
+        checkpoints.archive_path(self.project, record).write_bytes(b"torn")
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "failed its checksum"):
+            self.runner(first).head()
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "failed its checksum"):
+            checkpoints.extract(self.project, checkpoints.read_manifest(self.project, second), self.root / "broken")
+        (self.project / f"checkpoint-{first}.json").unlink()
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "ancestor"):
+            self.runner().head()
+
+    def test_partial_installer_backup_never_adopts_empty_defaults(self):
+        recipe_bank = self.backup / "state/recipes.sqlite3"
+        saved = recipe_bank.read_bytes()
+        recipe_bank.unlink()
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "original household state"):
+            checkpoints.validate_backup(self.backup)
+        recipe_bank.write_bytes(saved[:150])
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "complete SQLite"):
+            checkpoints.validate_backup(self.backup)
+        recipe_bank.unlink()
+        with sqlite3.connect(recipe_bank) as db:
+            db.execute("create table unrelated (id integer)")
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "complete SQLite"):
+            checkpoints.validate_backup(self.backup)
+        recipe_bank.write_bytes(saved)
+        (self.backup / "state/state.json").unlink()
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "original household state"):
+            checkpoints.validate_backup(self.backup)
+
+    def test_checksum_does_not_make_unsafe_archive_paths_valid(self):
+        bad = self.root / "traversal.zip"
+        with zipfile.ZipFile(bad, "w") as archive:
+            archive.writestr("state/../../outside", b"invalid")
+        digest = hashlib.sha256(bad.read_bytes()).hexdigest()
+        bad.replace(self.project / f"backup-{digest}.zip")
+        destination = self.root / "expanded"
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "file layout"):
+            checkpoints.extract(self.project, {"archive": digest}, destination)
+        self.assertFalse(destination.exists())
+        self.assertFalse((self.root / "outside").exists())
+
+    def test_recover_published_candidate_when_original_reply_disappeared(self):
+        first, _ = self.record()
+        runner = self.runner(first)
+        self.scratch.mkdir(mode=0o700)
+        (self.backup / "state/.new").write_text("new")
+        second, record = self.record(first)
+        request_id = str(uuid.uuid4())
+        write_json(runner.binding, {"project": str(self.project), "household_id": self.household,
+                                   "base": first, "pending": request_id, "candidate": record})
+        result, code = runner.execute(SimpleNamespace(action="recover"))
+        self.assertEqual((code, result["checkpoint"], result["original_request_id"]), (0, second, request_id))
+        self.assertIsNone(runner.session()["pending"])
+        with patch.object(runner, "runtime", return_value=(None, None, {**BUILD, "release_tag": "v3.2.1"})):
+            self.assertEqual(runner.ready()[1], second)
+
+    def test_wrong_store_result_uuid_does_not_publish_a_checkpoint(self):
+        first, record = self.record()
+        runner = self.runner(first)
+        self.scratch.mkdir(mode=0o700)
+        session = {"project": str(self.project), "household_id": self.household, "base": first,
+                   "pending": None, "candidate": None}
+        request_id = str(uuid.uuid4())
+        missing, exit_code = foreground.duet_store_command(
+            self.root, request_id, {}, "store-result", None, BUILD)
+        self.assertEqual(missing["status"], "store_read_not_found")
+        self.assertFalse((self.root / f"{request_id}.json").exists())
+        with (patch.object(runner, "ready", return_value=(session, first, record)),
+              patch.object(runner, "foreground", return_value=(missing, exit_code)),
+              patch.object(runner, "finish", side_effect=AssertionError("receipt lookup made no change")),
+              patch.object(duet.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"{}")))):
+            result, code = runner.execute(SimpleNamespace(action="store-result", request_id=request_id))
+        self.assertEqual((code, result["checkpoint"]), (1, first))
+        self.assertIsNone(runner.session()["pending"])
+
+
+def reply(frame, payload=None, **extra):
+    fields = ("read_id", "provider", "transport", "tool", "origin", "arguments_sha256")
+    result = {key: frame[key] for key in fields}
+    result["observed_at"] = datetime.now(timezone.utc).isoformat()
+    if payload is not None:
+        result.update(arguments=frame["arguments"], result=payload)
+    return result | extra
+
+
+class StoreReads(unittest.TestCase):
+    def test_public_browser_result_is_scoped_to_store_query_and_currency(self):
+        for provider, origin, currency in (
+                ("oda", "https://oda.com/no/products/1-oats/", "NOK"),
+                ("mathem", "https://www.mathem.se/se/products/1-oats/", "SEK"),
+                ("meny", "https://meny.no/varer/frokost/oats-12345678", "NOK")):
+            frame = duet_store.start({"provider": provider, "operation": "catalog", "action": "products",
+                                     "transport": "browser", "query": "oats"})
+            data = {"query": "oats", "currency": currency, "products": [{"name": "Fixture oats", "url": origin}]}
+            observed = duet_store.complete(frame, reply(frame, data))
+            self.assertEqual((observed["status"], observed["evidence"]), ("store_read_observed", "duet_host_public_browser"))
+            empty = duet_store.complete(frame, reply(frame, {**data, "products": []}))
+            self.assertTrue(empty["ok"])
+            with self.assertRaisesRegex(ValueError, "product row"):
+                duet_store.complete(frame, reply(frame, {**data, "products": [{"name": "Fixture", "url": origin + "?session=foo"}]}))
+            with self.assertRaisesRegex(ValueError, "actual structured"):
+                duet_store.complete(frame, reply(frame, data, arguments={"query": "different"}))
+            unavailable = duet_store.complete(frame, reply(frame, unavailable=True))
+            self.assertEqual(unavailable["status"], "store_read_unavailable")
+
+    def cart(self, provider):
+        return {"provider": provider, "operation": "cart", "action": "get", "transport": "connector",
+                "selected_address_id": 83}
+
+    def cart_reply(self, frame):
+        payload = {"groups": [], "product_quantity_count": 0, "total_gross_amount": "0.00",
+                   "total_breakdown": dict.fromkeys(("subtotal", "product_discounts", "coupon_discount", "surcharge",
+                                                    "bottle_deposit", "packaging", "delivery_fee", "total"), "0.00"),
+                   "delivery_address": {"address": "synthetic street"},
+                   "delivery_slot": {"id": 1, "name": "Fixture slot"},
+                   "is_unattended_delivery": False,
+                   "url": duet_store.STORES[frame["provider"]]["cart"]}
+        account = {"result": [{"id": 83, "is_selected": True}, {"id": 19, "is_selected": False}]}
+        return reply(frame, payload, account_before=account, account_after=account)
+
+    def test_full_oda_cart_or_mathem_cart_never_retains_delivery_address(self):
+        for provider in ("oda", "mathem"):
+            frame = duet_store.start(self.cart(provider))
+            observation = self.cart_reply(frame)
+            observation["result"].update(order_id="synthetic wrong record", status="paid", changed=True,
+                                         reconciled=True, reason={"unexpected": "synthetic"},
+                                         cart={"total": 9900, "delivery_address": "synthetic street"})
+            result = duet_store.complete(frame, observation)
+            self.assertEqual(result["status"], "store_read_observed")
+            self.assertEqual(result["result"]["total"], 0)
+            self.assertNotIn("synthetic", json.dumps(result))
+            self.assertFalse({"changed", "status", "reconciled"} & result["result"].keys())
+            changed = {"result": [{"id": 83, "isSelected": True}, {"id": 20, "isSelected": False}]}
+            with self.assertRaisesRegex(ValueError, "observed account"):
+                duet_store.complete(frame, {**observation, "account_after": changed})
+            observation["result"]["currency"] = "EUR"
+            with self.assertRaises((ValueError, RuntimeError)):
+                duet_store.complete(frame, observation)
+
+    def test_store_frame_reopen_completed_receipt_and_failed_evidence_are_distinct(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        request_id = str(uuid.uuid4())
+        app = Mock(side_effect=AssertionError("connector read needs no application"))
+        begin = foreground.duet_store_command
+        self.assertEqual(foreground.receipt_view(None, request_id)[0]["status"], "not_found")
+        prepared, code = begin(directory, request_id, self.cart("oda"), "store", app, BUILD)
+        self.assertEqual(code, 0)
+        awaiting, code = begin(directory, request_id, self.cart("oda"), "store", app, BUILD)
+        self.assertEqual((awaiting["status"], awaiting["read"], code), ("store_read_pending", prepared["read"], 1))
+        observation = self.cart_reply(awaiting["read"])
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            begin(directory, request_id, {**observation, "provider": "mathem"}, "store-result", app, BUILD)
+        completed, code = begin(directory, request_id, observation, "store-result", app, BUILD)
+        self.assertEqual((completed["status"], code), ("store_read_observed", 0))
+        historical, code = begin(directory, request_id, observation, "store-result", app, BUILD)
+        self.assertEqual((historical["status"], code), ("historical_store_read_observed", 0))
+        self.assertNotIn("duet_read", foreground.read_receipt(directory, request_id))
+        self.assertNotIn("account_before", (directory / f"{request_id}.json").read_text())
+        with self.assertRaisesRegex(ValueError, "different original observation"):
+            begin(directory, request_id, {**observation, "result": {}}, "store-result", app, BUILD)
+
+    def test_stale_frame_and_checkout_boundary(self):
+        frame = duet_store.start(self.cart("oda"))
+        expired = {**frame, "expires_at": (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()}
+        with self.assertRaisesRegex(ValueError, "expired"):
+            duet_store.complete(expired, self.cart_reply(frame))
+        with self.assertRaises(ValueError):
+            duet_store.start({**self.cart("oda"), "action": "change"})
+        handoff = {"operation": "handoff", "action": "checkout", "provider": "meny",
+                   "date": "2026-12-15", "payment": "vipps", "maximum_total_minor": 15000}
+        result = duet_store.handoff(handoff, None)
+        self.assertEqual((result["status"], result["outcome"], result["dispatch"]), ("owner_handoff", "unverified", False))
+        with self.assertRaisesRegex(ValueError, "payment method"):
+            duet_store.handoff({**handoff, "payment": "card"}, None)
+        for operation, action in (("recipe_delivery", "begin"), ("recipe_delivery", "ack"),
+                                  ("schedule", "due"), ("checkout", "confirm")):
+            with self.assertRaises(ValueError):
+                foreground.validate_duet_request({"operation": operation, "action": action})
+
+
+if __name__ == "__main__":
+    unittest.main()

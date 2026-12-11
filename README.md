@@ -10,6 +10,7 @@
   <a href="#agent-support"><img src="assets/icons/claude-code.png" alt="Claude Code" title="Claude Code" width="48" height="48"></a>
   <a href="#agent-support"><img src="assets/icons/grok-bot.png" alt="Grok Bot" title="Grok Bot" width="48" height="48"></a>
   <a href="#agent-support"><img src="assets/icons/dots.png" alt="ChatGPT Dots" title="ChatGPT Dots" width="48" height="48"></a>
+  <a href="docs/duet.md#set-up-with-claude-duet"><img src="assets/icons/duet.png" alt="Claude Duet setup" title="Claude Duet" width="48" height="48"></a>
 </p>
 
 <p align="center">
@@ -36,6 +37,7 @@ You can start with menus and shopping lists and connect a store when you want to
 
 Paste this message as written into an agent that can run commands on the
 computer where you want your household. For a ChatGPT Dot or Grok Bot, use its own private conversation.
+For Claude Duet, start in a private cloud task and follow its [setup guide](docs/duet.md#set-up-with-claude-duet).
 If Codex is setting up Hermes, for example, add “For my Hermes profile on my
 home server.” The [agent table](#agent-support) shows where to start.
 
@@ -47,6 +49,8 @@ Reuse an existing household with its current version, data, settings and guide.
 For a new installation, look up the published stable program releases on GitHub.
 Choose the highest version number automatically unless I name an exact release.
 Skip recipe collections. Use the full commit the selected tag points to.
+For Claude Duet, use a build that includes duet.py and docs/duet.md. If the
+latest stable release predates Duet support, use the exact reviewed commit I provide.
 Use the host guide in that checkout’s docs/ directory. Tell me if either
 the release or guide cannot be verified.
 
@@ -79,6 +83,7 @@ To upgrade an existing household, use the [update prompt](#update-meal-concierge
 | [Grok Bot](docs/grok.md) | That Bot’s private conversation on its own cloud computer. |
 | [Muse](docs/muse.md) | An agent with access to the compatible host for your managed household. The guide also covers limited native adapters. |
 | [ChatGPT Dots](docs/dots.md) | That Dot’s private conversation. It connects to its registered cloud computer. |
+| [Claude Duet](docs/duet.md) | A private Duet cloud task with access to the household’s private project folder. |
 
 On a shared host, choose a trusted profile, group or Bot. People who can use
 its household connection can act with the store account’s permissions.
@@ -88,14 +93,19 @@ its household connection can act with the store account’s permissions.
 - **Python 3.10+ and uv** on the computer running Meal Concierge. The installer
   manages its own Python environment and dependencies.
 - **Native background services** use user systemd on Linux or a logged-in user's
-  launchd session on Apple Silicon macOS. Grok and Dots use their own cloud
-  computers. [Grok setup](docs/grok.md) · [Dots setup](docs/dots.md).
+  launchd session on Apple Silicon macOS. Grok, Dots and Duet use their own cloud
+  computers. [Grok setup](docs/grok.md) · [Dots setup](docs/dots.md) · [Duet setup](docs/duet.md).
 - **Managed store runtimes** use agent-browser and Chrome or non-snap Chromium. See
   [shared setup](docs/runtime.md#what-you-need) for supported versions and host
   requirements, or [Grok's browser setup](docs/grok.md#browser-and-login) for its
   native browser option.
 
 ### Stores and payment
+
+On Claude Duet, you can research products in its cloud browser and use
+supported reads when the official Oda or Mathem connector is available in the
+task. For cart changes, delivery, checkout or order changes, follow the
+merchant handoff or reopen the original managed installation. [Duet retailer guide](docs/duet.md#retailers)
 
 Use Meal Concierge **without a store** for recipes, inspiration, menus and a
 normal shopping list. No store account or browser is required in this mode.
@@ -229,6 +239,8 @@ after a confirmed menu purchase. See
 ## Update Meal Concierge
 
 Send this to the agent that maintains your household. For a Dot, use its private conversation.
+For Claude Duet, reopen the last project checkpoint and follow the
+[Duet update steps](docs/duet.md#reopen-update-and-recover).
 
 ```text
 Update the Meal Concierge program for my existing household from

@@ -2,6 +2,7 @@
 
 For ChatGPT Dots, follow the [cloud setup and update guide](dots.md) on the
 Dot's own computer. It describes the Dot's store choices and cloud connection steps.
+For Claude Duet, use the [Duet cloud task guide](duet.md).
 
 Use the same setup in a desktop app or terminal. Install Meal Concierge once
 on the computer running your agent, then connect the clients you want to use.
