@@ -50,7 +50,9 @@ For a new installation, look up the published stable program releases on GitHub.
 Choose the highest version number automatically unless I name an exact release.
 Skip recipe collections. Use the full commit the selected tag points to.
 For Claude Duet, use a build that includes duet.py and docs/duet.md. If the
-latest stable release predates Duet support, use the exact reviewed commit I provide.
+latest stable release predates Duet support, use the exact commit of the official
+origin/main and follow the Duet guide from that checkout. Honor an exact
+release or commit I provide.
 Use the host guide in that checkout’s docs/ directory. Tell me if either
 the release or guide cannot be verified.
 
@@ -58,8 +60,12 @@ Before creating a household, offer Oda or MENY (Norway), Mathem (Sweden) or
 planning without a store. For unfinished setup, use my previous answers.
 Show any household settings still to review and ask what to keep or change.
 Reuse the selected store connection or guide me through its official sign-in
-privately. Verify access with a read-only check of my cart. For planning only,
-use the installed tools to show me a menu and its shopping list.
+privately. For managed and Dot connections, verify access with a read-only
+check of my cart. In Duet, follow the setup response's selected-store guidance.
+For Oda or Mathem, verify an actual read-only catalog call when connecting MCP.
+For MENY, use the public catalog. Guide me through private retailer sign-in in
+Duet's cloud browser when a requested step needs it. For planning, use the
+installed tools to show me a menu and its shopping list. Store access is optional.
 
 Check the skill and tools from the agent I’ll use. Report its running tag,
 full commit, any local changes and anything you couldn’t verify.
@@ -102,10 +108,13 @@ its household connection can act with the store account’s permissions.
 
 ### Stores and payment
 
-On Claude Duet, you can research products in its cloud browser and use
-supported reads when the official Oda or Mathem connector is available in the
-task. For cart changes, delivery, checkout or order changes, follow the
-merchant handoff or reopen the original managed installation. [Duet retailer guide](docs/duet.md#retailers)
+On Claude Duet, connect Oda or Mathem in Claude and verify the connection in
+your Duet task with a read-only catalog call. Use Duet's cloud browser for
+retailer sign-in, including Oda checkout and MENY shopping. For cart changes,
+delivery, checkout or order changes, follow the merchant handoff or reopen the
+original managed installation. Where supported, the agent starts Vipps and
+you approve on your phone.
+[Connect Oda or Mathem](docs/duet.md#connect-oda-or-mathem-in-claude) · [Sign in to the retailer](docs/duet.md#sign-in-to-the-retailer-in-duets-cloud-browser) · [Check out with Vipps](docs/duet.md#start-vipps-and-verify-checkout)
 
 Use Meal Concierge **without a store** for recipes, inspiration, menus and a
 normal shopping list. No store account or browser is required in this mode.

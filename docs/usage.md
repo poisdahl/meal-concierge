@@ -45,11 +45,13 @@ Examples:
 - “Include vegetarian lunches as well as dinners.”
 - “Show which recipe sources you are using.”
 
-One installation belongs to one household, optionally connected to one store.
-A household started without a store can connect its first store later while
-keeping recipes, menus and its shopping list. To shop at another store,
-use a separate installation; do not change the provider on an existing bank of
-orders and shopping settings. Multiple trusted agents can share one installation.
+One installation belongs to one household. A managed household started without
+a store can connect its first store later while keeping recipes, menus and its
+shopping list. A managed household's orders and shopping settings stay with
+the original provider. Use a separate managed installation to shop at another
+store. In Claude Duet, keep the planning project and change its store choice.
+Multiple trusted agents can share one installation.
+[Switch stores in Duet](duet.md#switch-the-retailer-for-a-new-shop)
 
 ## Shopping lists, with or without a store
 

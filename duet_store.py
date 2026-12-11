@@ -1,4 +1,4 @@
-"""Read-only Duet retailer frames and exact, owner-operated merchant handoffs."""
+"""Read-only retailer frames and scoped merchant handoffs for Claude Duet."""
 
 from __future__ import annotations
 
@@ -14,13 +14,13 @@ from shopping_lists import _page, build_list
 
 
 STORES = {
-    "oda": {"currency": "NOK", "site": "https://oda.com/no/", "endpoint": ODA_ENDPOINT,
+    "oda": {"name": "Oda", "currency": "NOK", "site": "https://oda.com/no/", "endpoint": ODA_ENDPOINT,
             "cart": "https://oda.com/no/cart/", "orders": "https://oda.com/no/account/orders/",
             "product": r"https://oda\.com/no/products/[1-9][0-9]*(?:-[A-Za-z0-9._~-]+)?/?"},
-    "mathem": {"currency": "SEK", "site": "https://www.mathem.se/se/", "endpoint": MATHEM_ENDPOINT,
+    "mathem": {"name": "Mathem", "currency": "SEK", "site": "https://www.mathem.se/se/", "endpoint": MATHEM_ENDPOINT,
                "cart": "https://www.mathem.se/se/cart/", "orders": "https://www.mathem.se/se/account/orders/",
                "product": r"https://www\.mathem\.se/se/products/[1-9][0-9]*(?:-[A-Za-z0-9._~-]+)?/?"},
-    "meny": {"currency": "NOK", "site": "https://meny.no/", "cart": "https://meny.no/kassen",
+    "meny": {"name": "MENY", "currency": "NOK", "site": "https://meny.no/", "cart": "https://meny.no/kassen",
              "orders": "https://meny.no/trumf-profil/nettbutikk",
              "product": r"https://meny\.no/varer/(?:[A-Za-z0-9_~-]+/){0,11}[A-Za-z0-9_~-]+-[0-9]{8,14}/?"},
 }
@@ -40,6 +40,57 @@ def capabilities():
                        if "endpoint" in store else {},
                        "owner_handoffs": sorted(HANDOFFS), "writes": False}
             for retailer, store in STORES.items()}
+
+
+def owner_setup_steps(provider):
+    store = STORES.get(provider)
+    if store is None:
+        return {}
+    name, site = store["name"], store["site"]
+    sign_in = "MENY's Trumf sign-in" if provider == "meny" else f"{name}'s website sign-in"
+    browser_sign_in = (f"Use Duet's secure sign-in form for {sign_in} if it appears. If the form fails or is "
+                       "unavailable, select Take control on this task's browser card. Sign in privately at "
+                       f"{site}, then select Return control on the same card. Keep passwords and codes in "
+                       "the retailer's sign-in form.")
+    steps = {"browser_sign_in": browser_sign_in}
+    if endpoint := store.get("endpoint"):
+        steps["connect_mcp"] = (f"Open https://claude.ai/customize/connectors in the Claude account you use for Duet. "
+                                f"If the link opens Plugins, select Connectors and use Search for {name}. If it opens "
+                                f"the Connectors directory, choose Discover and find {name}. Open the official result. "
+                                "If it shows Connected, return to this task. When it offers Connect, select Connect "
+                                "on the official entry and approve access on the retailer's private OAuth page. "
+                                "In Plugins, the Connect button is in that entry's Connectors section. "
+                                "If you need a custom "
+                                f"web connector and your account allows it, use {endpoint} with OAuth. Then return to "
+                                "this Duet task.")
+    return steps
+
+
+def setup_guides():
+    guides = {"none": "Continue with recipes, menus and shopping lists. Store sign-in is unnecessary."}
+    for provider, store in STORES.items():
+        name, site = store["name"], store["site"]
+        steps = owner_setup_steps(provider)
+        if "connect_mcp" in steps:
+            catalog = (f"For {name} catalog access, first reuse the official connector if it can run in this task. "
+                       "If connection is needed, show the owner the Connectors directions with the exact URL and "
+                       f"control names. {steps['connect_mcp']} If Claude shows a task-level connector toggle, check that "
+                       "it is enabled. "
+                       "If the current task still lacks the connected tools, keep the confirmed checkpoint and reopen "
+                       "the same private project in a fresh Duet task. Open a read-only `duet store` catalog products "
+                       "frame with transport=connector and query=havregryn, run its `product_search`, and submit the "
+                       "actual structured result with `duet store-result` and the same request UUID. A connector listing "
+                       "or Connected badge leaves the task read unverified. If the read is unavailable, explain the "
+                       "observed limitation and offer public catalog browsing or store-free planning.")
+        else:
+            catalog = "For the MENY catalog, use public product pages in Duet's cloud browser. This route needs no MCP connector."
+        browser = (f"For a requested step that needs the retailer account, open {site} in Duet's cloud browser. "
+                   "Reuse a matching signed-in session. If sign-in is required, show the owner these directions and "
+                   f"keep the control names. {steps['browser_sign_in']} If they are signed in and still have control, "
+                   "ask for Return control only. Check the same tab after they return and resume the requested step. "
+                   "Website sign-in is separate from any Claude connector.")
+        guides[provider] = f"{catalog} {browser}"
+    return guides
 
 
 def clean_text(value, limit):
@@ -166,8 +217,13 @@ def complete(frame, reply):
         raise ValueError("The original read expired or its observation time is invalid. Use a new request for a fresh read.")
     common = fixed.keys() | {"observed_at"}
     if reply.keys() == common | {"unavailable"} and reply["unavailable"] is True:
+        next_step = "Continue with the saved shopping list. Retry a public read later if the retailer is available."
+        if frame["transport"] == "connector":
+            next_step = ("Keep the saved store choice and use the retailer's public catalog or continue planning. "
+                         "If the owner wants to set up the connector, see this retailer under store_connections in "
+                         "`duet tools`. Try a fresh catalog read after the connection or task access changes.")
         return {"ok": False, "status": "store_read_unavailable", "provider": frame["provider"],
-                "next": "Check the official connector or use the retailer's public pages in Duet's cloud browser."}
+                "next": next_step}
     required = common | {"arguments", "result"} | ({"account_before", "account_after"} if frame["account_check"] else set())
     if (reply.keys() != required or not isinstance(reply["result"], dict)
             or not isinstance(reply["arguments"], dict)
@@ -226,7 +282,11 @@ def handoff(request, app):
                     or type(limit) is not int or not 0 < limit <= 10**9):
                 raise ValueError("The payment method or spending limit does not match this retailer.")
             scope.update(payment=payment, maximum_total_minor=limit)
+    next_step = ("Check the original merchant account, cart or order before taking or repeating this step. "
+                 "Complete the approved step in the retail site, or resume the original managed Meal Concierge installation.")
+    if scope.get("payment") == "vipps":
+        next_step = ("This handoff records checkout scope. Reconcile any earlier attempt in the original merchant account "
+                     "before continuing. Use the approved checkout in the signed-in shop or the original managed checkout "
+                     "workflow for agent-started Vipps. The owner approves on their phone.")
     return {"ok": True, "status": "owner_handoff", "scope": scope, "url": link, "shopping_list": selection,
-            "dispatch": False, "outcome": "unverified",
-            "next": "Check the original merchant account, cart or order before taking or repeating this step. "
-                    "Complete the approved step yourself in the retail site, or resume the original managed Meal Concierge installation."}
+            "dispatch": False, "outcome": "unverified", "next": next_step}
