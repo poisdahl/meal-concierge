@@ -14,7 +14,7 @@ DOT_FILES = {
                 'dots_meny_edit.py', 'dots_meny_handoff.py', 'dots_meny_payment.py',
                 'dots_meny_cancellation.py', 'dots_meny_library.py', 'dots_meny_upgrade.py',
                 'dots_meny_cart_retirement.py', 'dots_meny_checkout_retry.py'),
-    'docs': ('dots.md', 'reference.md', 'maintenance.md', 'runtime.md', 'runtime-reference.md', 'on-demand.md'),
+    'docs': ('dots.md', 'reference.md', 'maintenance.md', 'runtime.md', 'runtime-reference.md', 'on-demand.md', 'duet.md'),
 }
 
 

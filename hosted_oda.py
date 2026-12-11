@@ -192,7 +192,7 @@ def cart_view(cart):
     return {**view, "provider": "oda", "cart_url": cart["url"]}
 
 
-def recipes(data, arguments):
+def recipes(data, arguments, *, provider="oda"):
     values = data.get("recipes") if isinstance(data, dict) else None
     if (not isinstance(values, list) or len(values) > arguments["size"]
             or type(data.get("hasMore")) is not bool):
@@ -206,20 +206,21 @@ def recipes(data, arguments):
             raise ValueError("hosted Oda recipe identity is unavailable")
         row = {"recipe_id": recipe_id, "name": title}
         url = recipe.get("url")
+        origins = {"oda": r"oda\.com/no", "mathem": r"www\.mathem\.se/se"}
         if (isinstance(url, str) and len(url) <= 2083
-                and re.fullmatch(rf"https://oda\.com/no/recipes/{recipe_id}(?:-[A-Za-z0-9._~-]+)?/?", url)):
+                and re.fullmatch(rf"https://{origins[provider]}/recipes/{recipe_id}(?:-[A-Za-z0-9._~-]+)?/?", url)):
             row["url"] = url
         rows.append(row)
     if len({row["recipe_id"] for row in rows}) != len(rows):
         raise ValueError("hosted Oda recipe search returned duplicate identities")
-    return {"provider": "oda", "query": arguments["query"], "recipes": rows, "has_more": data["hasMore"]}
+    return {"provider": provider, "query": arguments["query"], "recipes": rows, "has_more": data["hasMore"]}
 
 
 def reports_search_error(value):
     return isinstance(value, dict) and (value.get("isError", False) is not False or "error" in value)
 
 
-def product_search_views(data, arguments, observed_at):
+def product_search_views(data, arguments, observed_at, *, provider="oda", evidence=EVIDENCE):
     if not isinstance(data, dict) or reports_search_error(data):
         raise ValueError("expected a successful structured Oda product search")
     if (not isinstance(arguments, dict) or arguments.keys() != {"queries", "page", "size"}
@@ -243,7 +244,7 @@ def product_search_views(data, arguments, observed_at):
                 raise HouseholdError(f"Oda returned more than {MAX_PRODUCTS} products for one query. Retry with a fresh, complete app reply.")
             if any(reports_search_error(row) for row in raw):
                 raise ValueError("expected a successful structured Oda product search")
-        view = normalize_retail_product_search({"result": [batch]}, observed_at=observed_at)
+        view = normalize_retail_product_search({"result": [batch]}, observed_at=observed_at, provider=provider)
         products = view["products"]
         # The hosted product search schema supplies no ingredient or allergen labels.
         for product in products:
@@ -257,7 +258,7 @@ def product_search_views(data, arguments, observed_at):
         scope = view["scope"]
         scope.update(requested_size=size, returned=len(view["products"]), provider_returned=len(raw),
                      provider_has_more=batch["hasMore"], truncated=len(raw) > size,
-                     has_more=batch["hasMore"] or len(raw) > size, semantics="bounded_provider_order", evidence=EVIDENCE)
+                     has_more=batch["hasMore"] or len(raw) > size, semantics="bounded_provider_order", evidence=evidence)
         views[batch["query"]] = view
     return views
 
@@ -295,16 +296,16 @@ def delivery_view(data, arguments):
     return result
 
 
-def order_row(order, *, include_products=False, allow_credits=False):
+def order_row(order, *, include_products=False, allow_credits=False, currency="NOK"):
     if not isinstance(order, dict) or not isinstance(order.get("orderNumber"), str):
         raise ValueError("hosted Oda order identity is unavailable")
     order_id = safe_order_id(order["orderNumber"])
     total, products = order.get("grossAmount"), order.get("products")
-    if (order.get("currency") != "NOK" or type(total) not in (int, float)
+    if (order.get("currency") != currency or type(total) not in (int, float)
             or not 0 <= total <= 10**12 or not math.isfinite(total) or not isinstance(products, list)):
         raise ValueError("hosted Oda order amounts or lines are unavailable")
     summary = {"orderNumber": order_id, "deliveryDate": observed_date(order.get("deliveryDate")),
-               "currency": "NOK", "grossAmount": total}
+               "currency": currency, "grossAmount": total}
     if include_products:
         lines = [product_line(line, signed=allow_credits) for line in products]
         if allow_credits and any(line["totalGrossAmount"].startswith("-") for line in lines):
@@ -321,30 +322,32 @@ def require_order_number(data, expected, *, tracking=False):
         raise ValueError("hosted Oda orderNumber does not match the original request")
 
 
-def orders_view(tool, data, arguments):
+def orders_view(tool, data, arguments, *, provider="oda"):
+    currency = "SEK" if provider == "mathem" else "NOK"
     if tool == "get_orders":
         orders = data.get("orders") if isinstance(data, dict) else None
         if (not isinstance(orders, list) or len(orders) > arguments["size"]
                 or type(data.get("hasMore")) is not bool):
             raise ValueError("hosted Oda order list scope changed")
-        rows = [order_row(order) for order in orders]
+        rows = [order_row(order, currency=currency) for order in orders]
         if len({row["orderNumber"] for row in rows}) != len(rows):
             raise ValueError("hosted Oda returned duplicate order identities")
         result = project_agent_result("orders", "list", {"orders": rows}, limit=arguments["size"])
         displayed = result["orders"]
         displayed["truncated"] = displayed.pop("next_offset", None) is not None
-        return {**result, "provider": "oda", "has_more": data["hasMore"],
+        return {**result, "provider": provider, "has_more": data["hasMore"],
                 "next": "Use the exact listed order ID for its host-reported detail or tracking."}
     require_order_number(data, arguments["order_number"], tracking=tool == "order_tracking")
     if tool == "get_order":
-        result = project_agent_result("orders", "get", {"order": order_row(data, include_products=True, allow_credits=True)}, limit=20)
+        result = project_agent_result("orders", "get", {"order": order_row(data, include_products=True,
+                                                                          allow_credits=True, currency=currency)}, limit=20)
         items = result["order_items"]
         items["truncated"] = items.pop("next_offset", None) is not None
-        return {**result, "provider": "oda"}
+        return {**result, "provider": provider}
     status = data.get("status")
     if not isinstance(status, str) or status not in TRACKING_STATUSES:
         raise ValueError("hosted Oda tracking status is unavailable")
-    return {"provider": "oda", "order_id": arguments["order_number"], "status": status}
+    return {"provider": provider, "order_id": arguments["order_number"], "status": status}
 
 
 def order_change_handoff(tracking, order, browser, addresses):

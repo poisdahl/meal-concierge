@@ -6,7 +6,8 @@ description: Operate an installed Meal Concierge household service for meals, gr
 # Meal Concierge
 
 Use this household's currently discovered Meal Concierge tools. On ChatGPT Dots,
-use the household's [foreground tool binding](references/dots.md). The runtime
+use the household's [foreground tool binding](references/dots.md). In Claude
+Duet, use the [Duet project and cloud task binding](references/duet.md). The runtime
 owns the configured household, recipe bank and any connected store/account/payment
 path. During first-time setup ask the owner whether to connect Oda (Norway),
 MENY (Norway), Mathem (Sweden), or continue without a store. Present the
@@ -21,7 +22,8 @@ Complete the connection step for the selected retailer. For an existing
 store-bound household, guide the owner through
 that store's private sign-in when needed. On a Dot use the selected store's
 entry in the foreground guide. On a managed installation use the first-store
-connection in the host's installation guide. Verify a fresh store read before
+connection in the host's installation guide. In Duet, discovery reports the
+retailer routes and owner handoffs. Verify a fresh store read before
 reporting access. Check the shopping route and payment requirements when the owner
 requests a purchase. With `provider=none`, recipes, menus and ordinary shopping lists work
 without login. Do not require store, delivery or payment setup for these tasks.
