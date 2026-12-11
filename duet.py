@@ -94,8 +94,7 @@ class Household:
         if digest is None:
             raise CheckpointError("This project has no published household. Use init only for a new household.")
         record = records[digest]
-        if checkpoints.file_hash(checkpoints.archive_path(self.project, record)) != record["archive"]:
-            raise CheckpointError("The current backup failed its checksum. Recover the current project files.")
+        checkpoints.verify_archive(self.project, record)
         return digest, record
 
     def install(self, action, *args, uv=None):
@@ -172,9 +171,10 @@ class Household:
                                         capture_output=True, timeout=10)
                 if old_commit == commit or result.returncode:
                     raise CheckpointError("Update from a newer descendant commit with the original build in its Git history.")
-            backup = self.root / "restored"
-            checkpoints.extract(self.project, record, backup)
-            self.install("restore", "--backup", backup)
+            with tempfile.TemporaryDirectory(dir=self.root) as staging:
+                backup = Path(staging) / "restored"
+                checkpoints.extract(self.project, record, backup)
+                self.install("restore", "--backup", backup)
             install_args += ["--adopt", "--legacy-unit", "none"]
         self.install("install", *install_args, uv=options.uv)
         _meta, _release, build = self.runtime()
@@ -182,16 +182,15 @@ class Household:
                 build["source_sha256"] != record["build"]["source_sha256"]):
             raise CheckpointError("The installed bytes differ from the pinned program.")
         session = {"project": str(self.project), "household_id": record["household_id"] if record else str(uuid.uuid4()),
-                   "base": base, "pending": None, "candidate": None}
-        install.write_json(self.binding, session)
+                   "base": base, "pending": None if action == "resume" else action, "candidate": None}
         health, code = self.foreground("tools")
         if code or health["build"]["source_sha256"] != build["source_sha256"]:
             raise CheckpointError("The installed Duet foreground runner failed its build check.")
+        install.write_json(self.binding, session)
         if action == "resume":
             if self.head()[0] != base:
                 raise CheckpointError("The project advanced during restore. Open its current checkpoint in clean scratch.")
             return self.result(base, record, status="resumed")
-        self.begin(session, action)
         return self.result(*self.finish(session), status="ready")
 
     def ready(self):
@@ -327,6 +326,8 @@ def main():
             records = checkpoints.history(project)
             try:
                 head = checkpoints.latest(records, options.expect)
+                if head is not None:
+                    checkpoints.verify_archive(project, records[head])
                 result = {"ok": True, "checkpoint": head, "history": records}
             except CheckpointError as exc:
                 result = {"ok": False, "error": str(exc), "history": records}

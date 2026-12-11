@@ -329,8 +329,11 @@ def receipt_view(record, identifier):
                 return {**response, **receipt}, record["exit_code"]
         except OSError:
             pass
+        recovery = ("Use recipe_delivery copy_pdf with historic_file.export_id and a new output path."
+                    if record.get("action") in {"export_pdf", "copy_pdf"}
+                    else "Export the same frozen part to a new path with a new read-only request.")
         return {**receipt, "ok": False, "status": "output_unavailable", "historic_file": result,
-                "recovery": "Export the same frozen part to a new path with a new read-only request."}, 1
+                "recovery": recovery}, 1
     return {**response, **receipt}, record["exit_code"]
 
 
@@ -511,7 +514,8 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                 setup = result.get("setup") or state["setup"]
                 if duet:
                     store = setup.get("store_choice")
-                    result["store_readiness"] = {"selected_store": store, "shopping": "owner_handoff",
+                    route = "shopping_list" if store in {None, "none"} else "owner_handoff"
+                    result["store_readiness"] = {"selected_store": store, "shopping": route,
                                                  "connection": "unverified", "next": DUET_STORE_GUIDES.get(store)}
                 else:
                     result["store_readiness"] = store_readiness(setup, oda_status, mathem_status,

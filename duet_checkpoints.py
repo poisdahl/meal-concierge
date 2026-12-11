@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import tempfile
 import uuid
 import zipfile
 
@@ -105,8 +106,10 @@ def history(project):
 
 
 def latest(records, expected=None):
-    if not records and expected is None:
-        return None
+    if not records:
+        if expected is None:
+            return None
+        raise CheckpointError("This copy lacks the previously confirmed checkpoint. Reopen the original project or retrieve the newer files.")
     parents = {record["parent"] for record in records.values()}
     heads = records.keys() - parents
     if len(heads) != 1 or len({record["household_id"] for record in records.values()}) != 1:
@@ -125,6 +128,15 @@ def latest(records, expected=None):
 
 def archive_path(project, record):
     return project / f"backup-{record['archive']}.zip"
+
+
+def verify_archive(project, record):
+    try:
+        valid = file_hash(archive_path(project, record)) == record["archive"]
+    except (OSError, ValueError):
+        valid = False
+    if not valid:
+        raise CheckpointError("The current backup is missing or failed its checksum. Recover the current project files.")
 
 
 def publish_file(project, name, source, digest, limit=MAX_BACKUP):
@@ -150,6 +162,8 @@ def publish_file(project, name, source, digest, limit=MAX_BACKUP):
 
 
 def validate_backup(backup):
+    from recipe_libraries import RecipeLibraryError, normalize_library_configuration
+
     if not stat.S_ISDIR(backup.lstat().st_mode):
         raise CheckpointError("Use the original regular installer backup directory.")
     marker = read_json(backup / "backup.json")
@@ -163,11 +177,13 @@ def validate_backup(backup):
     allowed = {"provider", "household", "instance", "confirmation_policy", "primary_recipe_library_id",
                "recipe_libraries", "profile_overrides", "initial_store_choice", "vipps_phone_number",
                "email_automation_profile", "checkout_payment"}
+    try:
+        libraries = normalize_library_configuration(config) if isinstance(config, dict) else {}
+    except RecipeLibraryError:
+        libraries = {}
     if (not isinstance(config, dict) or set(config) - allowed or config.get("provider") != "none"
             or not isinstance(config.get("household"), str) or not config["household"].strip()
-            or config.get("primary_recipe_library_id", "builtin") != "builtin"
-            or config.get("recipe_libraries", [{"library_id": "builtin", "provider": "builtin",
-                                               "read_only": False}]) != [
+            or libraries.get("recipe_libraries") != [
                 {"library_id": "builtin", "provider": "builtin", "read_only": False}]
             or any(config.get(field) is not None for field in (
                 "vipps_phone_number", "email_automation_profile", "checkout_payment"))):
@@ -182,6 +198,7 @@ def validate_backup(backup):
             header = stream.read(100)
             size = os.fstat(stream.fileno()).st_size
         if (len(raw) > MAX_STATE or not isinstance(state, dict) or state.get("household") != config["household"]
+                or state.get("provider", "none") != "none"
                 or not isinstance(state.get("profile"), dict)
                 or len(header) != 100 or header[:16] != b"SQLite format 3\x00"):
             raise ValueError("Invalid state or recipe bank.")
@@ -220,8 +237,15 @@ def create_archive(backup, target):
 def extract(project, record, destination):
     """Restore only an independently verified, ordinary installer backup tree."""
     path = archive_path(project, record)
-    with regular_file(path, MAX_BACKUP) as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != record["archive"]:
+    with regular_file(path, MAX_BACKUP) as mounted, tempfile.TemporaryFile(dir=destination.parent) as stream:
+        checksum, size = hashlib.sha256(), 0
+        for chunk in iter(lambda: mounted.read(1024 * 1024), b""):
+            size += len(chunk)
+            if size > MAX_BACKUP:
+                raise CheckpointError("The backup exceeds its size limit.")
+            stream.write(chunk)
+            checksum.update(chunk)
+        if checksum.hexdigest() != record["archive"]:
             raise CheckpointError("The current backup failed its checksum. Preserve the project files and restore the exact backup bytes.")
         stream.seek(0)
         with zipfile.ZipFile(stream) as archive:

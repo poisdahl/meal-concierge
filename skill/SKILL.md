@@ -14,7 +14,7 @@ MENY (Norway), Mathem (Sweden), or continue without a store. Present the
 four choices in their language. Use a store or skip choice already given during
 installation. For a planning household, read `current.store_choice` and record
 a new answer through `setup.apply` with `keep_current=false` and
-`changes.store_choice`. On a Dot, this choice alone leaves the other household
+`changes.store_choice`. In a Dot or Duet task, this choice alone leaves the other household
 preferences open. Show the current settings and ask whether to keep or change them.
 On a managed store-free service, `setup.apply` completes setup. Review the settings
 with the owner before applying the store choice and any preference changes together.

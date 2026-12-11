@@ -30,6 +30,10 @@ In the verified, clean Git checkout on task-local disk, pick a new directory
 under the project's file mount. Keep this path private and reuse it exactly.
 The following examples use the Duet mount observed at `/mnt/project-files`.
 
+For a new checkout, clone `https://github.com/poisdahl/meal-concierge.git`
+onto task-local storage and run `git checkout --detach "$verified_commit"`.
+Read the guide from that checkout.
+
 ```bash
 project=/mnt/project-files/meal-concierge
 scratch=$(mktemp -d /tmp/meal-duet.XXXXXXXX)
@@ -164,6 +168,9 @@ For a cart handoff, read the current `shopping_list` and pass its `list_ref`:
 {"provider":"oda","operation":"handoff","action":"cart","list_ref":"<current list_ref>"}
 ```
 
+The handoff includes the first shopping-list page. Use `next_offset` with
+fresh `shopping_list get` calls and verify each page has the same `list_ref`.
+
 Use `delivery` with a `date`, `checkout` with the `date`, `payment`
 (`vipps` or `card` as supported) and `maximum_total_minor`, or
 `edit_order`/`cancel_order` with the original `order_id`. The program
@@ -187,10 +194,10 @@ Email and delivery acceptance require the original verified sender workflow.
 
 Duet supports user-created reminders and routines. A useful first routine is a
 reminder to review the saved menu, with the original private project as
-context. Test one read-only occurrence and confirm it can see the exact
-project. The checkpoint runner installs no background job and can't place
-orders or send recipes on a schedule. Keep scheduled runs read-only where
-another Duet task might be writing.
+context. Test one occurrence by resuming and opening the original menu
+receipt. That reads the project without adding a checkpoint. The checkpoint
+runner installs no background job and can't place orders or send recipes on
+a schedule.
 [Duet routines and approvals](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet)
 
 The README icon is a pixel-art rendering of the [Claude Duet app mark](https://play.google.com/store/apps/details?id=com.anthropic.aibo).
