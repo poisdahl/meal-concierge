@@ -7,7 +7,6 @@ import re
 import uuid
 
 from core import contains_line_controls
-from agent_views import project_agent_result
 import hosted_oda
 from retail_mcp import MATHEM_ENDPOINT, ODA_ENDPOINT, normalize_retail_delivery_slots
 from service_common import safe_order_id
@@ -136,21 +135,11 @@ def browser_products(provider, arguments, data):
 def connector_view(provider, tool, arguments, data, observed):
     data = connector_fields(data)
     if tool == "get_cart":
-        if provider == "oda":
-            if data.get("currency", "NOK") != "NOK":
-                raise ValueError("Oda returned a cart outside the expected currency.")
-            return hosted_oda.cart_view({key: data[key] for key in hosted_oda.CART_FIELDS if key in data})
-        from dots_mathem import CART_URLS, validate_cart
-
-        if data.get("url") not in CART_URLS:
-            raise ValueError("Mathem returned a cart outside the expected shop.")
-        validate_cart(data)
-        view = project_agent_result("cart", "get", data, limit=20)
-        if "amounts" not in view or view.get("cart_normalization"):
-            raise ValueError("Mathem cart totals could not be verified.")
-        if isinstance(view.get("delivery"), dict):
-            view["delivery"].pop("address", None)
-        return {**view, "cart_url": data["url"]}
+        currency = STORES[provider]["currency"]
+        if data.get("currency", currency) != currency:
+            raise ValueError("The connector cart currency does not match this retailer.")
+        cart = {key: data[key] for key in hosted_oda.CART_FIELDS if key in data}
+        return hosted_oda.cart_view(cart, provider=provider)
     if tool == "product_search":
         query = arguments["queries"][0]
         return hosted_oda.product_search_views(data, arguments, observed, provider=provider,

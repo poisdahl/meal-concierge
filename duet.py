@@ -145,8 +145,7 @@ class Household:
             if self.expected is not None:
                 raise CheckpointError("Resume the previously confirmed project instead of initializing it.")
             if self.project.exists():
-                if self.history() or any(not item.name.startswith((".partial-", "backup-"))
-                                         for item in self.project.iterdir()):
+                if not self.project.is_dir() or any(self.project.iterdir()):
                     raise CheckpointError("This project already has data. Use resume or choose a new private project subdirectory.")
             else:
                 self.project.mkdir(mode=0o700)

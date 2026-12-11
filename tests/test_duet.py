@@ -19,6 +19,7 @@ import duet_checkpoints as checkpoints
 import duet_store
 import foreground
 from install import write_json
+from recipes import RecipeStore
 
 
 BUILD = {"source_commit": "a" * 40, "source_sha256": "b" * 64, "release_tag": None}
@@ -37,9 +38,7 @@ class Checkpoints(unittest.TestCase):
         write_json(self.backup / "config.json", self.config)
         write_json(self.backup / "backup.json", {"format": 1, "complete": True})
         write_json(self.backup / "state/state.json", initial_state(self.config))
-        with sqlite3.connect(self.backup / "state/recipes.sqlite3") as db:
-            db.execute("create table synthetic (name text)")
-            db.execute("insert into synthetic values ('Oats')")
+        RecipeStore(self.backup / "state/recipes.sqlite3", self.config["household"]).search(limit=1)
 
     def record(self, parent=None):
         local_zip = self.root / f"{uuid.uuid4()}.zip"
@@ -104,6 +103,11 @@ class Checkpoints(unittest.TestCase):
         with self.assertRaisesRegex(checkpoints.CheckpointError, "original household state"):
             checkpoints.validate_backup(self.backup)
         recipe_bank.write_bytes(saved[:150])
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "complete SQLite"):
+            checkpoints.validate_backup(self.backup)
+        recipe_bank.unlink()
+        with sqlite3.connect(recipe_bank) as db:
+            db.execute("create table unrelated (id integer)")
         with self.assertRaisesRegex(checkpoints.CheckpointError, "complete SQLite"):
             checkpoints.validate_backup(self.backup)
         recipe_bank.write_bytes(saved)
@@ -187,9 +191,14 @@ class StoreReads(unittest.TestCase):
         for provider in ("oda", "mathem"):
             frame = duet_store.start(self.cart(provider))
             observation = self.cart_reply(frame)
+            observation["result"].update(order_id="synthetic wrong record", status="paid", changed=True,
+                                         reconciled=True, reason={"unexpected": "synthetic"},
+                                         cart={"total": 9900, "delivery_address": "synthetic street"})
             result = duet_store.complete(frame, observation)
             self.assertEqual(result["status"], "store_read_observed")
-            self.assertNotIn("synthetic street", json.dumps(result))
+            self.assertEqual(result["result"]["total"], 0)
+            self.assertNotIn("synthetic", json.dumps(result))
+            self.assertFalse({"changed", "status", "reconciled"} & result["result"].keys())
             changed = {"result": [{"id": 83, "isSelected": True}, {"id": 20, "isSelected": False}]}
             with self.assertRaisesRegex(ValueError, "observed account"):
                 duet_store.complete(frame, {**observation, "account_after": changed})

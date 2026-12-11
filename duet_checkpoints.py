@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import sqlite3
 import stat
 import tempfile
 import uuid
@@ -163,6 +164,7 @@ def publish_file(project, name, source, digest, limit=MAX_BACKUP):
 
 def validate_backup(backup):
     from recipe_libraries import RecipeLibraryError, normalize_library_configuration
+    from recipes import RecipeStore
 
     if not stat.S_ISDIR(backup.lstat().st_mode):
         raise CheckpointError("Use the original regular installer backup directory.")
@@ -194,7 +196,8 @@ def validate_backup(backup):
         with regular_file(state_dir / "state.json", MAX_STATE) as stream:
             raw = stream.read(MAX_STATE + 1)
         state = _json(raw)
-        with regular_file(state_dir / "recipes.sqlite3", MAX_BACKUP) as stream:
+        bank = state_dir / "recipes.sqlite3"
+        with regular_file(bank, MAX_BACKUP) as stream:
             header = stream.read(100)
             size = os.fstat(stream.fileno()).st_size
         if (len(raw) > MAX_STATE or not isinstance(state, dict) or state.get("household") != config["household"]
@@ -206,7 +209,16 @@ def validate_backup(backup):
         page_size = 65536 if page_size == 1 else page_size
         if not 512 <= page_size <= 65536 or page_size & (page_size - 1) or size % page_size:
             raise ValueError("Truncated SQLite recipe bank.")
-    except (OSError, ValueError, RecursionError):
+        # Verify identity and the original schema before the installer can
+        # initialize missing tables. This never writes to the input backup.
+        with closing(sqlite3.connect(bank.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=2)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            metadata = RecipeStore._metadata(db)
+            table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recipes'").fetchone()
+            if not metadata or metadata.get("household") != config["household"] or not table:
+                raise ValueError("Missing or mismatched recipe bank.")
+            db.execute("SELECT id, revision, document FROM recipes LIMIT 0")
+    except (OSError, ValueError, RecursionError, sqlite3.Error):
         raise CheckpointError("The backup must contain its original household state and complete SQLite recipe bank.") from None
 
 

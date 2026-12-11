@@ -22,6 +22,7 @@ TOOLS = {"cart": {"get": "get_cart"}, "catalog": {"products": "product_search", 
 PAYLOAD_FIELDS = {tool: operation for operation, actions in TOOLS.items() for tool in actions.values()}
 CART_FIELDS = {"groups", "productQuantityCount", "totalGrossAmount", "totalBreakdown", "url"}
 CART_LINKS = {"https://oda.com/no/cart/", "https://oda.com/no/cart"}
+MATHEM_CART_LINKS = {"https://www.mathem.se/se/cart/", "https://www.mathem.se/se/cart"}
 BREAKDOWN_FIELDS = {"subtotal", "productDiscounts", "couponDiscount", "surcharge",
                     "bottleDeposit", "packaging", "deliveryFee", "total"}
 EVIDENCE = "host_supplied_oda_mcp"
@@ -156,11 +157,13 @@ def order_ledger(lines):
     return OrderLedger(purchases, credits, goods)
 
 
-def cart_view(cart):
+def cart_view(cart, *, provider="oda"):
+    links = MATHEM_CART_LINKS if provider == "mathem" else CART_LINKS
+    label = "Mathem" if provider == "mathem" else "Oda"
     if (not isinstance(cart, dict) or set(cart) != CART_FIELDS or not isinstance(cart["groups"], list)
             or type(cart["productQuantityCount"]) is not int
-            or not isinstance(cart["url"], str) or cart["url"] not in CART_LINKS):
-        raise ValueError("incomplete hosted Oda cart result or unexpected Oda cart link")
+            or not isinstance(cart["url"], str) or cart["url"] not in links):
+        raise ValueError(f"incomplete hosted {label} cart result or unexpected {label} cart link")
     breakdown = cart["totalBreakdown"]
     if (not isinstance(breakdown, dict) or not BREAKDOWN_FIELDS <= breakdown.keys()
             or breakdown.keys() - BREAKDOWN_FIELDS - {"surchargeThresholdDescription"}):
@@ -189,7 +192,7 @@ def cart_view(cart):
         raise ValueError("hosted Oda cart totals could not be verified")
     lines = view["lines"]
     lines["truncated"] = lines.pop("next_offset", None) is not None
-    return {**view, "provider": "oda", "cart_url": cart["url"]}
+    return {**view, "provider": provider, "cart_url": cart["url"]}
 
 
 def recipes(data, arguments, *, provider="oda"):
