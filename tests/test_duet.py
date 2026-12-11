@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -141,6 +142,25 @@ class Checkpoints(unittest.TestCase):
         self.assertIsNone(runner.session()["pending"])
         with patch.object(runner, "runtime", return_value=(None, None, {**BUILD, "release_tag": "v3.2.1"})):
             self.assertEqual(runner.ready()[1], second)
+
+    def test_wrong_store_result_uuid_does_not_publish_a_checkpoint(self):
+        first, record = self.record()
+        runner = self.runner(first)
+        self.scratch.mkdir(mode=0o700)
+        session = {"project": str(self.project), "household_id": self.household, "base": first,
+                   "pending": None, "candidate": None}
+        request_id = str(uuid.uuid4())
+        missing, exit_code = foreground.duet_store_command(
+            self.root, request_id, {}, "store-result", None, BUILD)
+        self.assertEqual(missing["status"], "store_read_not_found")
+        self.assertFalse((self.root / f"{request_id}.json").exists())
+        with (patch.object(runner, "ready", return_value=(session, first, record)),
+              patch.object(runner, "foreground", return_value=(missing, exit_code)),
+              patch.object(runner, "finish", side_effect=AssertionError("receipt lookup made no change")),
+              patch.object(duet.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"{}")))):
+            result, code = runner.execute(SimpleNamespace(action="store-result", request_id=request_id))
+        self.assertEqual((code, result["checkpoint"]), (1, first))
+        self.assertIsNone(runner.session()["pending"])
 
 
 def reply(frame, payload=None, **extra):

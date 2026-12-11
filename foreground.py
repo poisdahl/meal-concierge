@@ -675,7 +675,8 @@ def duet_store_command(directory, identifier, value, action, app, build):
             raise ValueError("Invalid Duet store request. Use the discovered retailer scope and exact arguments.") from exc
     else:
         if not record or not (record.get("duet_read") or record.get("reply_sha256")):
-            raise ValueError("Find the original Duet store read before completing it.")
+            return {"ok": False, "status": "store_read_not_found", "request_id": identifier,
+                    "next": "Find the original Duet store read before completing it."}, 1
         if "response" in record:
             if record["reply_sha256"] != hashlib.sha256(encode(value)).hexdigest():
                 raise ValueError("This read already has a different original observation.")
@@ -894,7 +895,7 @@ def execute(options):
                 selection = hosted_oda.tool_request(request)
                 directory = receipt_directory(state, create=True)
                 return hosted_call(directory, options.request_id, request, plugin, build, selection=selection)
-            directory = receipt_directory(state, create=True)
+            directory = receipt_directory(state, create=options.action != "store-result")
             import dots_oda_recipes
             from functools import cache
 

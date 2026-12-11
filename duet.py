@@ -282,7 +282,12 @@ class Household:
                         output.extend(("--" + kind.replace("_", "-"), path))
             self.begin(session, options.request_id)
             result, code = self.foreground(options.action, options.request_id, *output, request=request)
-            digest, record = self.finish(session)
+            if options.action == "store-result" and result.get("status") == "store_read_not_found":
+                # Receipt lookup failed before creating or changing a record.
+                session["pending"] = None
+                install.write_json(self.binding, session)
+            else:
+                digest, record = self.finish(session)
         return self.result(digest, record, **result), code
 
 

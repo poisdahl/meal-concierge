@@ -111,10 +111,14 @@ lock only coordinates processes on that task's computer. Keep a separate
 private copy of important checkpoint files. Treat cross-task reopening as
 the durability check for an important save.
 
+In a separate Duet task, a fresh installation reopened the original synthetic
+menu receipt and reproduced the shopping-list and PDF checksums.
+
 ## Retailers
 
 Duet's cloud browser loaded public product pages for all three retailers in
-the pilot. The Oda and Mathem listings in Claude showed their official
+the pilot. The runner accepted one observed product per store. The Oda and
+Mathem listings in Claude showed their official
 endpoints and tool inventory, with both connections marked disconnected.
 There was no authenticated connector call, cart change, checkout, payment or
 order change in those tests. A direct Oda request from the Python task got

@@ -167,16 +167,16 @@ def cart_view(cart, *, provider="oda"):
     breakdown = cart["totalBreakdown"]
     if (not isinstance(breakdown, dict) or not BREAKDOWN_FIELDS <= breakdown.keys()
             or breakdown.keys() - BREAKDOWN_FIELDS - {"surchargeThresholdDescription"}):
-        raise ValueError("incomplete or unrecognized hosted Oda cart breakdown")
+        raise ValueError(f"incomplete or unrecognized hosted {label} cart breakdown")
     threshold = breakdown.get("surchargeThresholdDescription")
     if threshold is not None and (not isinstance(threshold, str) or len(threshold) > 1_000):
-        raise ValueError("hosted Oda surcharge description is invalid")
+        raise ValueError(f"hosted {label} surcharge description is invalid")
     amounts = {key: money(breakdown[key], signed=key in {"productDiscounts", "couponDiscount"})
                for key in sorted(BREAKDOWN_FIELDS)}
     groups = []
     for group in cart["groups"]:
         if not isinstance(group, dict) or not isinstance(group.get("items"), list):
-            raise ValueError("hosted Oda cart group is invalid")
+            raise ValueError(f"hosted {label} cart group is invalid")
         groups.append({"items": [cart_line(item) for item in group["items"]]})
     observed = {"groups": groups, "totalGrossAmount": money(cart["totalGrossAmount"]),
                 "totalBreakdown": amounts, "productQuantityCount": cart["productQuantityCount"]}
@@ -186,10 +186,10 @@ def cart_view(cart, *, provider="oda"):
     ):
         line_total = sum(Decimal(item["totalGrossAmount"]) for group in groups for item in group["items"])
         if line_total != Decimal(amounts["subtotal"]):
-            raise ValueError("hosted Oda cart line totals do not match the subtotal")
+            raise ValueError(f"hosted {label} cart line totals do not match the subtotal")
     view = project_agent_result("cart", "get", observed, limit=20)
     if view.get("cart_normalization") is not None or "amounts" not in view:
-        raise ValueError("hosted Oda cart totals could not be verified")
+        raise ValueError(f"hosted {label} cart totals could not be verified")
     lines = view["lines"]
     lines["truncated"] = lines.pop("next_offset", None) is not None
     return {**view, "provider": provider, "cart_url": cart["url"]}
