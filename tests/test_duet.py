@@ -92,6 +92,7 @@ class FirstRunSetup(unittest.TestCase):
         steps = oda["store_readiness"]["owner_steps"]
         self.assertIn("https://claude.ai/customize/connectors", steps["connect_mcp"])
         self.assertIn("Discover", steps["connect_mcp"])
+        self.assertIn("opens Plugins, select Connectors and use Search", steps["connect_mcp"])
         self.assertIn("select Connect", steps["connect_mcp"])
         self.assertIn("Return control", steps["browser_sign_in"])
 

@@ -55,9 +55,13 @@ def owner_setup_steps(provider):
     steps = {"browser_sign_in": browser_sign_in}
     if endpoint := store.get("endpoint"):
         steps["connect_mcp"] = (f"Open https://claude.ai/customize/connectors in the Claude account you use for Duet. "
-                                f"Open Discover, choose {name}, select Connect, and approve access on the retailer's "
-                                f"private OAuth page. If you need a custom web connector and your account allows it, "
-                                f"use {endpoint} with OAuth. Then return to this Duet task.")
+                                f"If the link opens Plugins, select Connectors and use Search for {name}. If it opens "
+                                f"the Connectors directory, choose Discover and find {name}. Open the official result. "
+                                "If it shows Connected, return to this task. When it offers Connect, select Connect "
+                                "in its Connectors section and approve access on the retailer's private OAuth page. "
+                                "If you need a custom "
+                                f"web connector and your account allows it, use {endpoint} with OAuth. Then return to "
+                                "this Duet task.")
     return steps
 
 

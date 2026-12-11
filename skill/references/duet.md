@@ -25,8 +25,8 @@ same household.
 
 For Oda or Mathem, reuse a callable official connector in this Duet task.
 If it needs connection, present `owner_steps.connect_mcp` with the official
-Claude Connectors link, **Discover** and **Connect** labels, and private OAuth
-step. If the current task lacks the connected
+Claude Connectors link, the **Plugins → Connectors → Search** or **Discover**
+route, **Connect**, and the private OAuth step. If the current task lacks the connected
 tools, reopen the saved checkpoint in the same private project in a fresh
 task. Use a read-only catalog frame for the first check.
 [Connect Oda or Mathem](../../docs/duet.md#connect-oda-or-mathem-in-claude)
