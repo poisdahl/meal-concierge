@@ -108,8 +108,9 @@ On Claude Duet, connect Oda or Mathem in Claude and verify the connection in
 your Duet task with a read-only catalog call. Use Duet's cloud browser for
 retailer sign-in, including Oda checkout and MENY shopping. For cart changes,
 delivery, checkout or order changes, follow the merchant handoff or reopen the
-original managed installation.
-[Connect Oda or Mathem](docs/duet.md#connect-oda-or-mathem-in-claude) · [Sign in to the retailer](docs/duet.md#sign-in-to-the-retailer-in-duets-cloud-browser)
+original managed installation. Where supported, the agent starts Vipps and
+you approve on your phone.
+[Connect Oda or Mathem](docs/duet.md#connect-oda-or-mathem-in-claude) · [Sign in to the retailer](docs/duet.md#sign-in-to-the-retailer-in-duets-cloud-browser) · [Check out with Vipps](docs/duet.md#start-vipps-and-verify-checkout)
 
 Use Meal Concierge **without a store** for recipes, inspiration, menus and a
 normal shopping list. No store account or browser is required in this mode.

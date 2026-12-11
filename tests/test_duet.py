@@ -266,6 +266,29 @@ class StoreReads(unittest.TestCase):
             with self.assertRaises(ValueError):
                 foreground.validate_duet_request({"operation": operation, "action": action})
 
+    def test_vipps_handoff_guides_the_agent_to_start_and_the_owner_to_approve(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for provider in ("oda", "meny"):
+            with self.subTest(provider=provider):
+                request_id = str(uuid.uuid4())
+                request = {"provider": provider, "operation": "handoff", "action": "checkout",
+                           "date": "2026-12-15", "payment": "vipps", "maximum_total_minor": 15000}
+                handoff, code = foreground.duet_store_command(directory, request_id, request, "store", Mock(), BUILD)
+                self.assertEqual((handoff["status"], handoff["dispatch"], code), ("owner_handoff", False, 0))
+                self.assertIn("records checkout scope", handoff["next"])
+                self.assertIn("agent-started Vipps", handoff["next"])
+                self.assertIn("owner approves on their phone", handoff["next"])
+                second_id = str(uuid.uuid4())
+                second, code = foreground.duet_store_command(directory, second_id, request, "store", Mock(), BUILD)
+                self.assertEqual((second["dispatch"], second["outcome"], code), (False, "unverified", 0))
+                self.assertEqual(second["next"], handoff["next"])
+                receipt, code = foreground.receipt_view(foreground.read_receipt(directory, request_id), request_id)
+                self.assertEqual((receipt["status"], receipt["dispatch"], code),
+                                 ("historical_owner_handoff", False, 0))
+                self.assertEqual(receipt["scope"], handoff["scope"])
+                self.assertIn("Reconcile any pending or unclear outcome", receipt["next"])
+                self.assertNotIn("agent-started Vipps", receipt["next"])
+
 
 if __name__ == "__main__":
     unittest.main()

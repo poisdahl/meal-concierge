@@ -320,6 +320,9 @@ def receipt_view(record, identifier):
     response = replay_value(record["response"])
     result = response.get("result") or {}
     if response.get("status") in {"store_read_observed", "owner_handoff"}:
+        if response["status"] == "owner_handoff" and response.get("scope", {}).get("payment") == "vipps":
+            response["next"] = ("Check the original merchant checkout, order and payment. "
+                                "Reconcile any pending or unclear outcome before preparing a new attempt.")
         return {**response, **receipt, "status": "historical_" + response["status"]}, record["exit_code"]
     if record.get("operation") == "catalog" and result.get("scope") == "public_catalog":
         return {**response, **receipt, "status": "historical_public_catalog"}, record["exit_code"]

@@ -22,12 +22,17 @@ observations do not establish the current cart, order or delivery selection.
 [Connect Oda or Mathem](../../docs/duet.md#connect-oda-or-mathem-in-claude)
 
 Use a saved merchant handoff for the exact shopping list, date, payment scope
-or order the user named. The owner can complete that step on the merchant
-site, or continue through the existing managed installation. Recheck merchant
-state if the original action could have gone through. Preserve approved store,
-account, cart, date and spending scope. Never improvise a native retailer
-mutation from an observed product, connector read or saved handoff.
+or order the user named. For approved Vipps checkout, verify the original
+account, cart, address, dated window, Vipps method and all-in total in the
+signed-in merchant review. The agent presses the matching payment button once
+where the host and merchant allow it. Check whether that attempt needs a
+separate Vipps form submission and whether the phone request was sent. The
+owner approves in the Vipps app. Check the original merchant order and
+payment status before any retry or change of task, request ID or executor.
+Use connector observations within their read scope. Use the existing managed
+installation if checkout cannot start in Duet.
 [Sign in to the retailer in Duet](../../docs/duet.md#sign-in-to-the-retailer-in-duets-cloud-browser)
+[Start Vipps and verify checkout](../../docs/duet.md#start-vipps-and-verify-checkout)
 
 Export the exact menu revision as a task PDF through
 `recipe_delivery export_pdf`. Verify the actual artifact before providing a

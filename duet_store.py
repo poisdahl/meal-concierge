@@ -1,4 +1,4 @@
-"""Read-only Duet retailer frames and exact, owner-operated merchant handoffs."""
+"""Read-only retailer frames and scoped merchant handoffs for Claude Duet."""
 
 from __future__ import annotations
 
@@ -226,7 +226,11 @@ def handoff(request, app):
                     or type(limit) is not int or not 0 < limit <= 10**9):
                 raise ValueError("The payment method or spending limit does not match this retailer.")
             scope.update(payment=payment, maximum_total_minor=limit)
+    next_step = ("Check the original merchant account, cart or order before taking or repeating this step. "
+                 "Complete the approved step in the retail site, or resume the original managed Meal Concierge installation.")
+    if scope.get("payment") == "vipps":
+        next_step = ("This handoff records checkout scope. Reconcile any earlier attempt in the original merchant account "
+                     "before continuing. Use the approved checkout in the signed-in shop or the original managed checkout "
+                     "workflow for agent-started Vipps. The owner approves on their phone.")
     return {"ok": True, "status": "owner_handoff", "scope": scope, "url": link, "shopping_list": selection,
-            "dispatch": False, "outcome": "unverified",
-            "next": "Check the original merchant account, cart or order before taking or repeating this step. "
-                    "Complete the approved step yourself in the retail site, or resume the original managed Meal Concierge installation."}
+            "dispatch": False, "outcome": "unverified", "next": next_step}

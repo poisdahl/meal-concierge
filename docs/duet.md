@@ -127,7 +127,7 @@ Claude-hosted connector for MCP and the cloud browser for retailer pages.
 
 | Store | Search and read | Cart, delivery, checkout and changes |
 |---|---|---|
-| Oda (NOK) | `store` supports public browser products. With the official connector available in the task, request products, recipes, cart, delivery slots and order reads. | `handoff` opens the exact store route for owner review and action. Oda handles saved card or Vipps. For assisted store writes and recovery, continue in the original [managed Oda household](runtime.md#2-connect-the-store-optional). |
+| Oda (NOK) | `store` supports public browser products. With the official connector available in the task, request products, recipes, cart, delivery slots and order reads. | `handoff` gives the exact merchant link. Use the signed-in shop for Oda's saved card or Vipps checkout. For assisted store writes and recovery, continue in the original [managed Oda household](runtime.md#2-connect-the-store-optional). |
 | Mathem (SEK) | Same read types through the official Mathem connection when available, or public products in the cloud browser. | Continue in the signed-in Mathem shop for delivery, card checkout, bank challenge and order changes. For assisted store actions use the original [managed Mathem household](runtime.md#2-connect-the-store-optional). |
 | MENY (NOK) | `store` supports observed public browser products. `call` also accepts the ordinary public MENY `catalog` reads if direct public HTTPS is reachable. | Use the original signed-in cart, checkout or order page. Use MENY's payment method and approve Vipps on your phone when selected. For assisted store actions use the original [managed MENY household](runtime.md#2-connect-the-store-optional). |
 
@@ -165,15 +165,10 @@ address there before using the cart or picking a window. Keep passwords,
 one-time codes and payment details on the retailer's private surface.
 [Duet authentication and browser control](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet)
 
-Oda checkout opens in the retailer's website. When using Vipps, review the
-merchant's amount and approve it on your phone. Verify the order on the
-merchant's confirmation page or in the original account before retrying an
-interrupted payment. [Oda MCP and checkout](https://oda.com/mcp)
-
 The managed MENY integration combines public catalog reads with a signed-in
 browser for account reads and ordinary storefront actions. Use that
 installation for assisted MENY cart changes, delivery and checkout, or use
-the owner handoff on Duet. [Managed store setup](runtime.md#2-connect-the-store-optional)
+the merchant handoff on Duet. [Managed store setup](runtime.md#2-connect-the-store-optional)
 
 ### Switch the retailer for a new shop
 
@@ -238,11 +233,34 @@ fresh `shopping_list get` calls and verify each page has the same `list_ref`.
 Use `delivery` with a `date`, `checkout` with the `date`, `payment`
 (`vipps` or `card` as supported) and `maximum_total_minor`, or
 `edit_order`/`cancel_order` with the original `order_id`. The program
-retains the exact handoff scope and gives the merchant link. The owner carries
-out the step in the merchant site or uses the original managed installation.
-For uncertain outcomes, reopen the original account, cart or order. A
-handoff, a listed tool, an empty cart or a bank prompt alone does not confirm an
-order, cancellation or payment. Only report what the retailer confirms.
+retains the exact handoff scope and gives the merchant link. Use the signed-in
+merchant site or the original managed installation to continue.
+
+### Start Vipps and verify checkout
+
+For an approved Oda or MENY Vipps checkout, the agent checks the cart, delivery
+address, dated window, method and total including fees on the merchant's last
+review. Match these to the owner's approval and resolve any earlier attempt in
+that account. Review the merchant's sales terms if they appear on the payment
+control. If Duet presents **Allow once**, the owner approves that specific
+action in Duet.
+
+Where the host and merchant allow it, the agent starts Vipps once from the
+approved checkout. In Oda use **Betal med Vipps** when offered. In MENY select
+Vipps first, then use **Til betaling**. If the original Vipps page also
+requires **Neste** or **Next** to send the request, verify the merchant, amount
+and recipient there and submit that separate step once. Wait for that page to
+show that the request was sent. The owner approves the matching merchant and
+amount in the Vipps app.
+[Duet approvals](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) · [Oda checkout](https://oda.com/mcp) · [MENY Vipps checkout](https://meny.no/tjenester/vipps)
+
+Verify both the exact order and the retailer's explicit payment status on
+the confirmation or original order page. Report a pending or unclear outcome
+as such. Keep working from the original checkout and task until its outcome
+is resolved. A handoff's `dispatch: false` describes the program call. The
+saved scope is a reference for the live merchant review. If the host cannot
+start Vipps, give the exact blocker and use the original managed checkout
+workflow for agent-triggered payment.
 
 ## PDF export and routines
 
