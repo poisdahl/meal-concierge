@@ -37,6 +37,8 @@ LOCAL_PACK_KIND = "collection"
 PUBLISHER_RECIPE_PACK_IDS = ("wikibooks-themealdb-en",)
 MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
 MAX_EXPANDED_BYTES = 2 * MAX_ARCHIVE_BYTES
+PACK_EXPANSION_ALLOWANCE = 16 * 1024 * 1024
+PACK_EXPANSION_RATIO = 100
 MAX_RECORDS_BYTES = 512 * 1024 * 1024
 MAX_RECORD_BYTES = 2 * MAX_RECIPE_BYTES
 MAX_ASSET_BYTES = 4 * 1024 * 1024
@@ -316,12 +318,26 @@ class PortableArchive:
             raise RecipeError("portable asset identifier is invalid")
         return self._read(f"assets/{asset_id[7:]}.jpg")
 
+    def _check_pack_budget(self):
+        # Bound disproportionate expansion across members before reading any payload.
+        # Ordinary records often repeat schema keys. Allow small, repetitive packs.
+        excess = sum(max(0, info.file_size - PACK_EXPANSION_RATIO * info.compress_size)
+                     for info in self.entries.values())
+        if excess > PACK_EXPANSION_ALLOWANCE:
+            raise RecipeError("recipe pack expansion exceeds the processing budget")
+
     def verify(self) -> dict:
         """Complete integrity pass before bank mutation; no archive extraction."""
+        self._check_pack_budget()
         for name in self.inventory:
+            if name == "records.jsonl":
+                continue  # records() consumes and checks this stream.
             for _ in self.chunks(name):
                 pass
         count = sum(1 for _ in self.records())
+        return self._verified_counts(count)
+
+    def _verified_counts(self, count: int) -> dict:
         return {"records_count": count, "files_count": len(self.entries),
                 "expanded_bytes": sum(info.file_size for info in self.entries.values())}
 
@@ -1045,15 +1061,22 @@ def _preflight(archive: PortableArchive, *, trust: str) -> dict:
     from recipe_assets import validate_managed
     from recipe_quantities import UNITS, normalized_unit
     from recipes import evidence_inputs, normalize_recipe, recipe_evidence_fields, recipe_source_provider, scale_recipe
-    result = archive.verify()
     for field in ("pack_id", "pack_version"):
         value = archive.manifest[field]
         if unicodedata.normalize("NFC", value).strip() != value:
             raise RecipeError("pack identity must use canonical bank text")
+    archive._check_pack_budget()
+    # Check each member once in this pass. Normalization is read-only.
+    # Only a fully consumed, verified archive can reach installation.
     for name in archive.inventory:
         if match := _ASSET.fullmatch(name):
             validate_managed(archive._read(name), "sha256:" + match[1])
+        elif name != "records.jsonl":
+            for _ in archive.chunks(name):
+                pass
+    count = 0
     for record in archive.records():
+        count += 1
         if record["recipe_id"] in archive.manifest.get("withdrawals", {}):
             raise RecipeError("a withdrawn recipe cannot also be present in the pack")
         if unicodedata.normalize("NFC", record["recipe_id"]).strip() != record["recipe_id"]:
@@ -1085,7 +1108,7 @@ def _preflight(archive: PortableArchive, *, trust: str) -> dict:
             scaled = scale_recipe(recipe)
             if not scaled["readiness"]["scaling_ready"] or not all(item["scalable"] for item in scaled["shopping_requirements"]):
                 raise RecipeError("a ready pack recipe has unresolved quantities or servings")
-    return result
+    return archive._verified_counts(count)
 
 
 @contextmanager
@@ -1645,6 +1668,7 @@ def apply_archive(
             _report_bytes(directory, "status.json", canonical_bytes(report))
             current = None
             present_recipe_ids = set()
+            installed_assets = set()
             if progress is not None:
                 progress(0, report['total'])
             try:
@@ -1652,8 +1676,9 @@ def apply_archive(
                     current = record["recipe_id"]
                     present_recipe_ids.add(current)
                     image = record["recipe"].get("image")
-                    if image:
+                    if image and image["asset_id"] not in installed_assets:
                         assets.install_managed(image["asset_id"], archive.read_asset(image["asset_id"]))
+                        installed_assets.add(image["asset_id"])
                     outcome = store.import_pack_record(record["recipe"], pack_id=archive.manifest["pack_id"],
                         recipe_id=current, version=archive.manifest["pack_version"],
                         status=record["status"], entry_origin=entry_origin,

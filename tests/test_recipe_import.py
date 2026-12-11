@@ -378,6 +378,19 @@ class ReaderTests(unittest.TestCase):
         self.assertNotIn("image", record["extracted"])
         self.assertNotIn("entry_origin", record["extracted"])
 
+    def test_page_structure_budget_precedes_decode_and_falls_back_to_visible_text(self):
+        from recipe_import_readers import read_webpage
+        url = "https://recipes.example/soup"
+        with patch("recipe_import_readers.MAX_JSONLD_STRUCTURE", 2):
+            with patch("recipe_import_readers._json") as decode:
+                result = read_webpage('<main>Soup</main>' + page([1, 2, 3]), source_url=url)
+                decode.assert_not_called()
+                self.assertEqual(result['text'], 'Soup')
+                self.assertIn('structured_error', result)
+            self.assertEqual(read_webpage_jsonld(page(['a",,{{[', 2]), source_url=url, allow_empty=True), [])
+            with self.assertRaisesRegex(RecipeImportReaderError, 'structure'):
+                read_webpage_jsonld(page([1, 2]) + page([3]), source_url=url, allow_empty=True)
+
     def test_webpage_graph_array_multiple_recipes_and_nested_sections(self):
         raw = recipesage_fixture()
         raw["@type"] = ["Thing", "https://schema.org/Recipe"]
@@ -728,6 +741,34 @@ class PackInstallationTests(unittest.TestCase):
         Image.new("RGB", (8, 8), color).save(raw, format="PNG")
         data = sanitize_image(raw.getvalue())
         return "sha256:" + hashlib.sha256(data).hexdigest(), data
+
+    def test_processing_budget_checked_before_member_reads(self):
+        from recipe_portable import preflight_archive, PortableArchive
+        path = self.package()
+        with patch("recipe_portable.PACK_EXPANSION_RATIO", 0), patch("recipe_portable.PACK_EXPANSION_ALLOWANCE", 1), \
+                patch.object(PortableArchive, "records") as records:
+            with self.assertRaisesRegex(RecipeError, "processing budget"):
+                preflight_archive(path, self.descriptor(path))
+            records.assert_not_called()
+
+    def test_shared_cover_installed_once_and_records_streamed_twice_including_apply(self):
+        from recipe_portable import PortableArchive
+        identity, jpg = self.managed_cover("green")
+        recipe = normalize_recipe({"schema_version": 2, "name": "Soup", "portions": 2,
+            "ingredients": ["200 g lentils"], "steps": ["Simmer."],
+            "source": {"kind": "user", "relationship": "user_supplied"},
+            "rights": {"storage": "full"}, "image": {"asset_id": identity, "credit": "Test"}})
+        entries = [{**self.record, "recipe_id": str(i), "recipe": recipe} for i in range(3)]
+        path = self.asset_package("shared", "1", entries, {identity: jpg})
+        original = PortableArchive.chunks
+        members = []
+        def count(stream, name):
+            members.append(name)
+            return original(stream, name)
+        with patch.object(PortableArchive, "chunks", count):
+            self.assertEqual(self.apply(path)["created"], 3)
+        self.assertEqual(members.count("records.jsonl"), 2)
+        self.assertEqual(members.count("assets/" + identity[7:] + ".jpg"), 2)
 
     def test_trusted_descriptor_preflight_is_read_only_and_checks_all_fields(self):
         from recipe_portable import preflight_archive

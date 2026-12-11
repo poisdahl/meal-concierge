@@ -23,6 +23,29 @@ class RelativePlanningTests(unittest.TestCase):
         result = self.plan({'candidates': self.save_candidates(2)})
         return self.app.handle({'operation':'menu','action':'save','planner_ref':result['save_ref'], **({'language':language} if language else {})})['menu']
 
+    def test_automatic_checkout_stops_for_unbound_first_day(self):
+        import test_meal_concierge as shop
+        from service import Application
+        self.saved()
+        retailer, browser = shop.FakeOda(), shop.FakeBrowser()
+        browser.oda = retailer
+        app = Application(self.store, retailer, browser)
+        app.confirmation_policy = 'standing'
+        with mock.patch('service.now', return_value=shop.ODA_FIXTURE_NOW):
+            app.handle({'operation':'schedule','action':'update','changes':{'enabled':True,'auto_checkout':True}})
+            app.handle({'operation':'schedule','action':'set_cron_job','cron_job_id':'weekly'})
+            result = app.handle({'operation':'checkout','action':'auto','occurrence':'2026-W36'})
+        self.assertEqual(result['reason'], 'first_meal_date_required')
+        self.assertFalse(result['confirmed'])
+        self.assertEqual(self.store.read()['occurrences']['2026-W36']['status'], 'cart_ready')
+        self.assertFalse(any(name == 'select_delivery_slot' for name, _ in retailer.calls))
+        self.assertEqual(result['occurrence'], '2026-W36')
+        with mock.patch('service.now', return_value=shop.ODA_FIXTURE_NOW):
+            resumed = app.handle({'operation':'checkout','action':'prepare','occurrence':result['occurrence'],
+                                  'first_meal_date':'2026-09-06'})
+        self.assertTrue(resumed.get('confirmation_id') or resumed.get('cart_reconciliation_required'))
+        self.assertEqual(browser.checkout_clicks, 0)
+
     def test_localized_fresh_preparations_remain_shoppable_and_editable(self):
         self.check_localized_preparations(batch=False)
 

@@ -4,13 +4,12 @@ from __future__ import annotations
 from email.message import EmailMessage
 from email.policy import SMTP
 import html
-from html.parser import HTMLParser
 import io
 from pathlib import Path
 import re
 
 from recipe_assets import RecipeAssetError
-from recipe_email import _plain_text, prepare_recipe_media
+from recipe_email import _plain_text, prepare_recipe_media, _RecipeLists
 from service_common import menu_email_html, menu_delivery_title
 
 
@@ -85,7 +84,7 @@ def limit_images(rendered, maximum):
     return result
 
 
-class _PDFBlocks(HTMLParser):
+class _PDFBlocks(_RecipeLists):
     """Convert our escaped HTML to plain text blocks; no renderer HTML input."""
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -102,11 +101,12 @@ class _PDFBlocks(HTMLParser):
             self.skip += 1
         if self.skip:
             return
+        self._list_start(tag)
         if tag in {"p", "li", "h1", "h2", "h3", "section"}:
             self.flush()
             self.kind = tag
             if tag == "li":
-                self.buffer.append("• ")
+                self.buffer.append(self._marker())
         if tag == "br":
             self.buffer.append("\n")
         if tag == "a":
@@ -121,6 +121,7 @@ class _PDFBlocks(HTMLParser):
             return
         if self.skip:
             return
+        self._list_end(tag)
         if tag == "a" and self.links:
             self.buffer.append(" (" + self.links.pop() + ")")
         if tag in {"p", "li", "h1", "h2", "h3", "section"}:

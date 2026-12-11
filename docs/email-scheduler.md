@@ -56,6 +56,15 @@ or the equivalent native MCP tool:
    `invocation` as `scheduler`, then carries the returned `occurrence` and
    `scheduler` unchanged into checkout `auto`. The existing local-week
    `YYYY-Www` identity and 30-minute admission window remain authoritative.
+   The window can cross local midnight. Delivery dates stay anchored to the
+   original due day. Repeated local times share one occurrence, and a missing
+   spring-forward time has no run.
+
+Changing the mode to `draft` or `cart_ready` revokes automatic purchasing.
+Enabling purchasing requires `auto_checkout=true`. Contradictory settings
+are rejected. A relative menu with no start date stops before reservation.
+Carry the returned occurrence into an interactive `prepare` with
+`first_meal_date`. A start date supplies no purchase authority.
 
 `pause_scheduler` requires the exact weekly invocation and returns a new
 revoked generation. Changes to effective weekly settings also pause it.

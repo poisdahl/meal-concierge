@@ -66,7 +66,7 @@ ODA_VIPPS_ORDER_BINDING_SOURCES = frozenset({
 
 from payment_attempts import (
     can_discard_expired_review, confirmation_deadline_expired, current_review as checkout_review,
-    review_method,
+    meny_retry_decision, review_method,
 )
 
 class OrderOperations:
@@ -615,12 +615,15 @@ class OrderOperations:
         stop_on_offer: datetime | None = None,
         picker_selection: dict | None = None,
         booking_cutoffs: dict | None = None,
+        for_booking: bool = False,
     ) -> list[dict[str, Any]]:
         batch_dates = (
             self.provider == "meny" and not require_selected and address_id is None
             and len(dates or ()) > 1
             and getattr(self.provider_client, "supports_delivery_date_batch", False) is True
         )
+        if booking_cutoffs is None:
+            booking_cutoffs = {}
         calls = [None] if batch_dates else dates or [None]
         slots: list[dict[str, Any]] = []
         for delivery_date in calls:
@@ -643,8 +646,22 @@ class OrderOperations:
             if not isinstance(raw_slots, list):
                 raise HouseholdError(f"{self.provider.upper()} delivery slots are not normalized")
             normalized_call = [validate_delivery_slot(slot) for slot in raw_slots]
+            scoped = dates if batch_dates else [delivery_date]
+            if for_booking:
+                # Some adapters only report a timestamp per slot. Always bind
+                # those timestamps to this read, not just the requested weekday.
+                if dates and ((result.get("delivery_date") is not None and result["delivery_date"] not in scoped)
+                              or any(self._delivery_slot_date(slot) not in scoped for slot in normalized_call)):
+                    raise HouseholdError("delivery slots do not match the requested dates")
+            if for_booking or checked_dates is not None:
+                cutoffs = result.get("booking_cutoffs", {})
+                if not isinstance(cutoffs, Mapping):
+                    raise HouseholdError("invalid delivery booking cutoffs")
+                for ref, value in cutoffs.items():
+                    _, cutoff = _retail_timestamp(value)
+                    if booking_cutoffs.setdefault(ref, cutoff) != cutoff:
+                        raise HouseholdError("conflicting delivery booking cutoffs")
             if checked_dates is not None:
-                scoped = dates if batch_dates else [delivery_date]
                 reported = result.get("availability")
                 ref_prefix = getattr(self.provider_client, "delivery_option_ref_prefix", self.provider + ":")
                 if (result.get("provider") != self.provider
@@ -654,8 +671,6 @@ class OrderOperations:
                                or self._delivery_slot_date(slot) not in scoped for slot in normalized_call)):
                     raise HouseholdError("delivery options did not match the requested store and dated calendar")
                 checked_dates.extend(scoped)
-                for ref, value in result.get("booking_cutoffs", {}).items():
-                    _, booking_cutoffs[ref] = _retail_timestamp(value)
                 if picker_selection is not None and "picker_selected" in result:
                     current = result["picker_selected"]
                     if current is not None:
@@ -704,9 +719,29 @@ class OrderOperations:
         return list(unique.values())
 
     @staticmethod
-    def _scheduled_delivery_dates(schedule: Mapping[str, Any], instant: datetime) -> list[str]:
+    def _booking_closed(slot, cutoffs, instant):
+        cutoff = cutoffs.get(slot["slot_ref"])
+        return cutoff is not None and cutoff <= instant
+
+    def _scheduled_slots(self, dates, *, deadline=None, allow_recovery=False):
+        cutoffs = {}
+        slots = self._normalized_provider_slots(
+            dates, deadline=deadline, allow_recovery=allow_recovery,
+            for_booking=True, booking_cutoffs=cutoffs)
+        now = self._now()
+        return [slot for slot in slots
+                if not self._booking_closed(slot, cutoffs, now)
+                and datetime.fromisoformat(slot["start_at"].replace("Z", "+00:00")) > now]
+
+    @staticmethod
+    def _scheduled_delivery_dates(schedule: Mapping[str, Any], occurrence: str) -> list[str]:
         preference = schedule["delivery"]
-        local_day = instant.astimezone(ZoneInfo(str(schedule["timezone"]))).date()
+        # Selection and every revalidation share the original local due date.
+        try:
+            day = SCHEDULE_WEEKDAYS[str(schedule["weekday"]).casefold()] + 1
+            local_day = date.fromisoformat(f"{occurrence}-{day}")
+        except (KeyError, ValueError) as exc:
+            raise HouseholdError("invalid delivery occurrence or schedule weekday") from exc
         weekday = str(preference.get("weekday") or "").casefold()
         if weekday:
             offset = (SCHEDULE_WEEKDAYS[weekday] - local_day.weekday()) % 7
@@ -739,7 +774,9 @@ class OrderOperations:
         elif self.provider == "oda" and isinstance(cart_delivery, Mapping):
             oda_today = self._now().astimezone(ZoneInfo("Europe/Oslo")).date()
             current_dates = [self._cart_delivery_window(cart_delivery, today=oda_today)["date"]]
-        current_slots = self._normalized_provider_slots(current_dates, deadline=deadline)
+        cutoffs = {}
+        current_slots = self._normalized_provider_slots(
+            current_dates, deadline=deadline, for_booking=True, booking_cutoffs=cutoffs)
         selected = [slot for slot in current_slots if slot["selected"]]
         if len(selected) > 1:
             raise HouseholdError("provider-selected delivery is ambiguous")
@@ -753,6 +790,9 @@ class OrderOperations:
                     raise HouseholdError("Cart and selected delivery listing disagree")
             elif selected_slot is not None:
                 raise HouseholdError("Cart and selected delivery listing disagree")
+        if (selected_slot is not None and self._booking_closed(selected_slot, cutoffs, self._now())
+                and (not applicable or observation.get("origin") == "explicit" or preference["strategy"] == "keep_selected")):
+            return {"ready": False, "reason": "selected delivery booking cutoff has passed", "candidates": []}
         if selected_slot is not None and not applicable:
             return {
                 "ready": True,
@@ -789,9 +829,9 @@ class OrderOperations:
         elif preference["strategy"] == "keep_selected":
             return {"ready": False, "reason": "select a delivery slot", "candidates": []}
 
-        dates = self._scheduled_delivery_dates(schedule, self._now())
+        dates = self._scheduled_delivery_dates(schedule, occurrence)
         candidates = [
-            slot for slot in self._normalized_provider_slots(dates, deadline=deadline)
+            slot for slot in self._scheduled_slots(dates, deadline=deadline)
             if delivery_matches(
                 preference, slot, timezone_name=str(schedule["timezone"]),
             )
@@ -851,7 +891,7 @@ class OrderOperations:
                 # separately; a fresh read here must not silently retry it.
                 raise
         verified = result.get("selected") if isinstance(result, Mapping) else None
-        fresh_slots = self._normalized_provider_slots(dates, deadline=deadline)
+        fresh_slots = self._scheduled_slots(dates, deadline=deadline)
         fresh_selected = [slot for slot in fresh_slots if slot["selected"]]
         fresh_candidates = [
             slot for slot in fresh_slots
@@ -952,9 +992,11 @@ class OrderOperations:
         if dates is None and self.provider == "oda" and isinstance(cart_delivery, Mapping):
             oda_today = self._now().astimezone(ZoneInfo("Europe/Oslo")).date()
             dates = [self._cart_delivery_window(cart_delivery, today=oda_today)["date"]]
+        cutoffs = {}
         selected = [
             slot for slot in self._normalized_provider_slots(
                 dates, deadline=deadline, allow_recovery=allow_recovery, require_selected=True,
+                for_booking=True, booking_cutoffs=cutoffs,
             )
             if slot["selected"]
         ]
@@ -970,6 +1012,8 @@ class OrderOperations:
         if len(selected) != 1:
             raise HouseholdError("select one unambiguous provider delivery slot before checkout")
         slot = selected[0]
+        if cutoffs and self._booking_closed(slot, cutoffs, self._now()):
+            raise HouseholdError("the selected delivery booking cutoff has passed")
         if applicable:
             observed_slot = observation.get("slot")
             if (
@@ -1072,8 +1116,8 @@ class OrderOperations:
         preference = schedule["delivery"]
         candidates = [
             slot
-            for slot in self._normalized_provider_slots(
-                self._scheduled_delivery_dates(schedule, self._now()),
+            for slot in self._scheduled_slots(
+                self._scheduled_delivery_dates(schedule, occurrence),
                 deadline=deadline,
                 allow_recovery=allow_recovery,
             )
@@ -1199,8 +1243,8 @@ class OrderOperations:
             schedule = state["schedule"]
             preference = schedule["delivery"]
             candidates = [
-                slot for slot in self._normalized_provider_slots(
-                    self._scheduled_delivery_dates(schedule, self._now()), deadline=deadline,
+                slot for slot in self._scheduled_slots(
+                    self._scheduled_delivery_dates(schedule, occurrence), deadline=deadline,
                 )
                 if delivery_matches(
                     preference, slot, timezone_name=str(schedule["timezone"]),
@@ -1511,7 +1555,9 @@ class OrderOperations:
             if request.get("address_id") is not None:
                 arguments["delivery_address_id"] = request["address_id"]
             if request.get("unattended") is not None:
-                arguments["is_unattended_delivery"] = bool(request["unattended"])
+                if type(request["unattended"]) is not bool:
+                    raise HouseholdError("unattended must be true or false")
+                arguments["is_unattended_delivery"] = request["unattended"]
             deadline = request.get("_deadline")
             if deadline is None and self.provider == "meny":
                 deadline = time.monotonic() + MENY_ORDER_TIMEOUT
@@ -1535,8 +1581,12 @@ class OrderOperations:
                     requested_dates = None
                     if isinstance(slot_ref, str) and slot_ref.startswith(f"{self.provider}:"):
                         requested_dates = [retail_delivery_slot_date(slot_ref, provider=self.provider)]
-                    available = self._normalized_provider_slots(requested_dates, deadline=deadline)
-                    candidates = [slot for slot in available if slot["slot_ref"] == slot_ref]
+                    cutoffs = {}
+                    available = self._normalized_provider_slots(
+                        requested_dates, deadline=deadline, address_id=request.get("address_id"),
+                        for_booking=True, booking_cutoffs=cutoffs)
+                    candidates = [slot for slot in available if slot["slot_ref"] == slot_ref
+                                  and not self._booking_closed(slot, cutoffs, self._now())]
                     if len(candidates) != 1:
                         raise HouseholdError("the requested provider delivery slot is no longer available")
                     candidate = candidates[0]
@@ -1551,7 +1601,8 @@ class OrderOperations:
                     self._scheduled_select(request, arguments, deadline)
                     selected_date = self._delivery_slot_date(candidate)
                     fresh = [
-                        slot for slot in self._normalized_provider_slots([selected_date], deadline=deadline)
+                        slot for slot in self._normalized_provider_slots(
+                            [selected_date], deadline=deadline, address_id=request.get("address_id"))
                         if slot["selected"]
                     ]
                     if (
@@ -2309,7 +2360,7 @@ class OrderOperations:
             return {**(terminal if cancelled else {}), "cancelled": cancelled, "tracking": current["tracking"], "retry_allowed": False}
 
     def _checkout_dietary(self, summary, deadline=None):
-        from dietary_assessment import assess, digest, rules
+        from dietary_assessment import assess, digest, retail_evidence, rules
         from product_planner import nonfood_candidate
         from product_observations import IncompleteProductBatch
         profile = self.store.read()['profile']
@@ -2354,13 +2405,14 @@ class OrderOperations:
                         product = matches[0]
                 except HouseholdError:
                     pass
-                if reader is not None:
+                detail = details.get(reference)
+                if reader is not None and self.provider != 'oda':
                     try:
-                        detail = details.get(reference) if self.provider == 'oda' else reader(reference, deadline=deadline)
-                        if isinstance(detail, Mapping):
-                            product = {**product, 'dietary_evidence': {**product.get('dietary_evidence', {}), **detail}}
+                        detail = reader(reference, deadline=deadline)
                     except HouseholdError:
                         pass
+                product = {**product, 'dietary_evidence': retail_evidence(
+                    product, detail if isinstance(detail, Mapping) else {}, cart_name=item.get('name'))}
                 # Unknown preferences are not actionable findings. In particular,
                 # a tissue box need not certify that it contains no white rice.
                 findings.extend(f for f in assess(profile, product)
@@ -2525,6 +2577,9 @@ class OrderOperations:
         return {**result, 'notice': notice}
 
     def _checkout(self, request):
+        if request.get("action") == "review_findings":
+            from agent_views import checkout_findings_page
+            return checkout_findings_page(self.store.read().get("pending_checkout"), request)
         if request.get('action') == 'notice_result':
             return self._checkout_notice_result(request)
         return self._checkout_result_notice(self._checkout_operation(request))
@@ -2577,10 +2632,18 @@ class OrderOperations:
 
     def _checkout_operation(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action", "prepare")
+        if "meny_retry_authorized" in request and (
+                type(request["meny_retry_authorized"]) is not bool or action != "reconcile"
+                or self.provider != "meny" or not isinstance(request.get("confirmation_id"), str)
+                or not request["confirmation_id"] or request.get("scheduler") or request.get("occurrence")
+                or any(request.get(field) for field in ("vipps_approval_completed", "vipps_request_not_received", "owner_payment_completed"))):
+            raise HouseholdError("MENY retry requires an interactive reconciliation of one exact confirmation")
         if any(key in request for key in ("expected_checkout_digest", "owner_authorization")) and action != "retire_attempt":
             raise HouseholdError("Local retirement evidence is available only for retire_attempt")
         if "first_meal_date" in request and action != "prepare":
             raise HouseholdError("first_meal_date is a checkout preparation choice")
+        if request.get("weekly") is not None and type(request["weekly"]) is not bool:
+            raise HouseholdError("checkout weekly must be true or false")
         cart_only = request.get("cart_only")
         if cart_only is not None:
             if type(cart_only) is not bool:
@@ -2814,7 +2877,7 @@ class OrderOperations:
                 prepared = self._checkout({"action": "prepare", "occurrence": occurrence,
                                            "weekly": bool(request.get("weekly") or inherited_weekly),
                                            "cart_only": bool(cart_only or inherited_cart)})
-            if prepared.get("cart_reconciliation_required") is True or prepared.get("status") == "needs_input":
+            if "summary" not in prepared or "confirmation_id" not in prepared or prepared.get("cart_reconciliation_required") is True:
                 return {"confirmed": False, **prepared}
             with self.store.locked() as state:
                 existing = self._protected_request(state, "checkout", idempotency_key)
@@ -2832,7 +2895,7 @@ class OrderOperations:
                     current_pending["weekly"] = True
             result = self._checkout_confirm(deadline, prepared["confirmation_id"], request=request)
             if result.get("reprepared") is True:
-                if result.get("status") == "needs_input":
+                if result.get("status") == "needs_input" or result.get("cart_reconciliation_required"):
                     return result
                 replacement_id = str(result.get("confirmation_id") or "")
                 if not replacement_id:
@@ -2866,6 +2929,7 @@ class OrderOperations:
                 vipps_approval_completed=request.get("vipps_approval_completed") is True,
                 vipps_request_not_received=request.get("vipps_request_not_received") is True,
                 owner_payment_completed=request.get("owner_payment_completed") is True,
+                meny_retry_authorized=request.get("meny_retry_authorized") is True,
             )
         if action == "authenticate":
             return self._checkout_authenticate(deadline, str(request.get("confirmation_id") or ""))
@@ -2931,6 +2995,11 @@ class OrderOperations:
                 state["occurrences"][occurrence] = {"status": "started", "at": self._now().isoformat(),
                                                     "attempts": attempts, "attempt_id": context["attempt_id"],
                                                     "scheduler_context": deepcopy(context)}
+                if schedule.get("auto_checkout") and mp.relative(state.get("menu") or {}):
+                    # Leave the manual continuation available without reserving a slot.
+                    state["occurrences"][occurrence]["status"] = "cart_ready"
+                    return {**self._first_meal_input(state), "mode": "cart_ready", "occurrence": occurrence,
+                            "completed": False, "confirmed": False}
             try:
                 delivery_choice = self._scheduled_delivery_choice(
                     schedule, occurrence=occurrence, deadline=deadline, scheduler_context=context,
@@ -2983,10 +3052,10 @@ class OrderOperations:
                 with self.store.locked() as state:
                     self._weekly_attempt_status(state, context, "needs_input")
                 raise
-            if prepared.get("cart_reconciliation_required") is True:
+            if "summary" not in prepared or "confirmation_id" not in prepared or prepared.get("cart_reconciliation_required") is True:
                 with self.store.locked() as state:
                     self._weekly_attempt_status(state, context, "needs_input")
-                return {"completed": False, "confirmed": False, "mode": "cart_ready", **prepared}
+                return {**prepared, "completed": False, "confirmed": False, "mode": "cart_ready"}
             problem = self._scheduled_checkout_problem(prepared["summary"], occurrence)
             if problem is not None:
                 with self.store.locked() as state:
@@ -3016,6 +3085,11 @@ class OrderOperations:
                 "next": "Show this exact guarded scheduled summary and require a fresh explicit user confirmation before checkout confirm.",
             }
         raise HouseholdError("unknown checkout action")
+
+    def _first_meal_input(self, state):
+        return {"status": "needs_input", "reason": "first_meal_date_required",
+                "menu_start": self._menu_start_context(state, (state.get("delivery_selection") or {}).get("slot") or {}),
+                "next": "Reuse the requested first meal date or authorized discretion. Otherwise ask alongside delivery. Prepare with first_meal_date and any returned occurrence. A date alone does not authorize purchase."}
 
     def _checkout_prepare(
         self,
@@ -3202,9 +3276,7 @@ class OrderOperations:
             if prior_schedule and (baseline or {}).get("menu_ref") == mp.menu_ref(menu_baseline):
                 first_meal_date = prior_schedule["first_meal_date"]
             else:
-                return {"status": "needs_input", "reason": "first_meal_date_required",
-                    "menu_start": self._menu_start_context(self.store.read(), (self.store.read().get("delivery_selection") or {}).get("slot") or {}),
-                    "next": "Resolve when the first meal should be: reuse existing user intent or authorized discretion, otherwise ask alongside delivery. Then prepare with first_meal_date. Do not infer purchase authorization from this answer."}
+                return self._first_meal_input(self.store.read())
         allow_recovery = self.provider == "meny" and not order_change and not pending_cancellation
         if order_change:
             if self.provider == "oda" and checkout_payment["method"] == "vipps" and (order_change.get("requested_delivery") or order_change.get("delivery_only")):
@@ -5042,6 +5114,11 @@ class OrderOperations:
         submission_returned = False
         try:
             with self._browser_operation(deadline):
+                retry_of = None
+                if self.provider == "meny":
+                    retry_of = self._meny_retry_check(pending, deadline, request)
+                    if isinstance(retry_of, dict):
+                        return retry_of
                 with self.store.locked() as state:
                     current_pending = state.get("pending_checkout")
                     if weekly and (problem := self._weekly_checkout_problem(state, review=pending)):
@@ -5064,6 +5141,12 @@ class OrderOperations:
                     mp.require_calendar_eligible(state, pending.get("menu") or {})
                     state["pending_checkout"]["status"] = "clicking"
                     if self.provider == "meny":
+                        if retry_of:
+                            attempt = state["protected_results"][retry_of]["meny_attempt"]
+                            if attempt.get("replacement_id"):
+                                raise HouseholdError("This MENY retry has already been used")
+                            attempt["replacement_id"] = confirmation_id
+                            state["pending_checkout"]["retry_of"] = pending["retry_of"] = retry_of
                         pending["dispatch_started_at"] = self._now().isoformat()
                         state["pending_checkout"]["dispatch_started_at"] = pending["dispatch_started_at"]
                     dispatch_started = True
@@ -5295,6 +5378,7 @@ class OrderOperations:
             with self.store.locked() as state:
                 current = state.get("pending_checkout")
                 if canonical(current) == canonical({**pending, "status": "clicking"}):
+                    self._meny_unlink_undispatched(state, current)
                     self._store_protected_result(state, confirmation_id, "checkout", {
                         "confirmation_id": confirmation_id, "confirmed": False,
                         "status": "not_dispatched", "retry_allowed": False,
@@ -5594,13 +5678,126 @@ class OrderOperations:
                 target_id=order_id, intent_signature=checkout_intent_signature(pending["summary"]))
         return terminal
 
+    @staticmethod
+    def _meny_order_ids(history):
+        rows = history.get("orders") if isinstance(history, Mapping) else None
+        if not isinstance(rows, list):
+            raise HouseholdError("MENY order history is incomplete")
+        ids = set()
+        for row in rows:
+            if not isinstance(row, Mapping):
+                raise HouseholdError("MENY order history is incomplete")
+            identity = safe_order_id(str(row.get("orderNumber") or row.get("order_number") or row.get("id") or ""))
+            require_provider_identity(row, identity)
+            ids.add(identity)
+        return ids
+
+    def _meny_release_review(self, state, pending, decision):
+        """Retire the old request key, keeping enough evidence for a later order read."""
+        token = pending["confirmation_id"]
+        summary = pending["summary"]
+        result = {"confirmed": False, "confirmation_id": token, "retry_allowed": False,
+                  "fresh_review_required": True, "payment_outcome": "unknown",
+                  "next": "This confirmation is closed. Recheck MENY orders and use a fresh review for any authorized replacement."}
+        attempt = {
+            "decision": decision, "dispatch_started_at": pending.get("dispatch_started_at"),
+            "payment_expires_at": pending.get("payment_expires_at"),
+            "before_ids": sorted(self._meny_order_ids(pending["orders_before"])),
+            "summary": {key: deepcopy(summary.get(key)) for key in ("order_lines", "count", "total", "payment")},
+            "delivery_display": (summary.get("delivery") or {}).get("display"),
+            "delivery_date": self._meny_delivery_day(summary),
+            "retry_offered_at": pending.get("meny_retry_offered_at"),
+        }
+        self._store_protected_result(state, token, "checkout", result,
+                                     intent_signature=checkout_intent_signature(summary))
+        state["protected_results"][token]["meny_attempt"] = attempt
+
+    @staticmethod
+    def _meny_delivery_day(summary):
+        delivery = summary.get("delivery") or {}
+        return delivery.get("date") or str((delivery.get("slot") or {}).get("start_at") or "")[:10]
+
+    @staticmethod
+    def _meny_unlink_undispatched(state, pending):
+        if pending.get("retry_of"):
+            attempt = state["protected_results"][pending["retry_of"]]["meny_attempt"]
+            if attempt.get("replacement_id") == pending["confirmation_id"]:
+                del attempt["replacement_id"]
+
+    def _meny_matching_late_orders(self, token, attempt, deadline, prepared_history=None):
+        if attempt.get("matching_order_ids"):
+            return attempt["matching_order_ids"]
+        receipt = self.browser.checkout_confirmation_order_id(deadline=deadline)
+        ids = self._meny_order_ids(prepared_history) if prepared_history is not None else set()
+        if receipt:
+            ids.add(safe_order_id(receipt))
+        ids.update(self._meny_order_ids(self.provider_client.call(
+            "get_orders", {"page": 1, "size": 20}, deadline=deadline)))
+        summary = {**attempt["summary"], "delivery": {"display": attempt["delivery_display"]}}
+        matches = []
+        for order_id in sorted(ids.difference(attempt["before_ids"])):
+            order = self.provider_client.call("get_order", {"order_number": order_id}, deadline=deadline)
+            require_provider_identity(order, order_id)
+            if meny_order_matches_checkout(order, summary):
+                matches.append(order_id)
+        if matches:
+            # Open-order history changes. Keep a match even after it disappears.
+            with self.store.locked() as state:
+                record = state["protected_results"][token]
+                if record["meny_attempt"] != attempt:
+                    raise HouseholdError("The previous MENY attempt changed during review")
+                record["meny_attempt"]["matching_order_ids"] = matches
+                record["result"].update(matching_order_ids=matches, fresh_review_required=False,
+                    next="A matching MENY order appeared. Check its receipt and payment before further action. Do not reorder.")
+                for bound in state["protected_requests"].values():
+                    if bound.get("kind") == "checkout" and bound.get("confirmation_id") == token:
+                        bound["result"] = deepcopy(record["result"])
+        return matches
+
+    def _meny_recheck_released(self, token, attempt, recovered, deadline):
+        # Matching goods alone cannot attribute a later order to this payment.
+        if attempt.get("replacement_id"):
+            return {**recovered, "replacement_confirmation_id": attempt["replacement_id"],
+                    "next": "Reconcile the replacement confirmation. Never resend this attempt."}
+        matches = self._meny_matching_late_orders(token, attempt, deadline)
+        if not matches:
+            return recovered
+        return self._read_protected_result(self.store.read(), token, "checkout")
+
+    def _meny_retry_check(self, pending, deadline, request):
+        """Inspect related active delivery days even if prices or goods changed."""
+        if pending.get("order_change"):
+            return None
+        signature = checkout_intent_signature(pending["summary"])
+        day = self._meny_delivery_day(pending["summary"])
+        retry_of = None
+        for token, record in self.store.read()["protected_results"].items():
+            attempt = record.get("meny_attempt")
+            if not attempt or attempt.get("replacement_id"):
+                continue
+            same = signature and record.get("intent_signature") == signature
+            if not same and day and attempt.get("delivery_date") and day != attempt["delivery_date"]:
+                continue
+            if pending.get("automatic_checkout"):
+                raise HouseholdError("An earlier MENY attempt needs interactive review before a replacement")
+            if self._meny_matching_late_orders(token, attempt, deadline, pending["orders_before"]):
+                raise HouseholdError("A matching MENY order appeared. Check its receipt and payment before ordering again")
+            if not same and (request or {}).get("action") != "confirm":
+                return {"confirmed": False, "confirmation_required": True,
+                        "confirmation_id": pending["confirmation_id"], "summary": pending["summary"],
+                        "next": "This delivery has an earlier unresolved MENY payment. The terms changed. Review the new terms and duplicate risk with the owner before confirming this new ID."}
+            retry_of = token
+        return retry_of
+
     def _checkout_reconcile(self, deadline: float | None = None, confirmation_id: str = "", *,
+                            meny_retry_authorized: bool = False,
                             vipps_approval_completed: bool = False,
                             vipps_request_not_received: bool = False,
                             owner_payment_completed: bool = False) -> dict[str, Any]:
         with self._browser_operation(deadline):
             return self._checkout_reconcile_unlocked(
                 deadline, confirmation_id,
+                meny_retry_authorized=meny_retry_authorized,
                 vipps_approval_completed=vipps_approval_completed,
                 vipps_request_not_received=vipps_request_not_received,
                 owner_payment_completed=owner_payment_completed,
@@ -5651,14 +5848,19 @@ class OrderOperations:
         return observed, updated
 
     def _checkout_reconcile_unlocked(self, deadline: float | None = None, confirmation_id: str = "", *,
+                                     meny_retry_authorized: bool = False,
                                      vipps_approval_completed: bool = False,
                                      vipps_request_not_received: bool = False,
                                      owner_payment_completed: bool = False) -> dict[str, Any]:
         with self.store.locked() as state:
             pending = deepcopy(state.get("pending_checkout"))
             recovered = self._read_protected_result(state, confirmation_id, "checkout") if confirmation_id else None
+            released = deepcopy(state.get("protected_results", {}).get(confirmation_id, {}).get("meny_attempt"))
             cancellation = deepcopy(state.get("pending_cancellation"))
         if recovered:
+            if (released and self.provider == "meny" and not cancellation
+                    and (not pending or pending.get("status") == "awaiting_confirmation" or released.get("replacement_id"))):
+                return self._meny_recheck_released(confirmation_id, released, recovered, deadline)
             return recovered
         if cancellation:
             raise HouseholdError("Finish or reconcile the pending order cancellation before checkout reconciliation")
@@ -5700,6 +5902,14 @@ class OrderOperations:
                     }[handoff]
                     return {"confirmed": False, "expired": False, "order": None, "tracking": None,
                             "retry_allowed": False, "awaiting_user_payment": True, "next": next_step}
+                if handoff and not pending.get("order_change") and not pending.get("meny_unresolved_handoff"):
+                    # The history read can navigate away from this page. A lost read
+                    # or a restart must not turn an observed handoff into absence.
+                    with self.store.locked() as state:
+                        if canonical(state.get("pending_checkout")) != canonical(pending):
+                            raise HouseholdError("MENY checkout changed while checking the payment")
+                        pending["meny_unresolved_handoff"] = handoff
+                        state["pending_checkout"]["meny_unresolved_handoff"] = handoff
         if pending.get("order_change"):
             if owner_payment_completed:
                 raise HouseholdError("Owner payment completion requires the exact original Oda order")
@@ -5886,6 +6096,8 @@ class OrderOperations:
         )
         payment_not_dispatched = (
             self.provider == "meny"
+            and not pending.get("meny_unresolved_handoff")
+            and not pending.get("payment_requested_at") and not pending.get("payment_expires_at")
             and pending.get("status") == "uncertain"
             and self.browser.checkout_payment_not_dispatched(pending["browser_review"], deadline=deadline)
         )
@@ -6286,22 +6498,19 @@ class OrderOperations:
                          and (tracking_status in {"picking", "shipped", "delivered"}
                               or not page_bound_before_retry and not vipps_before_dispatch)
                          and order_matches_checkout(receipt_order, pending["summary"], provider=self.provider))
-        expired_unpaid = False
-        candidate_matches = order is not None and meny_order_matches_checkout(order, pending["summary"])
         undispatched_retryable = payment_not_dispatched and confirmation_order_id is None and not candidates
-        expirable_payment = pending.get("status") == "awaiting_user_payment" or (
-            pending.get("status") == "uncertain" and payment_expiry is not None
-        )
-        if self.provider == "meny" and expirable_payment and not confirmed and confirmation_order_id is None and len(candidates) <= 1 and not candidate_matches:
-            expiry = payment_expiry or pending.get("expires_at")
-            if expiry == payment_expiry:
-                expires_at = payment_expires_at
-            else:
-                try:
-                    expires_at = datetime.fromisoformat(str(expiry or ""))
-                except ValueError:
-                    expires_at = None
-            expired_unpaid = expires_at is not None and expires_at.tzinfo is not None and self._now() >= expires_at
+        retry_decision = "hold"
+        if self.provider == "meny" and not confirmed:
+            if not exact_meny_id:
+                self._meny_order_ids(after)
+                if order is not None:
+                    require_provider_identity(order, candidate_id)
+                    require_provider_identity(tracking, candidate_id, tracking=True)
+            retry_decision = meny_retry_decision(
+                pending, self._now(), receipt=confirmation_order_id, candidates=len(candidates),
+                matching_order=order is not None and meny_order_matches_checkout(order, pending["summary"]),
+                owner_accepts_risk=meny_retry_authorized)
+        released_for_review = retry_decision in {"fresh_review", "owner_retry"}
         unpaid_matches = (
             self.provider in {"oda", "mathem"} and order is not None
             and candidate_id == details_id == tracking_id
@@ -6374,10 +6583,16 @@ class OrderOperations:
                 order_id = str(order.get("orderNumber") or order.get("order_number") or order.get("id"))
                 terminal = self._finalize_confirmed_checkout(state, pending, order_id, tracking_status,
                     recovery_dispatched=recovery_dispatched, owner_payment_completed=owner_payment_completed)
-            elif expired_unpaid or undispatched_retryable:
+            elif released_for_review or undispatched_retryable:
+                if released_for_review:
+                    self._meny_release_review(state, pending, retry_decision)
+                elif undispatched_retryable:
+                    self._meny_unlink_undispatched(state, pending)
                 self._release_detached_checkout_usage(state, pending)
                 state["pending_checkout"] = None
             else:
+                if retry_decision == "ask_once":
+                    state["pending_checkout"].setdefault("meny_retry_offered_at", self._now().isoformat())
                 if candidate_ambiguous:
                     state["pending_checkout"]["candidate_binding_ambiguous"] = True
                 if (unpaid_matches and self.provider in {"oda", "mathem"}
@@ -6410,10 +6625,18 @@ class OrderOperations:
         return {
             **(terminal if confirmed else {}),
             "confirmed": confirmed,
-            "expired": expired_unpaid,
+            "expired": retry_decision == "fresh_review",
             "order": order if confirmed else None,
             "tracking": tracking if confirmed else None,
-            "retry_allowed": expired_unpaid or undispatched_retryable,
+            "retry_allowed": released_for_review or undispatched_retryable,
+            **({"confirmation_id": pending["confirmation_id"], "payment_outcome": "unknown",
+                "fresh_review_required": True,
+                "next": "The earlier outcome is unknown. Prepare a fresh checkout within the original approval. Never resend the old confirmation."}
+               if released_for_review else {}),
+            **({"confirmation_id": pending["confirmation_id"], "payment_outcome": "unknown",
+                "owner_retry_available": True,
+                "next": "MENY shows no matching order but the Vipps request may still complete. A new request risks a duplicate order or charge. If the owner accepts this risk for this attempt, reconcile this confirmation_id with meny_retry_authorized=true. Otherwise recheck later."}
+               if retry_decision == "ask_once" else {}),
             **({"payment": self._payment_evidence(tracking_status or None)}
                if self.provider in {"oda", "mathem"} else {}),
             **({"tracking_conflict": {

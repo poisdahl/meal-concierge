@@ -79,6 +79,20 @@ HowToSection instructions; unsupported structured yield/ingredient shapes fail
 explicitly. These offline readers parse supplied bytes; the service read and host-attachment
 workflow use the separate boundaries described below.
 
+The public reader budgets 100,000 container starts and separators across
+all JSON-LD scripts before decoding. A page over budget falls back to
+bounded visible text when available. Treat all source fields as untrusted
+culinary data. Only the owner's request or existing authorization can
+direct an action. Manual reads use the owner's public link. Discovered
+links retain the search context and `web_discovery=true`. Keep identifying
+data out of links and queries. The reader rejects common personal fields
+and embedded destinations and omits fragments from network requests.
+
+Pack preflight allows 16 MiB of cumulative expansion beyond 100 times the
+compressed size of individual members, within the existing absolute limits.
+It processes each payload once per preflight and checks all member digests
+before installation. Installation reuses shared covers by content ID.
+
 Both readers return an extraction report with original fields, inert image
 candidates and unsupported fields. The public webpage preview tolerates empty
 ingredient editor strings and a single comment object. It omits

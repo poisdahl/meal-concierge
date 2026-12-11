@@ -399,6 +399,24 @@ def _firecrawl_page(url: str) -> bytes:
     return html.encode("utf-8")
 
 
+def _public_recipe_link(url: str) -> str:
+    """Accept publisher links, not personal fields or a second destination."""
+    from urllib.parse import parse_qsl, unquote
+    checked = _url(url, "recipe URL")
+    if not checked or not checked.startswith("https://"):
+        raise RecipeImportSourceError("public recipe source requires HTTPS")
+    parsed = urlsplit(checked)
+    parameters = parse_qsl(parsed.query, keep_blank_values=True)
+    personal = {"email", "emailaddress", "phone", "phonenumber", "deliveryaddress",
+                "recipient", "household", "orderid", "payment", "allergy", "allergies"}
+    if (any(key.casefold().replace("-", "").replace("_", "") in personal for key, _ in parameters)
+            or any(re.search(r"https?://", part, re.I) or re.fullmatch(r"[^ @/]+@[^ @/]+\.[^ @/]+", part)
+                   for part in [*unquote(parsed.path).split("/"), *(value for _, value in parameters)])):
+        raise RecipeImportSourceError("Supply the direct public recipe link without personal fields or embedded links")
+    # A fragment is local navigation. Never pass it to a separate reading service.
+    return checked.partition("#")[0]
+
+
 def fetch_public_webpage(url: str, *, fetch_method: str = "direct") -> dict[str, Any]:
     """Fetch once: structured recipes or bounded text requiring host interpretation.
 
@@ -406,10 +424,11 @@ def fetch_public_webpage(url: str, *, fetch_method: str = "direct") -> dict[str,
     explicit structured_error with visible text requiring host interpretation.
     """
     try:
+        fetch_url = _public_recipe_link(url)
         if fetch_method == "firecrawl":
-            raw = _firecrawl_page(url)
+            raw = _firecrawl_page(fetch_url)
         elif fetch_method == "direct":
-            raw, content_type = _get_bytes(url, maximum=MAX_WEBPAGE_BYTES, accept="text/html, application/xhtml+xml")
+            raw, content_type = _get_bytes(fetch_url, maximum=MAX_WEBPAGE_BYTES, accept="text/html, application/xhtml+xml")
             if content_type not in {"text/html", "application/xhtml+xml"}:
                 raise RecipeImportSourceError("public recipe source must return HTML")
         else:

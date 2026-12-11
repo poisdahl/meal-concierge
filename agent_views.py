@@ -6,6 +6,88 @@ import re
 from typing import Any
 
 MCP_MENU_WIRE_BUDGET = 45_000
+CHECKOUT_REVIEW_BUDGET = 40_000
+
+
+def _large_findings(rows):
+    size = 0
+    for row in rows:
+        size += len(json.dumps(row, ensure_ascii=True)) + 2
+        if size > CHECKOUT_REVIEW_BUDGET:
+            return True
+    return False
+
+
+def _finding_overview(rows, confirmation_id):
+    counts = {}
+    examples = []
+    for row in rows:
+        condition = row["condition"]
+        counts[condition] = counts.get(condition, 0) + 1
+        if condition != "compatible_label" and len(examples) < 5:
+            examples.append(_fields(row, ("item", "product_ref", "kind", "term", "condition", "blocked")))
+    return {"finding_count": len(rows), "condition_counts": counts,
+            "blocked_count": sum(row["blocked"] for row in rows), "examples": examples,
+            "findings_paged": True,
+            "next_action": {"operation": "checkout", "action": "review_findings",
+                            "confirmation_id": confirmation_id, "offset": 0},
+            "review_guidance": "Read the full assessment before reporting review. Examples are incomplete. A conflict requires a different product."}
+
+
+def checkout_view(result):
+    """Project only the outward response. Never edit the reviewed or journaled data."""
+    def project(value, token):
+        output = dict(value)
+        for key in ("summary", "authorized_summary"):
+            summary = output.get(key) or {}
+            assessment = summary.get("dietary_assessment") or {}
+            rows = assessment.get("findings", [])
+            if _large_findings(rows):
+                output[key] = {**summary, "dietary_assessment": _finding_overview(rows, token)}
+        if _large_findings(output.get("findings", [])):
+            output["findings_overview"] = _finding_overview(output.pop("findings"), token)
+        return output
+
+    token = result.get("confirmation_id")
+    output = project(result, token)
+    notice = output.get("notice")
+    if notice and notice.get("payload"):
+        output["notice"] = {**notice, "payload": project(notice["payload"], notice.get("confirmation_id", token))}
+    return output
+
+
+def checkout_findings_page(pending, request):
+    from core import HouseholdError
+    from dietary_assessment import digest
+    token = request.get("confirmation_id")
+    if not token or not pending or pending.get("confirmation_id") != token:
+        raise HouseholdError("Review findings require the current checkout confirmation_id")
+    assessment = pending.get("dietary_assessment") or {}
+    rows = assessment.get("findings", [])
+    offset, limit = request.get("offset", 0), request.get("limit", 50)
+    if (type(offset) is not int or not 0 <= offset < max(1, len(rows))
+            or type(limit) is not int or not 1 <= limit <= 100):
+        raise HouseholdError("Review offset must select a current finding and limit must be 1 to 100")
+    # Rules on the same product usually have identical evidence. Send it once per page.
+    page, evidence, size = [], {}, 0
+    for row in rows[offset:offset + limit]:
+        key = digest(row["evidence"])
+        item = {k: v for k, v in row.items() if k != "evidence"}
+        item["evidence_ref"] = key
+        added = len(json.dumps(item)) + 2
+        if key not in evidence:
+            added += len(json.dumps(row["evidence"])) + len(key) + 6
+        if page and size + added > CHECKOUT_REVIEW_BUDGET:
+            break
+        evidence[key] = row["evidence"]
+        page.append(item)
+        size += added
+    end = offset + len(page)
+    result = {"confirmation_id": token, "offset": offset, "total": len(rows), "findings": page,
+              "evidence": evidence, "next_offset": end if end < len(rows) else None}
+    if end == len(rows):
+        result["assessment_digest"] = assessment.get("assessment_digest")
+    return result
 
 MENU_PRESENTATION_GUIDANCE = {
     "when": "In the first message presenting this proposed, saved or revised meal plan, not only after shopping. State whether it is saved.",

@@ -181,6 +181,18 @@ finding lists remain supported. Missing information about an ordinary preference
 is advisory. Known allergy and explicit never-buy conflicts remain blocking.
 Legacy `avoid` values are preferences; explicit exclusions use `diet.rules`.
 
+For a large assessment, `findings_paged=true` replaces the inline list with
+counts, examples and a read-only `next_action`. Use checkout `review_findings`
+with that exact `confirmation_id` and follow `next_offset` until null. Each
+`evidence_ref` points into that page's `evidence` map. Review the relevant
+items across all pages before using the last page's `assessment_digest`.
+A new confirmation requires a new review. Reading pages never grants approval.
+
+The assessment retains differing checkout names, search observations and
+product detail labels. A positive exclusion in any observation wins over an
+absence claim. Literal peanut names include singular and plural forms in
+English, Norwegian and Swedish. This is a bounded vocabulary, not a diagnosis.
+
 `meals.equipment` records available specialist appliances. Ordinary pots, pans,
 oven and basic utensils are defaults; recognized required specialist equipment
 must be available or have an explicit usable alternative in the recipe. Planning,

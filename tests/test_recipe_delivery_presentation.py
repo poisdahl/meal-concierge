@@ -49,6 +49,22 @@ class RecipeDeliveryPresentationTests(unittest.TestCase):
         self.assertIn("2 porsjoner", hidden)
         self.assertEqual("estimate", menu["dishes"][0]["portions_evidence"]["basis"])
 
+    def test_mixed_language_markup_and_step_numbers_survive_text_and_pdf(self):
+        from recipe_delivery import _PDFBlocks, split_text
+        soup = {"name": "Soppa", "language": "sv-SE", "rights": {"storage": "full"},
+                "ingredients": [{"item": "Lök"}], "steps": ["Hacka.", "Koka."]}
+        markup = menu_email_html({"dishes": [soup, soup], "output_language": "en"})
+        self.assertIn('<html lang="en">', markup)
+        self.assertIn('<ol lang="sv-SE">', markup)
+        self.assertIn('<ul lang="sv-SE">', markup)
+        parser = _PDFBlocks()
+        parser.feed(markup)
+        parser.close()
+        for output in ("\n".join(split_text(markup, 256)), "\n".join(s for _, s in parser.blocks)):
+            self.assertEqual(output.count("1. Hacka."), 2)
+            self.assertEqual(output.count("2. Koka."), 2)
+            self.assertIn("• Lök", output)
+
     def test_weekdays_neutral_source_credit_and_safe_html(self):
         menu = {"week": "2026-W42", "schedule": [{"day": "2026-10-12", "meal": "Soup"}],
                 "dishes": [{"name": "Soup <test>", "portions": 2, "ingredients": [{"item": "Carrot"}], "steps": ["Cook."],
