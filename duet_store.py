@@ -58,7 +58,8 @@ def owner_setup_steps(provider):
                                 f"If the link opens Plugins, select Connectors and use Search for {name}. If it opens "
                                 f"the Connectors directory, choose Discover and find {name}. Open the official result. "
                                 "If it shows Connected, return to this task. When it offers Connect, select Connect "
-                                "in its Connectors section and approve access on the retailer's private OAuth page. "
+                                "on the official entry and approve access on the retailer's private OAuth page. "
+                                "In Plugins, the Connect button is in that entry's Connectors section. "
                                 "If you need a custom "
                                 f"web connector and your account allows it, use {endpoint} with OAuth. Then return to "
                                 "this Duet task.")

@@ -167,8 +167,9 @@ Claude-hosted connector for MCP and the cloud browser for retailer pages.
    in the Claude account you use for Duet. If it opens **Plugins**, select
    **Connectors** and use **Search** for **Oda** or **Mathem**. If it opens the
    Connectors directory, choose **Discover** and find the retailer. Open the
-   official entry and choose **Connect** in its **Connectors** section. Check
-   the endpoint against the retailer's guide before approving access.
+   official entry and choose **Connect**. In Plugins, the button is in the
+   entry's **Connectors** section. Check the endpoint against the retailer's
+   guide before approving access.
    [Claude connector directory](https://support.claude.com/en/articles/14328846-browse-skills-connectors-and-plugins-in-one-directory)
 2. Sign in and review access on the retailer's private OAuth page. Back in
    Claude, check that the entry shows **Connected**. The official URLs are
