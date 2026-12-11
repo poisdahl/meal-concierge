@@ -8,27 +8,33 @@ checkpoints. Your program installation lives on the task's local disk.
 ## Set up with Claude Duet
 
 Open the [Duet app](https://claude.ai/duet) and start a task in the private
-context you will use for your household. The task needs Bash, Python 3.11 or
-later, uv, a writable private project folder and access to the pinned program
+context you will use for your household. The task needs Git, Bash, Python 3.11
+or later, uv, a writable private project folder and access to the pinned program
 dependencies. The installer provisions its pinned Python 3.12 runtime itself.
 Duet access depends on your Claude account, region and organization.
 [Claude Duet setup](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet)
 
-> Set up Meal Concierge in this private Duet task using docs/duet.md in the
-> verified Meal Concierge checkout. Reopen my original project if it exists.
-> Ask about my store choice and household preferences, then show a saved menu
-> and shopping list. Report the running commit and checkpoint. Use only the
-> cloud task and the named private project folder.
+> Set up Meal Concierge from https://github.com/poisdahl/meal-concierge in this
+> private Duet task. Follow docs/duet.md in the verified checkout. Reopen my
+> original project if it exists. Use my saved store choice or ask which store
+> I want. Guide me through the relevant connection or private sign-in if needed.
+> Review my preferences, show a saved menu and shopping list, and report the
+> running commit and checkpoint. Use the named private project folder.
 
-Use an exact stable program commit with both `duet.py` and `docs/duet.md`.
-For a development build, use the full reviewed commit supplied by the owner.
-If the latest stable tag predates this integration, use a supplied reviewed
-commit that includes it. Record the actual commit in the setup receipt.
+Prefer a stable program release with both `duet.py` and `docs/duet.md`, using
+the tag's full commit. If the latest stable release predates Duet support,
+resolve the exact commit of `origin/main` from the official Meal Concierge
+repository and verify that it includes both files. Honor the exact release or
+reviewed commit the owner provides. Use the guide from the same clean checkout
+and report the actual commit and where it came from.
 [Program releases](runtime.md#choose-a-program-release)
 
 In the verified, clean Git checkout on task-local disk, pick a new directory
 under the project's file mount. Keep this path private and reuse it exactly.
 The following examples use the Duet mount observed at `/mnt/project-files`.
+For an existing household, confirm that the task can see its original private
+project before running setup. If the mount or original folder is missing,
+restore access or ask where it is and preserve the existing household.
 
 For a new checkout, clone `https://github.com/poisdahl/meal-concierge.git`
 onto task-local storage and run `git checkout --detach "$verified_commit"`.
@@ -50,9 +56,8 @@ private location. A connected runtime stays with its original store, account,
 credentials, order history, and recovery tools.
 [Complete private backup](runtime.md#complete-private-data-backup-and-relocated-restore)
 
-The installed skill and `duet tools` describe the available operations.
-On first use, call `setup show` and ask which preferences to keep or change.
-Use a UUID for each new call. For example:
+The installed skill and `duet tools` describe the available operations. Start
+with `setup show` and use a new UUID for each action.
 
 ```bash
 request=$(python3 -c 'import uuid; print(uuid.uuid4())')
@@ -60,9 +65,30 @@ printf '%s\n' '{"operation":"setup","action":"show"}' | duet call "$request"
 duet receipt "$request"
 ```
 
-Then use `setup apply`, the ordinary recipe and menu tools, and
-`shopping_list get`. Save the returned checkpoint and the UUID of any result
-you want to reopen. Follow `next_offset` through all shopping-list pages.
+Use `current.store_choice` when it is already saved. In first-time setup, ask
+which store the owner wants if no choice is saved. Record that answer and
+review the other settings separately. This example selects Oda and then keeps
+the existing household preferences after the owner answers both questions.
+
+```bash
+request=$(python3 -c 'import uuid; print(uuid.uuid4())')
+printf '%s\n' '{"operation":"setup","action":"apply","keep_current":false,"changes":{"store_choice":"oda"}}' | duet call "$request"
+request=$(python3 -c 'import uuid; print(uuid.uuid4())')
+printf '%s\n' '{"operation":"setup","action":"apply","keep_current":true}' | duet call "$request"
+```
+
+Use the selected `store_readiness.next` from `setup` or `status` to guide the
+owner in their language. For Oda and Mathem, reuse the official connector or
+[help the owner connect it](#connect-oda-or-mathem-in-claude) and run the
+read-only catalog check when they want connector access. MENY can start with
+public product pages. Use [private browser sign-in](#sign-in-to-the-retailer-in-duets-cloud-browser)
+only when the owner requests a step that needs the website account. Keep the
+selected store and continue planning if a connection is unavailable. Setup
+can finish for planning without a store, cart or delivery details.
+
+Then use the ordinary recipe and menu tools and `shopping_list get`. Save
+the confirmed checkpoint and the UUID of any result you want to reopen.
+Follow `next_offset` through all shopping-list pages.
 [Using Meal Concierge](usage.md) · [Operation reference](reference.md)
 
 ## Reopen, update, and recover
@@ -88,8 +114,10 @@ witness for the files the original task confirmed.
   `duet recover` there. Inspect `duet receipt UUID` afterward. A recovered
   checkpoint alone does not establish that the original operation completed.
 - If installation stopped before creating the scratch session, preserve that
-  scratch and inspect project history. Resume an existing checkpoint or repeat
-  the original setup in fresh scratch if the project has no published state.
+  scratch and inspect project history. Resume an existing checkpoint. With no
+  published state, retry setup only in an empty project with fresh scratch.
+  Preserve any partial files in the original folder and use a new private
+  project folder if those files prevent a new setup there.
 - If scratch is gone, resume the latest verified project checkpoint and
   inspect the original UUID. A missing receipt gives no evidence of an
   external action. For an owner-operated merchant step, check the merchant
@@ -133,8 +161,9 @@ Claude-hosted connector for MCP and the cloud browser for retailer pages.
 
 ### Connect Oda or Mathem in Claude
 
-1. In the Claude account you use for Duet, open **Customize → Connectors** and
-   search for **Oda** or **Mathem**. Open the retailer's official entry and
+1. First check the current task for the official connector. If it needs to be
+   connected, open **Customize → Connectors → Discover** in the Claude account
+   you use for Duet. Find **Oda** or **Mathem**, open the official entry and
    choose **Connect**. Check the endpoint against the retailer's guide before
    approving access. [Claude connector directory](https://support.claude.com/en/articles/14328846-browse-skills-connectors-and-plugins-in-one-directory)
 2. Sign in and review access on the retailer's private OAuth page. Back in
@@ -144,11 +173,16 @@ Claude-hosted connector for MCP and the cloud browser for retailer pages.
    connectors, use **Add** in **Connectors**, choose a custom web connector,
    and enter the corresponding URL with OAuth.
    [Oda setup](https://oda.com/mcp) · [Mathem setup](https://www.mathem.se/mcp) · [Custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
-3. Start a fresh Duet task under that same Claude account. Ask it to call the
-   official retailer's `product_search` for “havregryn” and report the
-   actual tool result. A **Connected** entry confirms the account setup.
-   A returned tool result confirms the task can use it. If the tool is absent
-   or unavailable, use the public product pages in Duet's cloud browser.
+3. Check the current Duet task again. If Claude exposes a connector toggle for
+   the task, enable the connected retailer there. If the tools are still
+   missing, keep the latest confirmed checkpoint and return to the same private
+   project in a fresh Duet task with the same Claude account. Use `history`
+   and `resume` as described above. Run the official `product_search` for
+   “havregryn” through a [read-only frame](#read-a-store-and-prepare-a-handoff).
+   A tool result accepted by `store-result` verifies a catalog read in that
+   task. Check website sign-in separately for an account step. If the tool
+   remains unavailable, explain the observed limitation and use public product
+   pages or keep planning with the original project.
 
 ### Sign in to the retailer in Duet's cloud browser
 
@@ -158,10 +192,12 @@ Duet task ask to open the store in **Duet's cloud browser**. Open the
 [MENY shop](https://meny.no/) for MENY. For Mathem use the
 [Mathem shop](https://www.mathem.se/se/).
 
-If the store shows its sign-in screen, complete Duet's secure sign-in form or
-take control of the cloud browser and sign in directly. Return control to the
-same Duet task after sign-in. Verify the signed-in shop and saved delivery
-address there before using the cart or picking a window. Keep passwords,
+If the store shows its sign-in screen, complete Duet's secure sign-in form.
+If the form fails or is unavailable, choose **Take control** in that same
+task and finish sign-in privately in the cloud browser. MENY uses Trumf
+sign-in. Choose **Return control** when you are signed in. The agent checks
+the original retailer tab and resumes the requested step. Verify the saved
+address there when using the cart or picking a window. Keep passwords,
 one-time codes and payment details on the retailer's private surface.
 [Duet authentication and browser control](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet)
 
@@ -214,8 +250,11 @@ For a connector read use `"transport":"connector"`. A private cart,
 delivery or order read also needs `"selected_address_id"` from the original
 account. Return the actual structured response under `result` and the
 before/after selected-address tool results under `account_before` and
-`account_after`. Project those two fields to the original IDs and selection
-flags. Never include address text, card or sign-in data.
+`account_after`. Before writing the command input, keep only the original
+address IDs and selection flags in those two fields. For a cart result keep
+the returned `groups`, `product_quantity_count`, `total_gross_amount`,
+`total_breakdown`, `url` and `currency` when present. Remove full addresses,
+payment details and sign-in data before passing a result to the runner.
 If the tool is absent, blocked, or returned only prose, submit
 `"unavailable":true` in place of the result, arguments and account fields. The program
 reports host-supplied observations and distinguishes expired and historical

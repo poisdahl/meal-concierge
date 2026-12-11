@@ -50,7 +50,9 @@ For a new installation, look up the published stable program releases on GitHub.
 Choose the highest version number automatically unless I name an exact release.
 Skip recipe collections. Use the full commit the selected tag points to.
 For Claude Duet, use a build that includes duet.py and docs/duet.md. If the
-latest stable release predates Duet support, use the exact reviewed commit I provide.
+latest stable release predates Duet support, use the exact commit of the official
+origin/main and follow the Duet guide from that checkout. Honor an exact
+release or commit I provide.
 Use the host guide in that checkout’s docs/ directory. Tell me if either
 the release or guide cannot be verified.
 
@@ -58,10 +60,12 @@ Before creating a household, offer Oda or MENY (Norway), Mathem (Sweden) or
 planning without a store. For unfinished setup, use my previous answers.
 Show any household settings still to review and ask what to keep or change.
 Reuse the selected store connection or guide me through its official sign-in
-privately. Verify access with a read-only check of my cart. In Duet, verify
-Oda or Mathem with a read-only catalog tool call first and use the retailer
-guide for cloud-browser sign-in. For planning only, use the installed tools to
-show me a menu and its shopping list.
+privately. For managed and Dot connections, verify access with a read-only
+check of my cart. In Duet, follow the setup response's selected-store guidance.
+For Oda or Mathem, verify an actual read-only catalog call when connecting MCP.
+For MENY, use the public catalog. Guide me through private retailer sign-in in
+Duet's cloud browser when a requested step needs it. For planning, use the
+installed tools to show me a menu and its shopping list. Store access is optional.
 
 Check the skill and tools from the agent I’ll use. Report its running tag,
 full commit, any local changes and anything you couldn’t verify.

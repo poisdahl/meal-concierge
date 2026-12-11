@@ -18,13 +18,16 @@ a new answer through `setup.apply` with `keep_current=false` and
 preferences open. Show the current settings and ask whether to keep or change them.
 On a managed store-free service, `setup.apply` completes setup. Review the settings
 with the owner before applying the store choice and any preference changes together.
-Complete the connection step for the selected retailer. For an existing
+Complete the requested connection step for the selected retailer. For an existing
 store-bound household, guide the owner through
 that store's private sign-in when needed. On a Dot use the selected store's
 entry in the foreground guide. On a managed installation use the first-store
-connection in the host's installation guide. In Duet, discovery reports the
-retailer routes and owner handoffs. Verify a fresh store read before
-reporting access. Check the shopping route and payment requirements when the owner
+connection in the host's installation guide. In Duet, use `store_readiness.next`
+from `setup` or `status` to explain the relevant connector or cloud-browser
+sign-in step in the owner's language. Follow the [Duet setup steps](references/duet.md#first-use-and-retailer-setup).
+Verify an actual current-task catalog read before reporting connector access.
+Ask for private website sign-in only when the requested step needs it.
+Check the shopping route and payment requirements when the owner
 requests a purchase. With `provider=none`, recipes, menus and ordinary shopping lists work
 without login. Do not require store, delivery or payment setup for these tasks.
 For Oda or Mathem authorization on a Dot, use the corresponding original attached app as described

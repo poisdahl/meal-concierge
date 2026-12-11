@@ -14,13 +14,13 @@ from shopping_lists import _page, build_list
 
 
 STORES = {
-    "oda": {"currency": "NOK", "site": "https://oda.com/no/", "endpoint": ODA_ENDPOINT,
+    "oda": {"name": "Oda", "currency": "NOK", "site": "https://oda.com/no/", "endpoint": ODA_ENDPOINT,
             "cart": "https://oda.com/no/cart/", "orders": "https://oda.com/no/account/orders/",
             "product": r"https://oda\.com/no/products/[1-9][0-9]*(?:-[A-Za-z0-9._~-]+)?/?"},
-    "mathem": {"currency": "SEK", "site": "https://www.mathem.se/se/", "endpoint": MATHEM_ENDPOINT,
+    "mathem": {"name": "Mathem", "currency": "SEK", "site": "https://www.mathem.se/se/", "endpoint": MATHEM_ENDPOINT,
                "cart": "https://www.mathem.se/se/cart/", "orders": "https://www.mathem.se/se/account/orders/",
                "product": r"https://www\.mathem\.se/se/products/[1-9][0-9]*(?:-[A-Za-z0-9._~-]+)?/?"},
-    "meny": {"currency": "NOK", "site": "https://meny.no/", "cart": "https://meny.no/kassen",
+    "meny": {"name": "MENY", "currency": "NOK", "site": "https://meny.no/", "cart": "https://meny.no/kassen",
              "orders": "https://meny.no/trumf-profil/nettbutikk",
              "product": r"https://meny\.no/varer/(?:[A-Za-z0-9_~-]+/){0,11}[A-Za-z0-9_~-]+-[0-9]{8,14}/?"},
 }
@@ -40,6 +40,35 @@ def capabilities():
                        if "endpoint" in store else {},
                        "owner_handoffs": sorted(HANDOFFS), "writes": False}
             for retailer, store in STORES.items()}
+
+
+def setup_guides():
+    guides = {"none": "Continue with recipes, menus and shopping lists. Store sign-in is unnecessary."}
+    for provider, store in STORES.items():
+        name, site = store["name"], store["site"]
+        if endpoint := store.get("endpoint"):
+            catalog = (f"For {name} catalog access, first reuse the official connector if it can run in this task. "
+                       f"If sign-in or connection is needed, ask the owner to open Claude with the same account, go to "
+                       f"Customize → Connectors → Discover, find {name}, choose Connect and approve access on the "
+                       f"retailer's private OAuth page. If a custom web connector is needed and allowed, use {endpoint} "
+                       "with OAuth. If Claude shows a task-level connector toggle, check that it is enabled. "
+                       "If the current task still lacks the connected tools, keep the confirmed checkpoint and reopen "
+                       "the same private project in a fresh Duet task. Open a read-only `duet store` catalog products "
+                       "frame with transport=connector and query=havregryn, run its `product_search`, and submit the "
+                       "actual structured result with `duet store-result` and the same request UUID. A connector listing "
+                       "or Connected badge leaves the task read unverified. If the read is unavailable, explain the "
+                       "observed limitation and offer public catalog browsing or store-free planning.")
+        else:
+            catalog = "For the MENY catalog, use public product pages in Duet's cloud browser. This route needs no MCP connector."
+        sign_in = "MENY's Trumf sign-in" if provider == "meny" else f"{name}'s website sign-in"
+        browser = (f"For a requested step that needs the retailer account, open {site} in Duet's cloud browser. "
+                   f"Reuse the signed-in session if it matches. If {sign_in} is required, ask the owner to use Duet's "
+                   "secure sign-in form, or Take control of that tab if the form fails or is unavailable. Have them "
+                   "finish sign-in privately and Return control, then check the same tab and resume the requested step. "
+                   "If the owner has signed in and still has control, ask for Return control only. Keep passwords and "
+                   "codes out of chat. Website sign-in is separate from any Claude connector.")
+        guides[provider] = f"{catalog} {browser}"
+    return guides
 
 
 def clean_text(value, limit):
@@ -166,8 +195,10 @@ def complete(frame, reply):
         raise ValueError("The original read expired or its observation time is invalid. Use a new request for a fresh read.")
     common = fixed.keys() | {"observed_at"}
     if reply.keys() == common | {"unavailable"} and reply["unavailable"] is True:
+        next_step = (setup_guides()[frame["provider"]] if frame["transport"] == "connector" else
+                     "Continue with the saved shopping list. Retry a public read later if the retailer is available.")
         return {"ok": False, "status": "store_read_unavailable", "provider": frame["provider"],
-                "next": "Check the official connector or use the retailer's public pages in Duet's cloud browser."}
+                "next": next_step}
     required = common | {"arguments", "result"} | ({"account_before", "account_after"} if frame["account_check"] else set())
     if (reply.keys() != required or not isinstance(reply["result"], dict)
             or not isinstance(reply["arguments"], dict)

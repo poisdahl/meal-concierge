@@ -28,12 +28,6 @@ TOOLS = frozenset({"health", "status", "setup", "profile", "recipes", "menu", "s
                    "feedback", "recipe_delivery", "recipe_pack", "schedule", "products", "catalog"})
 DUET_TOOLS = TOOLS | {"recurring"}
 DUET_DELIVERY = {"status", "lookup", "get", "read", "export_pdf", "copy_pdf"}
-DUET_STORE_GUIDES = {
-    "oda": "Use the official Oda connector if it is available in this Duet task, or Duet's cloud browser on oda.com.",
-    "mathem": "Use the official Mathem connector if it is available in this Duet task, or Duet's cloud browser on mathem.se.",
-    "meny": "Use the public MENY catalog or Duet's cloud browser on meny.no.",
-    "none": "Continue with recipes, menus and shopping lists.",
-}
 RECEIPT_LIMIT = 8 * 1024 * 1024
 
 
@@ -504,23 +498,32 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                 arguments.pop("keep_current")
             if operation == "setup" and app.provider == "none" and arguments.get("action") == "apply":
                 arguments["review_store_choice"] = True
-            result = app.handle({"operation": operation, **arguments})
-            if ((operation == "setup" or result.get("configuration_required"))
-                    and app.provider == "none" and isinstance(result.get("guide"), dict)):
                 if duet:
-                    result["guide"]["store_connections_on_duet"] = DUET_STORE_GUIDES.copy()
-                else:
-                    result["guide"]["oda_on_this_dot"] = ODA_CONNECTION_GUIDE
-                    result["guide"]["store_connections_on_this_dot"] = STORE_GUIDES.copy()
+                    arguments["_keep_store_unselected"] = True
+            result = app.handle({"operation": operation, **arguments})
             if (operation in {"setup", "status"} or result.get("configuration_required")) and app.provider == "none":
                 state = app.store.read()
                 setup = result.get("setup") or state["setup"]
+                guide = result.get("guide")
                 if duet:
+                    from duet_store import setup_guides
+
+                    guides = setup_guides()
                     store = setup.get("store_choice")
-                    route = "shopping_list" if store in {None, "none"} else "owner_handoff"
-                    result["store_readiness"] = {"selected_store": store, "shopping": route,
-                                                 "connection": "unverified", "next": DUET_STORE_GUIDES.get(store)}
+                    connection = {None: "not_selected", "none": "skipped"}.get(store, "unverified")
+                    guidance = guides.get(store) or ("Keep planning with the saved household. If the owner wants store "
+                                                      "features, ask which retailer to use or whether to continue without one.")
+                    result["store_readiness"] = {"selected_store": store, "connection": connection,
+                                                 "shopping": "owner_handoff" if connection == "unverified" else "shopping_list",
+                                                 "next": guidance}
+                    if isinstance(guide, dict):
+                        guide["store_connections_on_duet"] = guides
+                    if operation == "setup":
+                        result["next"] = " ".join(filter(None, ("For retailer steps, use store_readiness.next.", result.get("next"))))
                 else:
+                    if isinstance(guide, dict) and (operation == "setup" or result.get("configuration_required")):
+                        guide["oda_on_this_dot"] = ODA_CONNECTION_GUIDE
+                        guide["store_connections_on_this_dot"] = STORE_GUIDES.copy()
                     result["store_readiness"] = store_readiness(setup, oda_status, mathem_status,
                                                                oda_recipes_enabled=state["profile"]["recipes"]["sources"]["oda"])
                 if not duet and result["store_readiness"]["connection_check"].get("pairing") == "busy" and "guide" in result:
@@ -834,14 +837,14 @@ def execute(options):
                 guides = {"dots": str(SOURCE / "docs/dots.md"), "reference": str(SOURCE / "docs/reference.md"),
                           "maintenance": str(SOURCE / "docs/maintenance.md"), "runtime": str(SOURCE / "docs/runtime.md")}
                 if duet:
-                    from duet_store import capabilities
+                    from duet_store import capabilities, setup_guides
 
                     guides.pop("dots")
                     guides["duet"] = str(SOURCE / "docs/duet.md")
                     return {"ok": True, "provider": "none", "household": settings["household"], "build": build,
                             "operations": sorted(DUET_TOOLS), "products_actions": ["record_ingredients"],
                             "recipe_delivery_actions": sorted(DUET_DELIVERY), "schedule_actions": ["show"],
-                            "store_connections": DUET_STORE_GUIDES, "retailers": capabilities(), "guides": guides,
+                            "store_connections": setup_guides(), "retailers": capabilities(), "guides": guides,
                             "skill": str(SOURCE / "skill/SKILL.md")}, 0
                 if plugin is not None:
                     from hosted_oda import TOOLS as ODA_TOOLS

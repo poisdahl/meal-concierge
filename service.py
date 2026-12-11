@@ -1141,7 +1141,9 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                     # retailer answer (including "none") settles this question.
                     setup["store_choice_pending"] = True
                     return {"configured": False, "setup": deepcopy(setup), **self._setup_question(state)}
-                elif keep_current and setup["status"] != "complete":
+                # A Duet planning project can finish preferences before its owner picks a retailer.
+                elif (keep_current and setup["status"] != "complete"
+                      and request.get("_keep_store_unselected") is not True):
                     setup.setdefault("store_choice", "none")
             current = self._setup_summary(state)
             if setup["status"] == "complete" and canonical(current) == canonical(before):

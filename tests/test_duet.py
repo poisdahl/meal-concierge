@@ -14,16 +14,99 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core import initial_state
+from core import StateStore, initial_state
 import duet
 import duet_checkpoints as checkpoints
 import duet_store
 import foreground
 from install import write_json
 from recipes import RecipeStore
+from service import Application
 
 
 BUILD = {"source_commit": "a" * 40, "source_sha256": "b" * 64, "release_tag": None}
+
+
+class FirstRunSetup(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.receipts = foreground.receipt_directory(self.home, create=True)
+
+    def application(self):
+        return Application(StateStore(self.home, {"household": "Synthetic kitchen", "provider": "none"}), None, None)
+
+    def call(self, operation, action=None, **settings):
+        request = {"operation": operation, **({"action": action} if action else {}), **settings}
+        response, code = foreground.call(self.receipts, str(uuid.uuid4()), request, {}, self.application, BUILD, duet=True)
+        self.assertEqual(code, 0, response)
+        return response["result"]
+
+    def choose(self, store):
+        return self.call("setup", "apply", keep_current=False, changes={"store_choice": store})
+
+    def test_keeping_preferences_leaves_an_unanswered_store_choice_open(self):
+        initial = self.call("setup", "show")
+        self.assertIsNone(initial["current"]["store_choice"])
+        self.assertIn("connect a grocery store?", initial["question"])
+        preferences = self.call("setup", "apply", keep_current=True)
+        self.assertTrue(preferences["configured"])
+        self.assertEqual(preferences["store_readiness"]["connection"], "not_selected")
+        self.assertNotIn("store_choice", preferences["setup"])
+
+        skipped = self.choose("none")
+        self.assertTrue(skipped["configured"])
+        self.assertEqual(skipped["setup"]["reviewed_at"], preferences["setup"]["reviewed_at"])
+        self.assertEqual(skipped["store_readiness"]["connection"], "skipped")
+        self.assertEqual(skipped["store_readiness"]["shopping"], "shopping_list")
+        self.assertNotIn("https://", skipped["store_readiness"]["next"])
+
+    def test_selected_retailer_guides_setup_and_survives_a_store_switch(self):
+        oda = self.choose("oda")
+        self.assertTrue(oda["configuration_required"])
+        self.assertIn("Keep these settings or change them", oda["question"])
+        self.assertIn("store_readiness.next", oda["next"])
+        selected = oda["store_readiness"]["next"]
+        self.assertEqual(selected, oda["guide"]["store_connections_on_duet"]["oda"])
+        self.assertIn("https://oda.com/mcp", selected)
+        self.assertIn("Customize → Connectors → Discover", selected)
+        self.assertIn("duet store-result", selected)
+        self.assertIn("Return control", selected)
+        self.assertNotIn("cart", selected)
+
+        configured = self.call("setup", "apply", keep_current=False, changes={"people": 3, "portions": 4})
+        self.assertEqual(configured["store_readiness"]["selected_store"], "oda")
+        for store, fragments in {
+            "mathem": ("https://www.mathem.se/mcp", "https://www.mathem.se/se/", "product_search", "Return control"),
+            "meny": ("no MCP connector", "https://meny.no/", "Trumf sign-in", "Return control"),
+        }.items():
+            with self.subTest(store=store):
+                switched = self.choose(store)
+                self.assertTrue(switched["configured"])
+                self.assertEqual((switched["current"]["people"], switched["current"]["portions"]), (3, 4))
+                self.assertEqual(switched["setup"]["reviewed_at"], configured["setup"]["reviewed_at"])
+                readiness = self.call("setup", "show")["store_readiness"]
+                self.assertEqual(self.call("status")["store_readiness"], readiness)
+                self.assertEqual(readiness["selected_store"], store)
+                self.assertEqual(readiness["connection"], "unverified")
+                for fragment in fragments:
+                    self.assertIn(fragment, readiness["next"])
+
+    def test_unavailable_connector_gives_setup_steps_and_keeps_the_choice(self):
+        self.choose("oda")
+        request_id = str(uuid.uuid4())
+        request = {"provider": "oda", "operation": "catalog", "action": "products",
+                   "transport": "connector", "query": "havregryn", "limit": 3}
+        started, code = foreground.duet_store_command(self.receipts, request_id, request, "store", self.application, BUILD)
+        self.assertEqual(code, 0)
+        unavailable, code = foreground.duet_store_command(
+            self.receipts, request_id, reply(started["read"], unavailable=True), "store-result", self.application, BUILD,
+        )
+        self.assertEqual((unavailable["status"], code), ("store_read_unavailable", 1))
+        self.assertIn("https://oda.com/mcp", unavailable["next"])
+        self.assertIn("public catalog browsing", unavailable["next"])
+        replay, code = foreground.receipt_view(foreground.read_receipt(self.receipts, request_id), request_id)
+        self.assertEqual((replay["status"], replay["next"], code), (unavailable["status"], unavailable["next"], 1))
+        self.assertEqual(self.call("setup", "show")["current"]["store_choice"], "oda")
 
 
 class Checkpoints(unittest.TestCase):
