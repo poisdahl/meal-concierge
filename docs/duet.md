@@ -77,9 +77,10 @@ request=$(python3 -c 'import uuid; print(uuid.uuid4())')
 printf '%s\n' '{"operation":"setup","action":"apply","keep_current":true}' | duet call "$request"
 ```
 
-Use the selected `store_readiness.next` from `setup` or `status` to guide the
-owner in their language. For Oda and Mathem, reuse the official connector or
-[help the owner connect it](#connect-oda-or-mathem-in-claude) and run the
+Use the selected `store_readiness.next` from `setup` or `status` to choose the
+step to present. Show the matching `owner_steps` directions in the owner's
+language, keeping the URL and button labels. For Oda and Mathem, reuse the
+official connector or [help the owner connect it](#connect-oda-or-mathem-in-claude) and run the
 read-only catalog check when they want connector access. MENY can start with
 public product pages. Use [private browser sign-in](#sign-in-to-the-retailer-in-duets-cloud-browser)
 only when the owner requests a step that needs the website account. Keep the
@@ -162,8 +163,9 @@ Claude-hosted connector for MCP and the cloud browser for retailer pages.
 ### Connect Oda or Mathem in Claude
 
 1. First check the current task for the official connector. If it needs to be
-   connected, open **Customize → Connectors → Discover** in the Claude account
-   you use for Duet. Find **Oda** or **Mathem**, open the official entry and
+   connected, open [Claude Connectors](https://claude.ai/customize/connectors)
+   in the Claude account you use for Duet, then choose **Discover**. Find
+   **Oda** or **Mathem**, open the official entry and
    choose **Connect**. Check the endpoint against the retailer's guide before
    approving access. [Claude connector directory](https://support.claude.com/en/articles/14328846-browse-skills-connectors-and-plugins-in-one-directory)
 2. Sign in and review access on the retailer's private OAuth page. Back in

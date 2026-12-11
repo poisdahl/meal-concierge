@@ -18,21 +18,24 @@ first-time setup, offer Oda, Mathem, MENY or planning without a store. Save an
 explicit choice with `setup apply` and `changes.store_choice`. Review other
 household preferences separately. Reviewing or keeping preferences leaves an
 unanswered store choice open. Show only the relevant part of
-`store_readiness.next` in the user's language. With a skipped or unavailable
-store connection, continue planning in the same household.
+`store_readiness.owner_steps` in the user's language, keeping its exact URL
+and button labels. `store_readiness.next` describes when to use each step.
+With a skipped or unavailable store connection, continue planning in the
+same household.
 
 For Oda or Mathem, reuse a callable official connector in this Duet task.
-If it needs connection, tell the owner how to open **Customize → Connectors →
-Discover**, find the retailer and select **Connect**, and approve access on
-the retailer's private OAuth page. If the current task lacks the connected
+If it needs connection, present `owner_steps.connect_mcp` with the official
+Claude Connectors link, **Discover** and **Connect** labels, and private OAuth
+step. If the current task lacks the connected
 tools, reopen the saved checkpoint in the same private project in a fresh
 task. Use a read-only catalog frame for the first check.
 [Connect Oda or Mathem](../../docs/duet.md#connect-oda-or-mathem-in-claude)
 
 Use MENY's public catalog for browsing. For a requested account step, reuse
 the original signed-in shop in Duet's cloud browser. If sign-in is needed,
-ask the owner to use Duet's secure form or **Take control** of that exact tab
-and **Return control** after signing in. Check the same tab before continuing.
+present `owner_steps.browser_sign_in`, including Duet's secure form or
+**Take control** of that exact tab and **Return control** after signing in.
+Check the same tab before continuing.
 Keep credentials and codes in the private sign-in surface.
 [Sign in to the retailer in Duet](../../docs/duet.md#sign-in-to-the-retailer-in-duets-cloud-browser)
 

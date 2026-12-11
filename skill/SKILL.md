@@ -23,8 +23,9 @@ store-bound household, guide the owner through
 that store's private sign-in when needed. On a Dot use the selected store's
 entry in the foreground guide. On a managed installation use the first-store
 connection in the host's installation guide. In Duet, use `store_readiness.next`
-from `setup` or `status` to explain the relevant connector or cloud-browser
-sign-in step in the owner's language. Follow the [Duet setup steps](references/duet.md#first-use-and-retailer-setup).
+from `setup` or `status` to choose the relevant stage. Give the owner its
+`owner_steps` instructions in their language, keeping the exact URL and
+control labels. Follow the [Duet setup steps](references/duet.md#first-use-and-retailer-setup).
 Verify an actual current-task catalog read before reporting connector access.
 Ask for private website sign-in only when the requested step needs it.
 Check the shopping route and payment requirements when the owner

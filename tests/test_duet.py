@@ -58,6 +58,7 @@ class FirstRunSetup(unittest.TestCase):
         self.assertEqual(skipped["setup"]["reviewed_at"], preferences["setup"]["reviewed_at"])
         self.assertEqual(skipped["store_readiness"]["connection"], "skipped")
         self.assertEqual(skipped["store_readiness"]["shopping"], "shopping_list")
+        self.assertEqual(skipped["store_readiness"]["owner_steps"], {})
         self.assertNotIn("https://", skipped["store_readiness"]["next"])
 
     def test_custom_preferences_can_finish_before_choosing_a_store(self):
@@ -84,10 +85,15 @@ class FirstRunSetup(unittest.TestCase):
         selected = oda["store_readiness"]["next"]
         self.assertEqual(selected, oda["guide"]["store_connections_on_duet"]["oda"])
         self.assertIn("https://oda.com/mcp", selected)
-        self.assertIn("Customize → Connectors → Discover", selected)
+        self.assertIn("https://claude.ai/customize/connectors", selected)
         self.assertIn("duet store-result", selected)
         self.assertIn("Return control", selected)
         self.assertNotIn("cart", selected)
+        steps = oda["store_readiness"]["owner_steps"]
+        self.assertIn("https://claude.ai/customize/connectors", steps["connect_mcp"])
+        self.assertIn("Discover", steps["connect_mcp"])
+        self.assertIn("select Connect", steps["connect_mcp"])
+        self.assertIn("Return control", steps["browser_sign_in"])
 
         configured = self.call("setup", "apply", keep_current=False, changes={"people": 3, "portions": 4})
         self.assertEqual(configured["store_readiness"]["selected_store"], "oda")
@@ -104,6 +110,7 @@ class FirstRunSetup(unittest.TestCase):
                 self.assertEqual(self.call("status")["store_readiness"], readiness)
                 self.assertEqual(readiness["selected_store"], store)
                 self.assertEqual(readiness["connection"], "unverified")
+                self.assertEqual("connect_mcp" in readiness["owner_steps"], store == "mathem")
                 for fragment in fragments:
                     self.assertIn(fragment, readiness["next"])
 

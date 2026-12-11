@@ -506,7 +506,7 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                 setup = result.get("setup") or state["setup"]
                 guide = result.get("guide")
                 if duet:
-                    from duet_store import setup_guides
+                    from duet_store import owner_setup_steps, setup_guides
 
                     guides = setup_guides()
                     store = setup.get("store_choice")
@@ -515,6 +515,7 @@ def call(directory, identifier, request, outputs, make_application, build, *, re
                                                       "features, ask which retailer to use or whether to continue without one.")
                     result["store_readiness"] = {"selected_store": store, "connection": connection,
                                                  "shopping": "owner_handoff" if connection == "unverified" else "shopping_list",
+                                                 "owner_steps": owner_setup_steps(store),
                                                  "next": guidance}
                     if isinstance(guide, dict):
                         guide["store_connections_on_duet"] = guides
