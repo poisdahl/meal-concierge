@@ -153,6 +153,13 @@ def _page(value, request):
             row['sources'] = row['sources'][:20]
     result.update(items=rows, total_items=len(value['items']), offset=offset,
                   next_offset=offset + limit if offset + limit < len(value['items']) else None)
+    labels = {
+        'nb': ('Endret, sjekk på nytt', 'Må avklares', 'Ekstra'),
+        'sv': ('Ändrad, kontrollera igen', 'Behöver granskas', 'Extra'),
+        'en': ('Changed, recheck', 'Needs review', 'Extra'),
+    }
+    locale = language.split('-')[0]
+    changed, unresolved, extra = labels.get('nb' if locale in {'no', 'nn'} else locale, labels['en'])
     lines = []
     for row in rows:
         measure = display_amount(row.get('quantity'), row.get('unit'), language)
@@ -160,7 +167,13 @@ def _page(value, request):
             row['display_amount'] = measure
         elif row.get('quantity') is None and row.get('unit'):
             measure = str(row['unit'])
-        lines.append(f"[{'x' if row['checked'] else ' '}] {row['item']}" + (f' — {measure}' if measure else ''))
+        markers = []
+        if row['check_needs_review']:
+            markers.append(changed)
+        if row['kind'] in {'unresolved', 'extra'}:
+            markers.append(unresolved if row['kind'] == 'unresolved' else extra)
+        label = f"[{'x' if row['checked'] else ' '}] {row['item']}"
+        lines.append(' — '.join([label, *([measure] if measure else []), *markers]))
     result['text'] = '\n'.join(lines)
     result['display_language'] = language
     return result

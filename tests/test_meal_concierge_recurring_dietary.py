@@ -292,6 +292,125 @@ class RecurringDietaryTests(unittest.TestCase):
         self.assertTrue(revised['summary']['dietary_assessment']['findings'][0]['blocked'])
         self.assertEqual(self.browser.checkout_clicks, 0)
 
+    def test_enrichment_retains_original_search_on_second_detail_read(self):
+        from dietary_assessment import retail_evidence, assess
+        product = {'name': 'Original', 'dietary_evidence': {'allergens': ['milk']}}
+        for label in ('soy', 'egg'):
+            product['dietary_evidence'] = retail_evidence(product, {'allergens': [label]})
+            observed = assess({'rules': [{'term': 'milk', 'kind': 'allergy'}]}, product)
+            self.assertTrue(observed[0]['blocked'])
+
+    def test_large_review_is_readable_through_rpc_with_exact_evidence_and_gate(self):
+        import json
+        from service import Server, MAX_REQUEST
+        names = 'egg milk peanut sesame walnut soy shrimp cashew'.split()
+        self.profile(diet={'rules': [{'kind': 'allergy', 'term': name} for name in names]})
+        self.provider.cart.update(items=[dict(product_id=i, quantity=1, price=1.0, name=f'Crisps {i}')
+                                         for i in range(1, 49)], count=48, subtotal=48.0)
+        ingredients = ('Potato, salt, corn starch, sunflower oil, ' * 200)[:5500]
+        self.provider.evidence = {'ingredients': ingredients}
+        ordinary = self.provider.call
+        def fetch(tool, arguments, **kwargs):
+            if tool == 'product_search':
+                self.provider.product_id = int(arguments['queries'][0].split()[-1])
+            return ordinary(tool, arguments, **kwargs)
+        self.provider.call = fetch
+        connection = mock.MagicMock()
+        connection.recv.return_value = b'{"operation":"checkout","action":"prepare"}\n'
+        with mock.patch('service.peer_uid', return_value=1):
+            Server(Path(self.temp.name), 1, 1, self.app)._serve(connection)
+        wire = connection.sendall.call_args.args[0]
+        response = json.loads(wire)
+        self.assertTrue(response['ok'], response.get('error'))
+        self.assertLess(len(wire), 45000)
+        prepared = response['result']
+        token = prepared['confirmation_id']
+        overview = prepared['summary']['dietary_assessment']
+        self.assertTrue(overview['findings_paged'])
+        self.assertEqual(overview['finding_count'], 384)
+        self.assertNotIn('assessment_digest', overview)
+        full = self.store.read()['pending_checkout']['dietary_assessment']
+        self.assertGreater(len(json.dumps(full)), MAX_REQUEST)
+        blocked = self.call('confirm', confirmation_id=token)
+        self.assertTrue(blocked['dietary_review_required'])
+        self.assertEqual(blocked['findings_overview']['finding_count'], 384)
+        with self.assertRaises(HouseholdError):
+            self.call('review_findings', confirmation_id=token, offset=383)
+        offset, rows = 0, []
+        continuation = overview['next_action']
+        while offset is not None:
+            page = self.app.handle(continuation)
+            if offset == 0:
+                with self.assertRaises(HouseholdError):
+                    self.app.handle({**page['next_action'], 'offset': 383})
+            continuation = page.get('next_action')
+            self.assertLess(len(json.dumps(page)), 45000)
+            for row in page['findings']:
+                row['evidence'] = page['evidence'][row.pop('evidence_ref')]
+                rows.append(row)
+            offset = page['next_offset']
+            self.assertEqual('assessment_digest' in page, offset is None)
+        self.assertEqual(rows, full['findings'])
+        self.assertEqual(page['assessment_digest'], full['assessment_digest'])
+        for supplied in ({'confirmation_id': 'other'}, {'confirmation_id': token, 'limit': True},
+                         {'confirmation_id': token, 'offset': 384}):
+            with self.assertRaises(HouseholdError):
+                self.call('review_findings', **supplied)
+        self.assertEqual(self.browser.checkout_clicks, 0)
+
+    def test_large_single_finding_and_recovery_are_readable_without_skipping_evidence(self):
+        import json
+        from agent_views import checkout_findings_page, checkout_view
+        from dietary_assessment import assess, digest
+        finding = assess({'rules': [{'kind': 'allergy', 'term': 'egg'}]},
+            {'name': 'Food', 'dietary_evidence': {'ingredients': '豆' * 8000}})[0]
+        assessment = {'findings': [finding], 'assessment_digest': digest([finding])}
+        child = {'confirmation_id': 'child', 'dietary_assessment': assessment}
+        pending = {'confirmation_id': 'parent', 'recovery': child}
+        original = {'confirmation_id': 'child', 'payload': {'summary': {'dietary_assessment': assessment},
+                    'findings': [finding], 'message': 'Exact delivery text'}}
+        response = checkout_view(original)
+        self.assertEqual(response['payload']['message'], 'Exact delivery text')
+        self.assertLess(len(json.dumps(response)), 45000)
+        request = response['payload']['findings_overview']['next_action']
+        fragments = []
+        while request:
+            page = checkout_findings_page(pending, request)
+            self.assertLess(len(json.dumps(page)), 45000)
+            fragments.append(page['finding_fragment'])
+            request = page.get('next_action')
+            self.assertEqual('assessment_digest' in page, not request)
+        self.assertGreater(len(fragments), 1)
+        self.assertEqual(json.loads(''.join(fragments)), finding)
+        self.assertEqual(original['payload']['findings'], [finding])
+
+    def test_detail_cannot_erase_changed_search_exclusion_at_confirm(self):
+        self.profile(diet={'rules': [{'kind': 'allergy', 'term': 'milk'}]})
+        self.provider.evidence = {'allergens': ['Soy'], 'allergen_free_from': ['milk']}
+        self.provider.detail_html = '<div>Ingredienser</div><div>salt</div><div>Allergener</div><div>Soy</div><div>Produksjonsland</div>'
+        prepared = self.call('prepare')
+        assessment = prepared['summary']['dietary_assessment']
+        self.assertFalse(assessment['findings'][0]['blocked'])
+        self.provider.evidence['allergens'] = ['milk']
+        revised = self.call('confirm', confirmation_id=prepared['confirmation_id'],
+                            dietary_review_digest=assessment['assessment_digest'])
+        self.assertTrue(revised['reprepared'])
+        finding = revised['summary']['dietary_assessment']['findings'][0]
+        self.assertTrue(finding['blocked'])
+        self.assertEqual(finding['evidence']['search_observation']['allergens'], ['milk'])
+        self.assertEqual(self.browser.checkout_clicks, 0)
+
+    def test_cart_name_and_literal_peanut_plurals_survive_search_and_detail(self):
+        self.profile(diet={'rules': [{'kind': 'allergy', 'term': 'milk'}, {'kind': 'never_buy', 'term': 'peanut'}]})
+        self.provider.cart['items'][0]['name'] = 'Milk chocolate'
+        self.provider.detail_html = '<div>Ingredienser</div><div>salt</div><div>Allergener</div><div>Peanuts</div><div>Produksjonsland</div>'
+        review = self.call('prepare')
+        findings = review['summary']['dietary_assessment']['findings']
+        self.assertEqual({f['term'] for f in findings if f['blocked']}, {'milk', 'peanut'})
+        self.assertEqual(findings[0]['evidence']['cart_name'], 'Milk chocolate')
+        self.assertFalse(self.call('confirm', confirmation_id=review['confirmation_id'])['confirmed'])
+        self.assertEqual(self.browser.checkout_clicks, 0)
+
     def test_mixed_schedule_and_override_accounting(self):
         plan = self.batch()
         with self.assertRaisesRegex(HouseholdError, 'consumption must match'):

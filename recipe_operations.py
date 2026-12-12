@@ -3414,6 +3414,14 @@ class RecipeOperations:
 
     def _recipes(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action", "search")
+        if action in {"web_read", "import"}:
+            if type(request.get("web_discovery", False)) is not bool:
+                raise RecipeError("web_discovery must be true or false")
+            # A scoped search result cannot silently turn into a manual URL.
+            if request.get("search_context") is not None:
+                if request.get("web_discovery") is False:
+                    raise RecipeError("a search_context requires web_discovery=true")
+                request = {**request, "web_discovery": True}
         if action == "oda_candidates":
             linked = getattr(self, "planning_recipe_source", None)
             if not linked or not linked.enabled:

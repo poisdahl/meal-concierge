@@ -55,7 +55,28 @@ def prepare_recipe_media(menu_snapshot: Mapping[str, Any], assets: RecipeAssets,
     return result
 
 
-class _ReadableHTML(HTMLParser):
+class _RecipeLists(HTMLParser):
+    """Preserve ordered methods and unordered ingredient lists across delivery formats."""
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.lists = []
+
+    def _list_start(self, tag):
+        if tag in {"ol", "ul"}:
+            self.lists.append(0 if tag == "ol" else None)
+
+    def _list_end(self, tag):
+        if tag in {"ol", "ul"} and self.lists:
+            self.lists.pop()
+
+    def _marker(self):
+        if self.lists and self.lists[-1] is not None:
+            self.lists[-1] += 1
+            return f"{self.lists[-1]}. "
+        return "• "
+
+
+class _ReadableHTML(_RecipeLists):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.parts = []
@@ -67,10 +88,11 @@ class _ReadableHTML(HTMLParser):
             self.skip += 1
         if self.skip:
             return
+        self._list_start(tag)
         if tag in {"p", "h1", "h2", "h3", "li", "br", "section"}:
             self.parts.append("\n")
         if tag == "li":
-            self.parts.append("• ")
+            self.parts.append(self._marker())
         if tag == "a":
             self.links.append(dict(attrs).get("href", ""))
 
@@ -80,6 +102,7 @@ class _ReadableHTML(HTMLParser):
             return
         if self.skip:
             return
+        self._list_end(tag)
         if tag == "a" and self.links:
             href = self.links.pop()
             if href:

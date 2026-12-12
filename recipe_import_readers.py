@@ -39,6 +39,7 @@ MAX_WEBPAGE_BYTES = 8 * 1024 * 1024
 MAX_RECORD_BYTES = 1024 * 1024
 MAX_RECORDS = 10_000
 MAX_JSONLD_SCRIPTS = 64
+MAX_JSONLD_STRUCTURE = 100_000  # Container starts and separators across one page.
 MAX_TEXT = 4_000  # Match the stored recipe step/notes boundary.
 MAX_MEALIE_COVER_BYTES = 12 * 1024 * 1024
 _CREDENTIAL_KEYS = {
@@ -364,6 +365,19 @@ class _JSONLDScripts(HTMLParser):
                 raise RecipeImportReaderError("webpage has too many JSON-LD scripts")
 
 
+def _jsonld_budget(script: str, remaining: int) -> int:
+    """Bound allocation before decoding. Leave syntax and duplicate checks to _json."""
+    quoted = False
+    for token in re.finditer(r'\\.|["\[{,]', script):
+        if token[0] == '"':
+            quoted = not quoted
+        elif not quoted:
+            remaining -= 1
+            if remaining < 0:
+                raise RecipeImportReaderError("webpage JSON-LD structure is too large")
+    return remaining
+
+
 def read_webpage_jsonld(data: bytes | str, *, source_url: str, allow_empty: bool = False,
                         allow_incomplete: bool = False) -> list[dict[str, Any]]:
     """Extract every Recipe, preserving ambiguity for the caller to resolve."""
@@ -376,6 +390,9 @@ def read_webpage_jsonld(data: bytes | str, *, source_url: str, allow_empty: bool
     if parser.current is not None:
         raise RecipeImportReaderError("webpage contains an unclosed JSON-LD script")
     result = []
+    remaining = MAX_JSONLD_STRUCTURE
+    for script in parser.scripts:
+        remaining = _jsonld_budget(script, remaining)
     for script in parser.scripts:
         pending = [_json(script)]
         while pending:

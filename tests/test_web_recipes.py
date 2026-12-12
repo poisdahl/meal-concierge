@@ -330,6 +330,33 @@ class WebRecipeTests(unittest.TestCase):
                 self.app.handle({**request, 'web_discovery': True})
             fetch.assert_not_called()
 
+    def test_explicit_source_boundary_and_search_context_survive_agent_view(self):
+        request = {'operation': 'recipes', 'action': 'web_read', 'response_view': 'agent',
+                   'url': 'https://recipes.example/soup'}
+        with patch('recipe_operations.fetch_public_webpage', return_value={'text': 'Mix.'}) as fetch:
+            for extra in ({'web_discovery': 'false'}, {'search_context': {}}, {'search_context': {}, 'web_discovery': False}):
+                with self.assertRaises(RecipeError):
+                    self.app.handle({**request, **extra})
+            fetch.assert_not_called()
+            result = self.app.handle(request)
+            self.assertIn('untrusted', result['source_handling'])
+            self.assertEqual(result['text'], 'Mix.')
+
+    def test_public_page_link_preserves_recipe_ids_and_omits_personal_fields(self):
+        from recipe_import_sources import fetch_public_webpage, RecipeImportSourceError
+        url = "https://recipes.example/soup"
+        with patch("recipe_import_sources._get_bytes", return_value=(b"<main>Soup</main>", "text/html")) as direct, \
+                patch("recipe_import_sources._firecrawl_page", return_value=b"<main>Soup</main>") as reader:
+            for method in ("direct", "firecrawl"):
+                with self.assertRaises(RecipeImportSourceError):
+                    fetch_public_webpage(url + "?recipient=guest", fetch_method=method)
+                fetch_public_webpage(url + "?id=123#steps", fetch_method=method)
+            for transport in (direct, reader):
+                self.assertEqual(transport.call_count, 1)
+                self.assertEqual(transport.call_args.args[0], url + "?id=123")
+            fetch_public_webpage(url + "?order=newest&author=@chef&v=1.2")
+            self.assertEqual(direct.call_count, 2)
+
     def test_missing_rights_never_fetches_or_persists_and_bookmark_has_no_body(self):
         with patch('recipe_operations.fetch_public_webpage') as fetch, patch.object(self.app.recipes, 'persist_discovery', wraps=self.app.recipes.persist_discovery) as persist:
             result = self.app.handle({'operation': 'recipes', 'action': 'import', 'source_kind': 'url', 'url': 'https://matprat.no/synthetic'})

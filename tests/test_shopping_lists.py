@@ -57,6 +57,9 @@ class ShoppingListTests(unittest.TestCase):
         changed = self.get()
         self.assertFalse(changed['items'][0]['checked'])
         self.assertTrue(changed['items'][0]['check_needs_review'])
+        self.assertIn('Endret, sjekk på nytt', changed['text'])
+        self.assertIn('Kaffe — Ekstra', changed['text'])
+        self.assertIn('Changed, recheck', self.app.handle({'operation':'shopping_list','language':'en'})['text'])
         self.assertEqual(changed['items'][1]['item'], 'Kaffe')
         with self.assertRaisesRegex(HouseholdError,'changed'):
             self.update(checked, checked_items={changed['items'][0]['id']:True})
@@ -101,6 +104,7 @@ class ShoppingListTests(unittest.TestCase):
         with self.store.locked() as state:
             state['menu']['dishes'][0]['shopping_requirements'].append({'item':'Pepper','unit':'etter smak','scalable':False})
         listing = self.get()
+        self.assertIn('Må avklares', listing['text'])
         self.assertTrue(any(row['kind']=='unresolved' and row['item']=='Pepper' for row in listing['items']))
         self.update(listing,extra_items=[{'id':'paper','item':'Papir'}])
         with self.store.locked() as state:

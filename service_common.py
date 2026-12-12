@@ -120,8 +120,16 @@ def scheduled_occurrence(schedule: Mapping[str, Any], current: datetime) -> str:
     if weekday is None or clock is None:
         raise HouseholdError("schedule weekday or time is invalid")
     local = current.astimezone(zone)
-    due = local.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
-    if local.weekday() != weekday or local < due or local >= due + timedelta(minutes=30):
+    # Anchor the key to the scheduled local date, even just after midnight.
+    # Count elapsed minutes in UTC. Each real occurrence of a repeated clock
+    # time shares one weekly key. A missing spring-forward time never fires.
+    day = local.date() - timedelta(days=(local.weekday() - weekday) % 7)
+    due = datetime(day.year, day.month, day.day, int(clock[1]), int(clock[2]), tzinfo=zone)
+    def admitted(fold):
+        instant = due.replace(fold=fold).astimezone(timezone.utc)
+        return (instant.astimezone(zone) == due
+                and timedelta(0) <= current.astimezone(timezone.utc) - instant < timedelta(minutes=30))
+    if not any(admitted(fold) for fold in (0, 1)):
         raise HouseholdError("auto-checkout is not in its configured 30-minute schedule window")
     iso = due.isocalendar()
     return f"{iso.year}-W{iso.week:02d}"
@@ -535,6 +543,11 @@ def menu_email_html(menu: Mapping[str, Any], *, test: bool = False, image_cids: 
                 omission_warnings.extend(omissions)
             if menu.get("output_language"):
                 recipe = display_recipe(recipe, menu["output_language"])
+            content_language = (recipe.get("presentation") or {}).get("resolved_language") or recipe.get("language")
+            lang = ""
+            if (isinstance(content_language, str) and re.fullmatch(r"[a-z]{2,3}(?:-[A-Z]{2})?", content_language)
+                    and content_language.split("-")[0] not in ({"en"} if english else {"no", "nb"})):
+                lang = f' lang="{content_language}"'
             batch_storage, batch_reheating = batch_guidance(batch) if batch else ('', '')
             portions_text = f"{format_portions(recipe['portions'])}{tr(' porsjoner', ' servings')}" if recipe.get("portions") else tr('Antall personporsjoner er ukjent', 'Number of servings is unknown')
             if recipe.get("original_batch"):
@@ -567,19 +580,19 @@ def menu_email_html(menu: Mapping[str, Any], *, test: bool = False, image_cids: 
                         current_yield += tr(' (anslag)', ' (estimate)')
             parts.extend([
                 '<section class="recipe"><div style="border-top:2px solid #d7e4df;padding-top:20px;margin-top:28px">',
-                f"<h2 style=\"font-size:24px;line-height:1.3;color:#173f35\">{escape(recipe.get('name'))}</h2>",
+                f"<h2{lang} style=\"font-size:24px;line-height:1.3;color:#173f35\">{escape(recipe.get('name'))}</h2>",
                 source(recipe),
                 cover(recipe),
                 f"<p><strong>{escape(cooking_label)}</strong></p>" if cooking_label else "",
                 f"<p>{escape(portions_text)}</p>",
                 f"<p>{tr('Utbytte for disse porsjonene:', 'Yield for these servings:')} {escape(current_yield)}</p>" if current_yield else "",
                 f"<p>{tr('Kildens utbytte:', 'Source yield:')} {escape(source_yield['original_text'])}</p>" if source_yield.get("original_text") else "",
-                tr('<h3>Ingredienser</h3><ul>', '<h3>Ingredients</h3><ul>') if (recipe.get("rights") or {}).get("storage") != "link_only" else "",
+                tr('<h3>Ingredienser</h3>', '<h3>Ingredients</h3>') + f'<ul{lang}>' if (recipe.get("rights") or {}).get("storage") != "link_only" else "",
                 ingredients(recipe.get("ingredients")) if (recipe.get("rights") or {}).get("storage") != "link_only" else "",
-                tr('</ul><h3>Fremgangsmåte</h3><ol>', '</ul><h3>Method</h3><ol>') if (recipe.get("rights") or {}).get("storage") != "link_only" else "",
+                tr('</ul><h3>Fremgangsmåte</h3>', '</ul><h3>Method</h3>') + f'<ol{lang}>' if (recipe.get("rights") or {}).get("storage") != "link_only" else "",
                 steps(recipe.get("steps")) if (recipe.get("rights") or {}).get("storage") != "link_only" else "",
                 "</ol>" if (recipe.get("rights") or {}).get("storage") != "link_only" else "",
-                f"<p>{escape(recipe.get('notes')).replace(chr(10), '<br>')}</p>" if recipe.get("notes") else "",
+                f"<p{lang}>{escape(recipe.get('notes')).replace(chr(10), '<br>')}</p>" if recipe.get("notes") else "",
                 *(f"<p>{escape(notice)}</p>" for notice in omissions),
                 f"<p><strong>{tr('Oppbevaring for denne ukens batch:', 'Storage for this batch:')}</strong> {escape(batch_storage)}</p>" if batch_storage else
                 f"<p><strong>{tr('Lagring:', 'Storage:')}</strong> {escape(recipe.get('storage'))}</p>" if recipe.get("storage") else "",
@@ -610,7 +623,8 @@ def delivery_matches(
     if weekday and start_at.weekday() != SCHEDULE_WEEKDAYS.get(weekday):
         return False
     latest = str(preference.get("latest_end") or "")
-    if latest and end_at.strftime("%H:%M") > latest:
+    if latest and (end_at.date() != start_at.date()
+                   or end_at.strftime("%H:%M:%S.%f") > latest + ":00.000000"):
         return False
     return True
 

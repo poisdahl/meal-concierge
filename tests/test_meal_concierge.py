@@ -11120,6 +11120,93 @@ class FlowTests(unittest.TestCase):
                 self.assertIn("original MENY checkout or receipt", result["next"])
                 self.assertEqual(store.read()["pending_checkout"], prior)
 
+    def _meny_timeout(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = StateStore(Path(temp.name), {**CONFIG, "provider": "meny"})
+        shop = FakeMeny()
+        app = Application(store, shop, self.browser)
+        started = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
+        clock = mock.patch("service.now", return_value=started)
+        tick = clock.start()
+        self.addCleanup(clock.stop)
+        request = {"operation": "checkout"}
+        token = app.handle({**request, "action": "prepare"})["confirmation_id"]
+        app.handle({**request, "action": "confirm", "confirmation_id": token})
+        tick.return_value = started + timedelta(minutes=12)
+        return app, shop, {**request, "action": "reconcile", "confirmation_id": token}
+
+    def test_meny_still_sent_needs_one_explicit_retry_and_fresh_confirmation(self):
+        app, shop, request = self._meny_timeout()
+        shop.payment_waiting = True
+        held = app.handle({**request, "meny_retry_authorized": True})
+        self.assertFalse(held["retry_allowed"])
+        self.assertTrue(held["owner_retry_available"])
+        self.assertFalse(held["expired"])
+        shop.payment_waiting = False  # The history read navigated away.
+        app = Application(app.store, shop, self.browser)
+        self.assertTrue(app.handle(request)["owner_retry_available"])
+        for bad in ({"meny_retry_authorized": "yes"}, {"meny_retry_authorized": True, "confirmation_id": "other"},
+                    {"meny_retry_authorized": True, "confirmation_id": None}):
+            with self.assertRaises(HouseholdError):
+                app.handle({**request, **bad})
+        allowed = app.handle({**request, "meny_retry_authorized": True})
+        self.assertTrue(allowed["retry_allowed"])
+        self.assertEqual(allowed["payment_outcome"], "unknown")
+        self.assertFalse(app.handle({**request, "meny_retry_authorized": True})["retry_allowed"])
+        self.assertFalse(app.handle({**request, "action": "confirm"})["retry_allowed"])
+        self.assertEqual(shop.checkout_clicks, 1)
+        fresh = app.handle({"operation": "checkout", "action": "prepare"})
+        self.assertNotEqual(request["confirmation_id"], fresh["confirmation_id"])
+        app.handle({**request, "action": "confirm", "confirmation_id": fresh["confirmation_id"]})
+        self.assertEqual(shop.checkout_clicks, 2)
+        prior = app.store.read()["protected_results"][request["confirmation_id"]]["meny_attempt"]
+        self.assertEqual(prior["replacement_id"], fresh["confirmation_id"])
+
+    def test_meny_predispatch_stop_preserves_prior_check_even_after_total_changes(self):
+        app, shop, request = self._meny_timeout()
+        self.assertTrue(app.handle(request)["retry_allowed"])
+        fresh = app.handle({"operation": "checkout", "action": "prepare"})
+        with mock.patch.object(shop, "submit_checkout", side_effect=CheckoutPreconditionError("cart changed")):
+            with self.assertRaises(CheckoutPreconditionError):
+                app.handle({**request, "action": "confirm", "confirmation_id": fresh["confirmation_id"]})
+        self.assertNotIn("replacement_id", app.store.read()["protected_results"][request["confirmation_id"]]["meny_attempt"])
+        original = shop.review_checkout
+        def changed_total(*args, **kwargs):
+            value = original(*args, **kwargs)
+            value["summary"]["total"] = 41.0
+            return value
+        shop.review_checkout = changed_total
+        app.confirmation_policy = "standing"
+        changed = app.handle({"operation": "checkout", "action": "submit", "idempotency_key": "new-total"})
+        self.assertTrue(changed["confirmation_required"])
+        confirm = {**request, "action": "confirm", "confirmation_id": changed["confirmation_id"]}
+        self.assertTrue(app.handle(confirm)["confirmation_required"])
+        self.assertEqual(shop.checkout_clicks, 1)
+        self.assertTrue(app.handle({**confirm, "meny_retry_authorized": True})["awaiting_user_payment"])
+        self.assertEqual(shop.checkout_clicks, 2)
+
+    def test_meny_late_order_after_fresh_review_prevents_second_click(self):
+        app, shop, request = self._meny_timeout()
+        self.assertTrue(app.handle(request)["retry_allowed"])
+        fresh = app.handle({"operation": "checkout", "action": "prepare"})
+        shop.orders.append({
+            "orderNumber": "99990002", "status": "confirmed", "grossAmount": 40.0,
+            "deliverySlotDisplay": "torsdag 3. sep. kl. 09:00-12:00",
+            "productQuantityCount": 1, "products": [{"identity": "Brokkoli 400g", "quantity": 1}],
+        })
+        with self.assertRaisesRegex(HouseholdError, "matching MENY order"):
+            app.handle({**request, "action": "confirm", "confirmation_id": fresh["confirmation_id"]})
+        self.assertEqual(shop.checkout_clicks, 1)
+        shop.orders.clear()
+        with self.assertRaisesRegex(HouseholdError, "matching MENY order"):
+            app.handle({**request, "action": "confirm", "confirmation_id": fresh["confirmation_id"]})
+        app.handle({**request, "action": "discard_review", "confirmation_id": fresh["confirmation_id"]})
+        late = app.handle(request)
+        self.assertEqual(late["matching_order_ids"], ["99990002"])
+        self.assertFalse(late["retry_allowed"])
+        self.assertFalse(late["confirmed"])
+
     def test_expired_unapproved_vipps_releases_the_checkout_for_a_fresh_prepare(self):
         started = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as temp:
@@ -11214,6 +11301,11 @@ class FlowTests(unittest.TestCase):
             self.assertFalse(reconciled["expired"])
             self.assertFalse(reconciled["retry_allowed"])
             self.assertEqual(store.read()["pending_checkout"]["status"], "uncertain")
+            with mock.patch("service.now", return_value=started + timedelta(minutes=13)):
+                held = app.handle({"operation": "checkout", "action": "reconcile",
+                                   "confirmation_id": prepared["confirmation_id"], "meny_retry_authorized": True})
+            self.assertFalse(held["retry_allowed"])
+            self.assertEqual(provider.checkout_clicks, 1)
 
     def test_legacy_unapproved_vipps_uses_the_guarded_confirmation_expiry(self):
         started = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)

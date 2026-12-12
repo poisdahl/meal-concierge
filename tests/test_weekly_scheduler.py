@@ -123,6 +123,115 @@ class WeeklySchedulerTests(unittest.TestCase):
         self.assertEqual(result['mode'], 'cart_ready')
         self.assertEqual(result['occurrence'], '2026-W36')
 
+    def test_mode_only_downgrade_revokes_old_worker(self):
+        inv = self.active(automatic=True)
+        self.app.confirmation_policy = 'standing'
+        with self.assertRaisesRegex(HouseholdError, 'disagree'):
+            self.call('update', changes={'mode':'draft', 'auto_checkout':True})
+        for mode in ('cart_ready', 'draft'):
+            schedule = self.call('update', changes={'mode':mode})['schedule']
+            self.assertEqual((schedule['mode'], schedule['auto_checkout'], schedule['scheduler']['state']),
+                             (mode, False, 'paused'))
+            with self.assertRaises(HouseholdError):
+                self.auto(inv)
+            with self.assertRaises(HouseholdError):
+                self.call('due', scheduler=inv)
+            with self.assertRaises(HouseholdError):
+                self.call('update', changes={'mode':'auto_checkout'})
+            self.assertEqual(self.browser.checkout_clicks, 0)
+            if mode == 'cart_ready':
+                self.call('update', changes={'auto_checkout':True})
+                plan = self.weekly_plan(generation=self.call('show')['schedule']['scheduler']['generation'])
+                self.ack(plan)
+                inv = plan['invocation']
+
+    def test_admission_across_week_and_clock_boundaries(self):
+        from service_common import scheduled_occurrence
+        schedule = {'weekday':'Sunday', 'time':'23:50', 'timezone':'Europe/Oslo'}
+        for when in ('2027-01-03T23:50:00+01:00', '2027-01-04T00:19:59+01:00'):
+            self.assertEqual(scheduled_occurrence(schedule, datetime.fromisoformat(when)), '2026-W53')
+        for when in ('2027-01-03T23:49:59+01:00', '2027-01-04T00:20:00+01:00'):
+            with self.assertRaises(HouseholdError):
+                scheduled_occurrence(schedule, datetime.fromisoformat(when))
+        self.assertEqual(self.app._scheduled_delivery_dates({**schedule, 'delivery': {}}, '2026-W53')[0],
+                         '2027-01-03')
+        schedule['time'] = '02:10'
+        with self.assertRaises(HouseholdError):
+            scheduled_occurrence(schedule, datetime.fromisoformat('2026-03-29T03:15:00+02:00'))
+        for offset in ('+02:00', '+01:00'):
+            self.assertEqual(scheduled_occurrence(schedule, datetime.fromisoformat('2026-10-25T02:15:00' + offset)), '2026-W43')
+
+    def test_inconsistent_calendar_cannot_reserve_or_buy(self):
+        inv = self.active(automatic=True)
+        self.app.confirmation_policy = 'standing'
+        self.unselected()
+        call = self.oda.call
+        def wrong_week(tool, args, **kw):
+            if tool == 'get_delivery_slots' and args.get('delivery_date'):
+                slot = deepcopy(self.oda.delivery_slots['slots'][0])
+                for key in ('start_at', 'end_at', 'slot_ref'):
+                    slot[key] = slot[key].replace('2026-09-05', '2026-09-12')
+                return {'provider':'oda', 'slots':[slot], 'delivery_date': '2026-09-12'}
+            return call(tool, args, **kw)
+        self.oda.call = wrong_week
+        with self.assertRaisesRegex(HouseholdError, 'requested dates'):
+            self.auto(inv)
+        self.assertFalse(any(name=='select_delivery_slot' for name, _ in self.oda.calls))
+        self.assertEqual(self.browser.checkout_clicks, 0)
+
+    def test_external_selection_past_cutoff_is_retained_but_cannot_be_bought(self):
+        inv = self.active(automatic=True)
+        call = self.oda.call
+        def closed(tool, args, **kw):
+            result = call(tool, args, **kw)
+            if tool == 'get_delivery_slots':
+                result['booking_cutoffs'] = {s['slot_ref']: '2026-09-03T13:05:00Z' for s in result['slots']}
+            return result
+        self.oda.call = closed
+        self.assertIn('cutoff', self.auto(inv)['reason'])
+        with self.assertRaisesRegex(HouseholdError, 'cutoff'):
+            self.app.handle({'operation': 'checkout', 'action': 'prepare'})
+        self.assertFalse(any(name == 'select_delivery_slot' for name, _ in self.oda.calls))
+        self.assertEqual(self.browser.checkout_clicks, 0)
+
+    def test_cutoff_checked_again_immediately_before_selection(self):
+        inv = self.active(automatic=True)
+        self.unselected()
+        call = self.oda.call
+        slot = self.oda.delivery_slots['slots'][0]
+        def cutoff(tool, args, **kw):
+            result = call(tool, args, **kw)
+            if tool == 'get_delivery_slots' and args.get('delivery_date'):
+                # First read is eligible. The quote closes by the next read.
+                cutoff.reads += 1
+                result['booking_cutoffs'] = {slot['slot_ref']: '2026-09-03T13:05:00Z' if cutoff.reads > 1 else '2026-09-03T13:05:01Z'}
+            return result
+        cutoff.reads = 0
+        self.oda.call = cutoff
+        with self.assertRaises(HouseholdError):
+            self.auto(inv)
+        with self.assertRaises(HouseholdError):
+            self.app.handle({'operation':'delivery', 'action':'select', 'slot_ref':slot['slot_ref']})
+        self.assertFalse(any(name=='select_delivery_slot' for name, _ in self.oda.calls))
+        self.assertEqual(self.browser.checkout_clicks, 0)
+
+    def test_unattended_requires_boolean_and_latest_end_is_dated(self):
+        from service_common import delivery_matches
+        self.unselected()
+        slot = self.oda.delivery_slots['slots'][0]
+        preference = {'weekday':'Saturday','latest_end':'18:00'}
+        self.assertTrue(delivery_matches(preference, dict(slot, end_at='2026-09-05T18:00:00+02:00')))
+        for end in ('2026-09-05T18:00:01+02:00','2026-09-06T00:30:00+02:00'):
+            self.assertFalse(delivery_matches(preference, dict(slot, end_at=end)))
+        for flag in ('false', 1, [], 'no'):
+            with self.assertRaisesRegex(HouseholdError, 'unattended'):
+                self.app.handle({'operation':'delivery','action':'select','slot_ref':slot['slot_ref'],'unattended':flag})
+            with self.assertRaisesRegex(HouseholdError, 'weekly'):
+                self.app.handle({'operation':'checkout','action':'prepare','weekly':flag})
+        self.assertFalse(self.oda.calls)
+        self.app.handle({'operation':'delivery','action':'select','slot_ref':slot['slot_ref'],'unattended':False})
+        self.assertEqual([args['is_unattended_delivery'] for name, args in self.oda.calls if name=='select_delivery_slot'], [False])
+
     def test_settings_pause_cannot_revive_old_generation(self):
         invocation = self.active()
         paused = self.call('pause_scheduler', scheduler=invocation)

@@ -11,6 +11,19 @@ edit and cancellation actions, and native Mathem can reconcile its original
 checkout and cancel an eligible existing order. For an interrupted Mathem
 cancellation use `orders.cancel_reconcile` with the original confirmation ID. [Dots store workflows](dots.md).
 
+## MENY payment follow-up
+
+Reconcile the exact confirmation first. A local timeout leaves the bank
+outcome unknown. If a fresh review is available, continue on unchanged terms
+within the existing approval. For `owner_retry_available`, explain once that
+the first request might still complete and another could duplicate the order
+or charge. If the owner accepts that risk for this attempt, reconcile its
+exact ID with `meny_retry_authorized=true`. This releases only a fresh review.
+Use a new confirmation and request key. If a new review warns that the terms
+changed, explain the new terms and remaining risk. Only after fresh approval
+use `meny_retry_authorized=true` on `confirm` for that new ID. Stop for
+matching orders. Leave final Vipps approval to the owner.
+
 ## Choose the operation
 
 For a managed service, use the matching tool for the requested change.

@@ -4,6 +4,7 @@ Application owns shared state and locks; these methods run on that same instance
 """
 from __future__ import annotations
 
+from dietary_assessment import retail_evidence
 from planner import request_week as planner_request_week, request_days as planner_request_days
 
 from contextlib import contextmanager
@@ -2471,6 +2472,8 @@ class PlanningOperations:
             if action == "disable":
                 schedule["enabled"] = False
                 schedule["auto_checkout"] = False
+                if schedule["mode"] == "auto_checkout":
+                    schedule["mode"] = "cart_ready"
                 if "scheduler" in schedule:
                     self._pause_weekly(schedule)
                     return {"schedule": deepcopy(schedule), "automation_cleanup": self._weekly_plan_result(schedule)}
@@ -2500,6 +2503,15 @@ class PlanningOperations:
                 if self.provider == "none" and (changes.get("auto_checkout") is True or changes.get("mode") in {"cart_ready", "auto_checkout"}):
                     raise HouseholdError("store shopping automation requires a connected store")
                 before = scheduler_settings_digest(schedule)
+                # A mode-only downgrade revokes permission. The converse must
+                # still require the explicit purchase opt-in.
+                if "mode" in changes:
+                    automatic = changes["mode"] == "auto_checkout"
+                    if "auto_checkout" in changes and changes["auto_checkout"] is not automatic:
+                        raise HouseholdError("schedule mode and auto_checkout disagree")
+                    if automatic and changes.get("auto_checkout", schedule.get("auto_checkout")) is not True:
+                        raise HouseholdError("automatic purchasing requires explicit auto_checkout=true")
+                    changes = {**changes, "auto_checkout": automatic}
                 schedule.update(deepcopy(changes))
                 validate_schedule(schedule, self.provider)
                 if schedule.get("auto_checkout"):
@@ -3748,7 +3760,7 @@ class PlanningOperations:
                     # that did not fit the budget remains pending work.
                     details[ref] = deepcopy(dict(observed))
                 for product in occurrences[ref]:
-                    product['dietary_evidence'] = {**product.get('dietary_evidence', {}), **details[ref]}
+                    product['dietary_evidence'] = retail_evidence(product, details[ref])
             if work is not None:
                 for requirement_id, observation in observations.items():
                     if any(str(p['product_ref']) in pending_details for p in observation.get('products', [])):
@@ -3925,7 +3937,7 @@ class PlanningOperations:
                                 details[ref] = deepcopy(dict(detail))
                         if review.get("reason") and work is not None:
                             work["pending_detail_count"] += 1
-                    product = {**product, "dietary_evidence": {**product.get("dietary_evidence", {}), **details.get(ref, {})}}
+                    product = {**product, "dietary_evidence": retail_evidence(product, details.get(ref, {}))}
                 findings = assess(state["profile"], product)
                 review["dietary_assessments"] = findings
                 blocked = any(f["blocked"] for f in findings)
@@ -4038,7 +4050,7 @@ class PlanningOperations:
             for observation in cache.values():
                 for product in observation.get('products', []):
                     if str(product['product_ref']) in refs:
-                        product['dietary_evidence'] = {**product.get('dietary_evidence', {}), **reader(product['product_ref'], deadline=request.get('_deadline'))}
+                        product['dietary_evidence'] = retail_evidence(product, reader(product['product_ref'], deadline=request.get('_deadline')))
         for rank, (handoff, menu, rows) in enumerate(zip(result["save_handoffs"], menus, requirements, strict=True), 1):
             observations = menu_observations[rank - 1]
             # Reuse enriched observations for the exact translated/overridden query.

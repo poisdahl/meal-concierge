@@ -13,12 +13,14 @@ KINDS = {'allergy', 'sensitivity', 'preference', 'never_buy', 'allergy_or_sensit
 # A specific term stays specific: a walnut rule does not become a general nut rule.
 _MILK_NAMES = ('milk', 'melk', 'mjölk', 'helmelk', 'lettmelk', 'skummetmelk',
                'kremfløte', 'matfløte', 'melkepulver', 'melkeprotein', 'melkefett', 'melkesjokolade')
+_PEANUT_NAMES = ('peanut', 'peanuts', 'peanøtt', 'peanøtter', 'jordnöt', 'jordnötter')
 _WALNUT_NAMES = ('valnøtt', 'valnøtter', 'walnut', 'walnuts')
 _EGG_NAMES = ('egg', 'eggs', 'ägg', 'eggeplomme', 'eggeplommer', 'eggehvite', 'eggehviter', 'eggepulver')
 _SHRIMP_NAMES = ('reke', 'reker', 'shrimp', 'shrimps', 'prawn', 'prawns')
 LITERAL_EQUIVALENTS = {
     **{term: _MILK_NAMES for term in ('milk', 'melk', 'mjölk')},
     **{term: ('nøtt', 'nøtter', 'nut', 'nuts', *_WALNUT_NAMES) for term in ('nøtt', 'nøtter', 'nut', 'nuts')},
+    **{term: _PEANUT_NAMES for term in _PEANUT_NAMES},
     **{term: _WALNUT_NAMES for term in _WALNUT_NAMES},
     **{term: _EGG_NAMES for term in ('egg', 'eggs', 'ägg')},
     **{term: _SHRIMP_NAMES for term in _SHRIMP_NAMES},
@@ -84,6 +86,19 @@ def observation(raw):
             result[field] = value
         elif isinstance(value, list) and len(value) <= 100 and all(isinstance(v, str) and len(v) <= 500 for v in value):
             result[field] = deepcopy(value)
+    return result
+
+
+def retail_evidence(product, detail, *, cart_name=None):
+    """Keep independent observations separate, including conflicting labels."""
+    search = product.get('dietary_evidence', {})
+    result = {**search, **detail}
+    differing = {key: value for key, value in search.items()
+                 if key in detail and detail[key] != value}
+    if differing:
+        result['search_observation'] = {**differing, **search.get('search_observation', {})}
+    if cart_name and cart_name != product.get('name'):
+        result['cart_name'] = cart_name
     return result
 
 
@@ -160,7 +175,7 @@ def title_positive_match(term, value):
     egg_pattern = r'\b(?:egg(?:nudler|pasta|pulver|protein|erøre|salat)?|ägg(?:nudlar|pasta|pulver|protein|röra|sallad)?)\b'
     patterns = {
         **{key: milk_pattern for key in ('milk', 'melk', 'mjölk')},
-        **{key: peanut_pattern for key in ('peanut', 'peanuts', 'peanøtt', 'peanøtter', 'jordnöt', 'jordnötter')},
+        **{key: peanut_pattern for key in _PEANUT_NAMES},
         **{key: egg_pattern for key in ('egg', 'ägg')},
     }
     normalized_term = text(term)
@@ -204,11 +219,16 @@ def assess(profile, item, *, recipe=False):
         # A title cannot prove allergen absence, but a literal positive match is
         # retailer evidence and must never be ignored by product authorization.
         rule_evidence = {**evidence, 'product_name': item.get('name', '')}
-        present = any(
-            matches(t, _title_evidence(term, rule_evidence[field]) if field == 'product_name' else rule_evidence.get(field, ''),
-                        milk_ambiguity=field in {'ingredients', 'product_name'} and text(term) in {'milk', 'melk', 'mjölk'} and kind in {'allergy', 'allergy_or_sensitivity', 'sensitivity'},
-                        free_prefix=_FREE_PREFIXES.get(text(term)) if field in {'ingredients', 'product_name'} else None)
-            for field in ('ingredients', 'allergens', 'may_contain', 'product_name') for t in terms
+        titles = [rule_evidence[key] for key in ('product_name', 'cart_name') if rule_evidence.get(key)]
+        observations = (evidence, evidence.get('search_observation', {}))
+        milk = text(term) in {'milk', 'melk', 'mjölk'} and kind in {'allergy', 'allergy_or_sensitivity', 'sensitivity'}
+        prefix = _FREE_PREFIXES.get(text(term))
+        present = any(matches(t, _title_evidence(term, title), milk_ambiguity=milk, free_prefix=prefix)
+                      for title in titles for t in terms) or any(
+            matches(t, source[field], milk_ambiguity=field == 'ingredients' and milk,
+                    free_prefix=prefix if field == 'ingredients' else None)
+            for source in observations for field in ('ingredients', 'allergens', 'may_contain')
+            if field in source for t in terms
         )
         if (packaging_rule and kind in {'never_buy', 'preference'} and not recipe
                 and item.get('provider') == 'oda' and isinstance(item.get('display'), dict)):
@@ -217,7 +237,7 @@ def assess(profile, item, *, recipe=False):
                 rule_evidence['package_description'] = subtitle
                 present = True
         if not present and kind in {'allergy', 'allergy_or_sensitivity', 'sensitivity', 'never_buy'}:
-            present = title_positive_match(term, rule_evidence.get('product_name', ''))
+            present = any(title_positive_match(term, title) for title in titles)
         # An unlisted term is not an allergen-free claim (synonyms/compound ingredients).
         free = not recipe and any(text(v) == text(term) for v in evidence.get('allergen_free_from', []) if isinstance(v, str)) if isinstance(evidence.get('allergen_free_from', []), list) else False
         condition = ('preference_deviation' if kind == 'preference' else 'sensitivity_conflict' if kind == 'sensitivity' else 'conflict') if present else 'compatible_label' if free else 'unknown'
