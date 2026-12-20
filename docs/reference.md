@@ -85,10 +85,14 @@ shipped read-only preflight command; new imports use `retail_mcp`.
 The service checks the required tools through authenticated `initialize` and
 `tools/list` at startup. Missing tools or changed response shapes fail explicitly.
 
-Oda’s published MCP specification at version 2.5.0 allows 1–20 results per
-page for product search, recipe search and order history. The direct client
-checks an explicit page size before contacting Oda. Product search defaults
-to five results per query. Checkout and payment take place in Oda's shop.
+The direct Oda client accepts page sizes of 1–20 for product search, recipe
+search and order history. Product search defaults to five results per query.
+The client recognizes both the older camelCase fields and Oda MCP 2.7’s
+snake_case response fields. It rejects duplicate aliases. When a 2.7 search
+returns extra products, the client validates up to 40 rows per query, rejects
+larger replies and shows only the requested window in provider order.
+An abbreviated page reports `scope.truncated` and `scope.has_more`.
+Checkout and payment take place in Oda's shop.
 [Oda MCP specification](https://oda.com/mcp/manifest/)
 
 Mathem prices are SEK; exact decimal prices and kronor displays are accepted,

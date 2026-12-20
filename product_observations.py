@@ -720,17 +720,33 @@ def normalize_meny_product_search(
 
 
 def normalize_retail_product_search(value: Any, *, observed_at: str | None = None, provider: str = "oda",
-                                    requested_size: int | None = None) -> dict[str, Any]:
+                                    requested_size: int | None = None, allow_extra: bool = False) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise HouseholdError("Product search result changed")
     timestamp = _observed_at(observed_at)
     query, products, has_more = _retail_items(value)
-    if len(products) > MAX_PRODUCTS or (requested_size is not None and len(products) > requested_size):
+    # Oda's newer pages can include extra rows even at the maximum request
+    # size. Bound raw work separately from the caller's candidate window.
+    if allow_extra:
+        if provider != "oda" or type(requested_size) is not int or not 1 <= requested_size <= MAX_PRODUCTS:
+            raise HouseholdError("Product search size is invalid")
+        limit = 2 * MAX_PRODUCTS
+    else:
+        limit = MAX_PRODUCTS if requested_size is None else min(requested_size, MAX_PRODUCTS)
+    if len(products) > limit:
         raise HouseholdError("Product search returned too many products")
     normalized = _deduplicate([_normalize_retail_product(product, timestamp, provider=provider) for product in products])
+    scope = {"kind": "provider_search", "page": 1, "requested_size": len(products) if requested_size is None else requested_size,
+             "has_more": has_more, "semantics": "bounded_relevance_ranked"}
+    if requested_size is not None and len(products) > requested_size:
+        # Validate every row first. Duplicate IDs occupy their original positions.
+        window = {product["id"] for product in products[:requested_size]}
+        normalized = [product for product in normalized if product["product_id"] in window]
+        scope.update(provider_returned=len(products), provider_has_more=has_more, truncated=True, has_more=True)
+    scope["returned"] = len(normalized)
     return {
         "provider": provider, "query": query, "observed_at": timestamp,
-        "scope": {"kind": "provider_search", "page": 1, "requested_size": len(products), "returned": len(normalized), "has_more": has_more, "semantics": "bounded_relevance_ranked"},
+        "scope": scope,
         "products": normalized,
     }
 
@@ -762,18 +778,16 @@ def validated_retail_product_batches(value: Any, queries: list[str], *, size: in
 
 
 def normalize_retail_product_search_batch(value: Any, queries: list[str], *, size: int,
-                                          provider: str = "oda", observed_at: str | None = None) -> dict[str, dict[str, Any]]:
+                                          provider: str = "oda", observed_at: str | None = None,
+                                          normalize_page: Callable = normalize_retail_product_search) -> dict[str, dict[str, Any]]:
     batches = validated_retail_product_batches(value, queries, size=size)
     observed = {}
     failure = None
     for batch in batches:
         query = batch["query"]
         try:
-            normalized = normalize_retail_product_search({"result": [batch]}, provider=provider, observed_at=observed_at)
-            if len(batch["products"]) > size:
-                raise HouseholdError("Product search batch exceeded its candidate scope")
-            normalized["scope"]["requested_size"] = size
-            observed[query] = normalized
+            observed[query] = normalize_page({"result": [batch]}, provider=provider, observed_at=observed_at,
+                                             requested_size=size)
         except HouseholdError as exc:
             failure = exc
     if failure:
