@@ -18,11 +18,95 @@ from mcp.types import LATEST_PROTOCOL_VERSION
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from retail_mcp import RetailMcpClient, RetailPreDispatchError, REQUIRED_TOOLS
-from core import HouseholdError, StateStore
+from core import HouseholdError, StateStore, cart_summary
 from service import Application
 
 
 class ProviderProtocolTests(unittest.TestCase):
+    def test_purchase_markers_stop_before_an_attached_transport(self):
+        class Attached(RetailMcpClient):
+            def _run(self, tool, arguments, timeout):
+                raise AssertionError("attached transport must not receive this request")
+
+        with self.assertRaises(RetailPreDispatchError):
+            Attached("/unused").call("product_search", {"queries": ["oats"]}, include_previously_bought=True)
+
+    def test_previous_purchases_are_opt_in_for_direct_managed_oda_catalog_only(self):
+        from test_provider_oauth import ProviderWire, seed, use_wire
+        with tempfile.TemporaryDirectory() as root:
+            client, _ = seed(Path(root))
+            page = {"query": "oats", "has_more": False, "products": [
+                {"id": 1, "name": "Oats", "previously_bought": True}]}
+            wire = ProviderWire(tool_results={"product_search": {"result": [page]}})
+            store = StateStore(Path(root) / "household", {"provider": "oda", "household": "Synthetic Oda"})
+            request = {"operation": "catalog", "action": "products", "query": "oats"}
+            with use_wire(wire):
+                app = Application(store, client, None)
+                before = store.read()
+                for option in ({}, {"include_previously_bought": True}, {"include_previously_bought": False}, {}):
+                    result = app.handle({**request, **option})
+                    self.assertIs(result["products"][0].get("previously_bought"),
+                                  True if option.get("include_previously_bought") else None)
+                self.assertEqual(before, store.read())
+                for invalid in ({"include_previously_bought": "true"}, {"include_previously_bought": 1},
+                                {"include_previously_bought": True, "action": "recipes"},
+                                {"include_previously_bought": True, "action": "usuals"}):
+                    with self.assertRaises(HouseholdError):
+                        app.handle({**request, **invalid})
+                for provider, queries in (("mathem", ["oats"]), ("oda", ["oats", "rice"])):
+                    with self.assertRaises(RetailPreDispatchError):
+                        RetailMcpClient(root, provider=provider).call("product_search", {"queries": queries},
+                                                                    include_previously_bought=True)
+            self.assertEqual(len(wire.tool_calls), 4)
+            for params in wire.tool_calls:
+                self.assertEqual(params["arguments"], {"queries": ["oats"], "page": 1, "size": 5})
+
+    def test_oda_cart_reads_and_write_receipts_preserve_lines_fees_and_delivery(self):
+        client = RetailMcpClient("/unused")
+        item = {"product": {"id": 8, "name": "Oats", "price": "10.00"}, "quantity": 2,
+                "total_gross_amount": "20.00"}
+        fees = {"subtotal": "20.00", "product_discounts": "-1.00", "coupon_discount": "-2.00",
+                "delivery_fee": "3.00", "bottle_deposit": "1.00", "packaging": "2.00", "surcharge": "0.00",
+                "total": "23.00", "surcharge_threshold_description": None}
+        cart = {"groups": [{"items": [item]}], "product_quantity_count": 2, "total_gross_amount": "23.00",
+                "total_breakdown": fees, "delivery_slot": {"id": 9, "name": "Morning"},
+                "is_unattended_delivery": False, "delivery_address": "Synthetic"}
+        normalized = client._normalize_result("get_cart", {}, cart)
+        summary = cart_summary(normalized)
+        self.assertEqual((summary["count"], summary["total"], summary["items"][0]["price"]), (2, 23, "20.00"))
+        self.assertEqual(summary["amounts"]["discounts"], -3)
+        self.assertEqual(summary["delivery"], {"slot_id": 9, "display": "Morning", "address": "Synthetic",
+                                               "unattended": False})
+        for envelope in (cart, {"result": cart}):
+            self.assertEqual(client._normalize_result("manipulate_cart", {}, envelope), normalized)
+        for invalid in ({**cart, "totalGrossAmount": "24.00"},
+                        {**cart, "total_breakdown": {**fees, "deliveryFee": "3.00"}}):
+            with self.assertRaises(HouseholdError):
+                client._normalize_result("get_cart", {}, invalid)
+        for invalid in ({**cart, "product_quantity_count": 3}, {**cart, "queued": True}):
+            with self.assertRaises(HouseholdError):
+                client._normalize_result("manipulate_cart", {}, invalid)
+        inconsistent = {**cart, "total_breakdown": {**fees, "subtotal": "19.00"}}
+        with self.assertRaisesRegex(HouseholdError, "inconsistent"):
+            cart_summary(client._normalize_result("get_cart", {}, inconsistent))
+
+    def test_oda_delivery_and_order_fields_reach_existing_validators(self):
+        client = RetailMcpClient("/unused")
+        slot = {"id": 1, "open_datetime": "2026-03-01T08:00:00Z", "close_datetime": "2026-03-01T10:00:00Z",
+                "is_selected": True, "is_full": False, "is_unavailable": False, "price": None,
+                "cutoff_time": "2026-02-28T12:00:00Z"}
+        slots = client._normalize_result("get_delivery_slots", {}, {"delivery_date": "2026-03-01", "slots": [slot]})
+        self.assertTrue(slots["slots"][0]["selected"])
+        self.assertEqual(slots["booking_cutoffs"], {"oda:2026-03-01:1": slot["cutoff_time"]})
+        orders = {"orders": [{"order_number": "123", "delivery_slot_display": "Morning", "gross_amount": 23}],
+                  "has_more": True}
+        self.assertEqual(client._normalize_result("get_orders", {}, orders),
+                         {"orders": [{"orderNumber": "123", "deliverySlotDisplay": "Morning", "grossAmount": 23}],
+                          "hasMore": True})
+        for field in ("delivery_window", "deliveryWindow"):
+            tracking = client._normalize_result("order_tracking", {}, {field: "Morning"})
+            self.assertEqual(tracking["delivery_window"], "Morning")
+
     def test_direct_oda_catalog_and_order_page_sizes_stop_before_transport(self):
         with tempfile.TemporaryDirectory() as root:
             store = StateStore(root, {"provider": "oda", "household": "Synthetic Oda"})

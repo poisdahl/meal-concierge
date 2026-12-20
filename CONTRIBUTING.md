@@ -80,6 +80,20 @@ Use your own isolated test installation for any separately authorized live work.
 Submitting a PR does not authorize purchases, sending messages or access to a
 maintainer's accounts. Do not add real sessions or secret-backed tests to CI.
 
+### Oda MCP changes
+
+Update known response aliases and purchase-marker handling in
+`oda_responses.py`. Apply those conversions only to retailer results. Share
+product validation, limits and the visible window in `product_observations.py`.
+Exercise the same payload through the managed client, Dots and Duet in
+`tests/test_oda_responses.py`, then run the affected host tests.
+
+Keep transport and approval checks with the host. The managed client owns
+OAuth and partial batches. Dots verifies plugin frames, cross-query evidence
+and mutation receipts. Duet verifies connector origin, selected account when
+required and replayable checkpoints. Preserve each host's request arguments,
+browser observations and review records.
+
 ## Review and publication
 
 All changes go through a pull request. External contributions require approval

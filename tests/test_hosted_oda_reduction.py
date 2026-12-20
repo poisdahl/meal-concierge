@@ -65,6 +65,24 @@ class HostedOrderReductionTests(unittest.TestCase):
     def call(self, value):
         return reduction.advance(self.record, value, self.key)
 
+    def test_oda_address_and_deadline_aliases_cannot_bypass_order_guards(self):
+        value = self.observation()
+        value["order"].pop("deliveryAddressId")
+        value["order"]["delivery_address_id"] = 8
+        with self.assertRaisesRegex(ValueError, "exact Oda order"):
+            self.call(cart.provider_observations(value))
+        value["order"]["delivery_address_id"] = 7
+        value["tracking"]["modification_deadline"] = "2030-04-01T10:00:00+00:00"
+        with self.assertRaisesRegex(ValueError, "deadline is ambiguous"):
+            self.call(cart.provider_observations(value))
+        value["receipt"]["modifiable_until"] = None
+        with self.assertRaisesRegex(ValueError, "deadline expired"):
+            self.call(cart.provider_observations(value))
+        value["order"]["deliveryAddressId"] = 7
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            cart.provider_observations(value)
+        self.assertEqual(self.record["status"], "reduction_read")
+
     def test_library_round_trip_can_finish_initial_review_after_two_minutes(self):
         issued = self.clock.return_value
         self.clock.return_value = issued + timedelta(seconds=104)

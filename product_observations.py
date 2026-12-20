@@ -10,6 +10,7 @@ import re
 from typing import Any, Callable, Hashable, Mapping
 import unicodedata
 
+import oda_responses
 from core import HouseholdError, contains_line_controls
 
 
@@ -583,11 +584,23 @@ def _normalize_meny_product(raw: Any, observed_at: str) -> dict[str, Any]:
     return result
 
 
-def _retail_items(value: Mapping[str, Any]) -> tuple[str, list[Any], bool]:
+def _retail_items(value: Mapping[str, Any], *, provider: str, requested_size: int | None,
+                  hosted: bool) -> tuple[str, list[Any], bool]:
     batches = value.get("result")
     if not isinstance(batches, list) or len(batches) != 1 or not isinstance(batches[0], Mapping):
         raise HouseholdError("Product search result changed")
     batch = batches[0]
+    # Cap the original rows before copying or normalizing nested fields.
+    limit = MAX_PRODUCTS if hosted or requested_size is None else requested_size
+    if provider == "oda" and requested_size is not None:
+        limit = oda_responses.search_limit(batch, limit)
+    raw = batch.get("products")
+    if isinstance(raw, list) and len(raw) > limit:
+        if hosted:
+            raise HouseholdError(f"Oda returned more than {limit} products for one query. Retry with a fresh, complete app reply.")
+        raise HouseholdError("Product search returned too many products")
+    if provider == "oda":
+        batch = oda_responses.fields(value)["result"][0]
     query = _bounded_text(batch.get("query"), required=True, maximum=200)
     products = batch.get("products")
     has_more = batch.get("hasMore")
@@ -720,17 +733,31 @@ def normalize_meny_product_search(
 
 
 def normalize_retail_product_search(value: Any, *, observed_at: str | None = None, provider: str = "oda",
-                                    requested_size: int | None = None) -> dict[str, Any]:
+                                    requested_size: int | None = None,
+                                    inspect_hosted_page: Callable | None = None) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise HouseholdError("Product search result changed")
+    if requested_size is not None and (type(requested_size) is not int or not 1 <= requested_size <= MAX_PRODUCTS):
+        raise HouseholdError("Product search size is invalid")
     timestamp = _observed_at(observed_at)
-    query, products, has_more = _retail_items(value)
-    if len(products) > MAX_PRODUCTS or (requested_size is not None and len(products) > requested_size):
-        raise HouseholdError("Product search returned too many products")
+    query, products, has_more = _retail_items(value, provider=provider, requested_size=requested_size,
+                                            hosted=inspect_hosted_page is not None)
     normalized = _deduplicate([_normalize_retail_product(product, timestamp, provider=provider) for product in products])
+    if inspect_hosted_page:
+        inspect_hosted_page(normalized)
+    size = len(products) if requested_size is None else requested_size
+    truncated = len(products) > size
+    if truncated:
+        # Validate every row first. Duplicate IDs occupy their original positions.
+        window = {product["id"] for product in products[:size]}
+        normalized = [product for product in normalized if product["product_id"] in window]
+    scope = {"kind": "provider_search", "page": 1, "requested_size": size, "returned": len(normalized),
+             "has_more": has_more or truncated, "semantics": "bounded_relevance_ranked"}
+    if truncated or inspect_hosted_page:
+        scope.update(provider_returned=len(products), provider_has_more=has_more, truncated=truncated)
     return {
         "provider": provider, "query": query, "observed_at": timestamp,
-        "scope": {"kind": "provider_search", "page": 1, "requested_size": len(products), "returned": len(normalized), "has_more": has_more, "semantics": "bounded_relevance_ranked"},
+        "scope": scope,
         "products": normalized,
     }
 
@@ -769,11 +796,8 @@ def normalize_retail_product_search_batch(value: Any, queries: list[str], *, siz
     for batch in batches:
         query = batch["query"]
         try:
-            normalized = normalize_retail_product_search({"result": [batch]}, provider=provider, observed_at=observed_at)
-            if len(batch["products"]) > size:
-                raise HouseholdError("Product search batch exceeded its candidate scope")
-            normalized["scope"]["requested_size"] = size
-            observed[query] = normalized
+            observed[query] = normalize_retail_product_search({"result": [batch]}, provider=provider,
+                                                              observed_at=observed_at, requested_size=size)
         except HouseholdError as exc:
             failure = exc
     if failure:

@@ -149,6 +149,23 @@ class Checkpoints(unittest.TestCase):
         write_json(self.backup / "state/state.json", initial_state(self.config))
         RecipeStore(self.backup / "state/recipes.sqlite3", self.config["household"]).search(limit=1)
 
+    def test_oda_purchase_marker_does_not_reach_a_published_checkpoint(self):
+        folder = foreground.receipt_directory(self.backup / "state", create=True)
+        request_id = str(uuid.uuid4())
+        request = {"provider": "oda", "operation": "catalog", "action": "products",
+                   "transport": "connector", "query": "oats", "include_previously_bought": True}
+        pending, _ = foreground.duet_store_command(folder, request_id, request, "store", None, BUILD)
+        page = {"query": "oats", "has_more": False, "products": [
+            {"id": 1, "name": "Oats", "unitPrice": "5.00", "previously_bought": True}]}
+        observed = reply(pending["read"], {"result": [page]})
+        result, _ = foreground.duet_store_command(folder, request_id, observed, "store-result", None, BUILD)
+        self.assertIs(result["result"]["products"][0]["previously_bought"], True)
+        _, record = self.record()
+        with zipfile.ZipFile(self.project / f"backup-{record['archive']}.zip") as archive:
+            receipt = archive.read((folder / f"{request_id}.json").relative_to(self.backup).as_posix())
+            self.assertNotIn(b"previously", receipt)
+            self.assertEqual(json.loads(receipt)["response"]["result"]["products"][0]["display"]["unit_price"], "5.00")
+
     def record(self, parent=None):
         local_zip = self.root / f"{uuid.uuid4()}.zip"
         archive = checkpoints.create_archive(self.backup, local_zip)
@@ -281,6 +298,39 @@ def reply(frame, payload=None, **extra):
 
 
 class StoreReads(unittest.TestCase):
+    def test_purchase_marker_is_a_single_oda_connector_response_only(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        request_id = str(uuid.uuid4())
+        request = {"provider": "oda", "operation": "catalog", "action": "products",
+                   "transport": "connector", "query": "oats", "include_previously_bought": True}
+
+        def command(action, data):
+            return foreground.duet_store_command(folder, request_id, data, action, None, BUILD)[0]
+
+        for bad in ({"provider": "mathem"}, {"transport": "browser"}, {"action": "recipes"},
+                    {"include_previously_bought": "true"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                duet_store.start({**request, **bad})
+        frame = command("store", request)["read"]
+        self.assertEqual(frame["arguments"], {"queries": ["oats"], "page": 1, "size": 5})
+        with self.assertRaisesRegex(ValueError, "different input"):
+            command("store", {**request, "include_previously_bought": False})
+        item = {"id": 1, "name": "Oats", "previously_bought": True}
+        observation = reply(frame, {"result": [{"query": "oats", "has_more": False, "products": [item]}]})
+        with self.assertRaisesRegex(ValueError, "structured read"):
+            command("store-result", {**observation, "include_previously_bought": True})
+        result = command("store-result", observation)
+        self.assertIs(result["result"]["products"][0]["previously_bought"], True)
+        self.assertNotIn("previously", (folder / f"{request_id}.json").read_text())
+        item["previously_bought"] = False
+        replay = command("store-result", observation)
+        self.assertEqual(replay["status"], "historical_store_read_observed")
+        self.assertNotIn("previously", str(replay))
+        self.assertNotIn("previously", str(command("store", request)))
+        item["price"] = "100.00"
+        with self.assertRaisesRegex(ValueError, "different original observation"):
+            command("store-result", observation)
+
     def test_public_browser_result_is_scoped_to_store_query_and_currency(self):
         for provider, origin, currency in (
                 ("oda", "https://oda.com/no/products/1-oats/", "NOK"),
@@ -314,6 +364,13 @@ class StoreReads(unittest.TestCase):
                    "url": duet_store.STORES[frame["provider"]]["cart"]}
         account = {"result": [{"id": 83, "is_selected": True}, {"id": 19, "is_selected": False}]}
         return reply(frame, payload, account_before=account, account_after=account)
+
+    def test_purchase_fields_are_not_valid_address_evidence(self):
+        frame = duet_store.start(self.cart("oda"))
+        observation = self.cart_reply(frame)
+        observation["account_before"]["result"][0]["previously_bought"] = True
+        with self.assertRaises(ValueError):
+            duet_store.complete(frame, observation)
 
     def test_full_oda_cart_or_mathem_cart_never_retains_delivery_address(self):
         for provider in ("oda", "mathem"):

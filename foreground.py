@@ -601,6 +601,8 @@ def hosted_call(directory, identifier, request, plugin, build, *, selection=None
                      {"tool": "get_delivery_addresses", "arguments": {}}], browser_evidence_required=True)
     binding = {key: value for key, value in frame.items() if key not in ("arguments", "additional_reads")}
     binding["arguments_sha256"] = hosted_oda.arguments_digest(arguments)
+    if tool == "product_search" and request.get("include_previously_bought") is True:
+        binding["include_previously_bought"] = True
     record = {"format": 1, "request_id": identifier, "operation": request["operation"], "action": request["action"],
               "input_sha256": digest,
               "hosted_read": binding, "runtime_sha256": build["installed_runtime_sha256"],
@@ -646,6 +648,7 @@ def hosted_complete(directory, identifier, reply, plugin, build):
     else:
         receipt = response
     frame.pop("arguments", None)
+    frame.pop("include_previously_bought", None)
     record.update(response=receipt, exit_code=code)
     install.write_json(directory / f"{identifier}.json", record)
     return ending, code
@@ -655,6 +658,15 @@ def duet_store_command(directory, identifier, value, action, app, build):
     from core import HouseholdError
     from duet_checkpoints import encode
     import duet_store
+    import oda_responses
+
+    def reply_digest():
+        # Old receipts verify the original reply verbatim. New Oda receipts
+        # bind every other observation field without encoding purchase history.
+        reply = value
+        if record.get("reply_scope") == "oda_without_history" and "result" in value:
+            reply = {**value, "result": oda_responses.without_purchase_markers(value["result"])}
+        return hashlib.sha256(encode(reply)).hexdigest()
 
     record = read_receipt(directory, identifier)
     path = directory / f"{identifier}.json"
@@ -685,7 +697,7 @@ def duet_store_command(directory, identifier, value, action, app, build):
             return {"ok": False, "status": "store_read_not_found", "request_id": identifier,
                     "next": "Find the original Duet store read before completing it."}, 1
         if "response" in record:
-            if record["reply_sha256"] != hashlib.sha256(encode(value)).hexdigest():
+            if record["reply_sha256"] != reply_digest():
                 raise ValueError("This read already has a different original observation.")
             return receipt_view(record, identifier)
         if record["source_sha256"] != build["source_sha256"]:
@@ -694,11 +706,14 @@ def duet_store_command(directory, identifier, value, action, app, build):
             response = duet_store.complete(record["duet_read"], value)
         except (HouseholdError, TypeError, KeyError, AttributeError, OverflowError) as exc:
             raise ValueError("The original store observation is incomplete or incompatible.") from exc
-        record["reply_sha256"] = hashlib.sha256(encode(value)).hexdigest()
-        del record["duet_read"]
+        frame = record.pop("duet_read")
+        if frame["provider"] == "oda" and frame["transport"] == "connector":
+            record["reply_scope"] = "oda_without_history"
+        record["reply_sha256"] = reply_digest()
     response.update(request_id=identifier)
     code = 0 if response["ok"] else 1
-    record.update(response=response, exit_code=code)
+    receipt = oda_responses.without_purchase_markers(response) if record.get("reply_scope") else response
+    record.update(response=receipt, exit_code=code)
     install.write_json(path, record)
     return response, code
 

@@ -2537,6 +2537,12 @@ class PlanningOperations:
 
     def _catalog(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action")
+        history = request.get("include_previously_bought", False)
+        if type(history) is not bool:
+            raise HouseholdError("include_previously_bought must be true or false")
+        if history and (action != "products" or self.provider != "oda"
+                        or getattr(self.provider_client, "supports_purchase_markers", False) is not True):
+            raise HouseholdError("Purchase markers require a direct managed Oda product search")
         kwargs = {
             "deadline": request.get("_deadline"),
             "allow_recovery": request.get("_allow_browser_recovery") is True,
@@ -2546,6 +2552,8 @@ class PlanningOperations:
             if not isinstance(query_value, str):
                 raise HouseholdError("catalog query must be text")
             query = query_value.strip()
+            if history:
+                kwargs["include_previously_bought"] = True
             return self.provider_client.call("product_search", {"queries": [query], "page": 1, "size": bounded_limit(request.get("limit"), default=5, maximum=MAX_PRODUCTS)}, **kwargs)
         if action == "recipes":
             query = request.get("query", "")

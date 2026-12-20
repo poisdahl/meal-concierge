@@ -402,6 +402,22 @@ class HostedOdaMenuTests(unittest.TestCase):
         self.assertCountEqual(confirmed["hosted_request"]["arguments"]["operations"],
                               [{"productId": 2000, "quantity": 2}, {"productId": 4004, "quantity": 1}])
 
+    def test_oda_27_menu_checks_hidden_rows_across_queries_and_omits_history(self):
+        reading = self.reads(self.begin())
+        first, second = reading["catalog"]["result"][:2]
+        for batch in (first, second):
+            batch["has_more"] = batch.pop("hasMore")
+            batch["products"][0]["previously_bought"] = True
+        rows = second["products"]
+        rows.extend({**rows[0], "id": i + 1000000} for i in range(20))
+        rows.append({**first["products"][0], "name": "Changed"})
+        with self.assertRaisesRegex(HouseholdError, "across search queries"):
+            self.step("observe_menu_search", **reading)
+        rows[-1] = {**first["products"][0], "previously_bought": False}
+        menu_view = self.step("observe_menu_search", **reading)
+        self.assertNotIn("previously", str(menu_view))
+        self.assertNotIn("previously", (self.registry / "ledger.json").read_text())
+
     def test_hosted_product_overflow_validates_entire_reply_and_preserves_duplicate_positions(self):
         arguments = {"queries": ["jasminris"], "page": 1, "size": 5}
         seen = cart.now().isoformat()
@@ -1015,6 +1031,8 @@ class HostedOdaMenuTests(unittest.TestCase):
         facts = self.reads(read, data=filled)
         with self.assertRaisesRegex(ValueError, "context changed"):
             self.step("observe_cart_prices", **{**facts, "addresses": [{"id": 100, "isSelected": True}]})
+        with self.assertRaises(ValueError):
+            self.step("observe_cart_prices", **{key: item for key, item in facts.items() if key != "cart"})
         for bad in (cart_data({TOMATO: 2}), cart_data({TOMATO: 1, PASTA: 1}),
                     cart_data({TOMATO: 2, PASTA: 1}, grouped=True), {**filled, "deliverySlot": {"id": 42}}):
             with self.assertRaisesRegex(ValueError, "products and quantities"):
@@ -1168,7 +1186,7 @@ class HostedOdaMenuTests(unittest.TestCase):
         self.assertFalse(result["cart_review"]["product_identity_match"])
         self.assertFalse(result["cart_review"]["matches_review"])
 
-    def test_legacy_added_record_reprices_only_with_original_product_evidence(self):
+    def legacy_price_read(self, *, original_marker=None):
         filled = self.added_at_changed_prices()
         path = self.registry / "ledger.json"
         ledger = cart.read_private(path)
@@ -1178,13 +1196,33 @@ class HostedOdaMenuTests(unittest.TestCase):
                       "quantities_match", "matches_review"}
         for field in ("add_reply_prices", "cart_review"):
             legacy[field] = {k: v for k, v in legacy[field].items() if k in old_fields}
+        if original_marker is not None:
+            filled["groups"][0]["items"][0]["product"]["previously_bought"] = original_marker
+            ledger["current"]["add_response"]["response_sha256"] = hosted_oda.arguments_digest(filled)
         install.write_json(path, ledger)
         self.step("defer")
         self.build["installed_runtime_sha256"] = "e" * 64
-        read = self.step("review_cart_prices")
+        return self.step("review_cart_prices"), filled
+
+    def test_legacy_raw_cart_digest_still_requires_the_exact_previous_evidence(self):
+        read, filled = self.legacy_price_read(original_marker=True)
+        product = filled["groups"][0]["items"][0]["product"]
+        product["previously_bought"] = False
+        with self.assertRaisesRegex(ValueError, "insufficient matching product evidence"):
+            self.step("observe_cart_prices", **self.reads(read, data=filled))
+        product["previously_bought"] = True
+        self.assertIn("cart_price_review", self.step("observe_cart_prices", **self.reads(read, data=filled)))
+
+    def test_legacy_added_record_reprices_only_with_original_product_evidence(self):
+        read, filled = self.legacy_price_read()
         with self.assertRaisesRegex(ValueError, "insufficient matching product evidence"):
             self.step("observe_cart_prices", **self.reads(read, data=cart_data({TOMATO: 2, PASTA: 1})))
+        # The original pre-marker receipt still binds the entire basket. A fresh
+        # account flag cannot invalidate that proof or prove a different basket.
+        item = filled["groups"][0]["items"][0]["product"]
+        item["previously_bought"] = True
         review = self.step("observe_cart_prices", **self.reads(read, data=filled))["cart_price_review"]
+        item["previously_bought"] = False
         final = self.step("approve_cart_prices", review_digest=review["review_digest"],
                           approved_cart_total_ore=review["cart_payable_ore"])
         self.assertEqual(self.step("observe_cart_prices", **self.reads(final, data=filled))["status"], "applied")

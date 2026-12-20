@@ -30,7 +30,7 @@ def begin(value, account):
     slot_id = int(slot_ref.rsplit(":", 1)[1])
     if not journal.provider_id(slot_id):
         raise ValueError("choose a dated Oda delivery reference from delivery.list")
-    address = next(row["id"] for row in value["authorized_addresses"] if row["isSelected"])
+    address = journal.address_selection(value["authorized_addresses"])["selected"]
     payment = {"payment_method": value["payment_method"]} if value["action"] == "begin_checkout" else {}
     if value.get("owner_handoff") is True:
         payment["owner_handoff"] = True
@@ -311,7 +311,7 @@ def acknowledge(record, value):
         if value["slot"] is not None:
             raise ValueError("a provider error does not carry a successful slot response")
     else:
-        selected = selected_slot(value["slot"])
+        selected = selected_slot(hosted_oda.provider_fields(value["slot"], reject_purchase_markers=True))
         reviewed = delivery["review"]["window"]
         slot = {key: val for key, val in reviewed.items() if key != "cutoff_at"}
         slot["selected"] = True

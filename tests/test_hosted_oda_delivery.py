@@ -96,6 +96,31 @@ class HostedOdaDeliveryTest(unittest.TestCase):
         return self.step("observe_delivery", **self.observation(
             read, cart=snapshot(selected, fee=fee, total=total), slot=provider_slot(isSelected=True, isFull=full)))
 
+    def test_oda_27_delivery_observations_keep_the_selected_address_and_original_arguments(self):
+        addresses = [{"id": 9, "is_selected": False}, {"id": 7, "is_selected": True}]
+        read = self.step("begin_delivery", slot_ref=SLOT, authorized_addresses=addresses)
+        observation = self.observation(read, addresses=addresses)
+        self.assertEqual(observation["slot_arguments"], {"delivery_date": DATE, "delivery_address_id": 7})
+        slots = observation["slots"]
+        slots["delivery_date"] = slots.pop("deliveryDate")
+        slot = slots["slots"][0]
+        slot["is_selected"] = slot.pop("isSelected")
+        slot["cutoff_time"] = slot.pop("cutoffTime")
+        cart = observation["cart"]
+        cart["delivery_slot"] = cart.pop("deliverySlot")
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.step("observe_delivery", **{**observation, "addresses": [{**addresses[1], "isSelected": True}]})
+        with self.assertRaises(ValueError):
+            self.step("observe_delivery", **{**observation, "addresses": [{**addresses[1], "previously_bought": True}]})
+        review = self.step("observe_delivery", **observation)
+        self.assertEqual(review["review"]["window"]["price_ore"], 2900)
+        self.assertFalse(review["dispatch"])
+        preflight = self.step("approve_delivery", review_digest=review["review_digest"])
+        write = self.step("observe_delivery", **self.observation(preflight))
+        with self.assertRaises(ValueError):
+            self.acknowledge(write, slot=selected_slot(previouslyBought=True))
+        self.assertFalse(self.acknowledge(write)["dispatch"])
+
     def test_one_exact_dispatch_then_cart_and_slot_reads(self):
         preflight = self.preflight()
         write = self.step("observe_delivery", **self.observation(preflight))

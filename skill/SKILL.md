@@ -518,6 +518,14 @@ pizza sauce, soy sauce, a substitute or a brand is suitable. Use `selection_reas
 for a useful explanation and `search_query` for a better localized search. Do not
 invent `semantic_authorization` from the user for normal culinary choices.
 
+Only when explicitly asked in a private Oda product search, set
+`include_previously_bought=true` on the initial Meal Concierge catalog request
+with `action=products`. Use `meal_concierge_catalog`, the Dots hosted Oda
+`call` or Duet's Oda connector `store`. Keep the retailer arguments unchanged.
+Label a true `previously_bought` as “bought before on this Oda account”.
+An absent field is unknown. Keep the same product choices. Never infer who
+bought it, a preference, stock or dietary suitability, or save this signal.
+
 A successful bounded search with zero products is empty only for that query.
 Rejected, unavailable or deadline results leave matching, availability and price
 unverified; they are not proof that ingredients are out of stock or unmatchable.

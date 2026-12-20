@@ -66,6 +66,26 @@ class HostedCartTest(unittest.TestCase):
                          "baseline_verified")
         return self.run_step("observe", **self.observation(self.run_step("add")))
 
+    def test_oda_aliases_keep_original_mutation_evidence_and_require_independent_readback(self):
+        write = self.dispatch_add()
+        ack = self.acknowledgement(write)
+        data = ack["cart"]
+        data["product_quantity_count"] = data.pop("productQuantityCount")
+        data["delivery_slot"] = data.pop("deliverySlot")
+        data["total_gross_amount"] = data.pop("totalGrossAmount")
+        digest = hosted_oda.arguments_digest(data)
+        data["groups"][0]["items"][0]["product"]["previously_bought"] = True
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.run_step("acknowledge", **{**ack, "cart": {**data, "deliverySlot": None}})
+        pending = self.run_step("acknowledge", **ack)
+        self.assertEqual(pending["status"], "verify_add")
+        record = cart.read_private(self.registry / "ledger.json", cart.JOURNAL_LIMIT)["current"]
+        self.assertEqual(record["add_response"]["response_sha256"], digest)
+        self.assertIs(record["add_response"]["is_error"], False)
+        check = self.observation(pending, data=data)
+        check["addresses"] = [{"id": 7, "is_selected": True}]
+        self.assertEqual(self.run_step("observe", **check)["status"], "added")
+
     def test_add_and_remove_require_separate_readback_and_original_product(self):
         write = self.dispatch_add()
         self.assertTrue(write["dispatch"])
