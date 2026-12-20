@@ -92,6 +92,11 @@ snake_case response fields. It rejects duplicate aliases. When a 2.7 search
 returns extra products, the client validates up to 40 rows per query, rejects
 larger replies and shows only the requested window in provider order.
 An abbreviated page reports `scope.truncated` and `scope.has_more`.
+For an explicit request in a private managed Oda catalog search, set
+`action=products` and `include_previously_bought=true`. The default is false.
+The optional boolean `previously_bought` describes one product on the connected
+account. Missing, malformed or conflicting signals are omitted. This local
+display option leaves ranking and shopping plans unchanged.
 Checkout and payment take place in Oda's shop.
 [Oda MCP specification](https://oda.com/mcp/manifest/)
 

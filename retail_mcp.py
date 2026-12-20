@@ -52,11 +52,13 @@ _ODA_RESPONSE_FIELDS = {
         "bottleDeposit", "deliveryFee", "surchargeThresholdDescription", "validationMessages", "groupType",
         "deliverySlot", "deliveryAddress", "isUnattendedDelivery", "deliveryDate", "isSelected", "isPrimary",
         "openDatetime", "closeDatetime", "isFull", "isUnavailable", "unavailableDescription", "cutoffTime",
-        "expireAt", "orderNumber", "grossAmount", "deliverySlotDisplay", "deliveryProgress", "deliveryWindow",
+        "expireAt", "orderNumber", "grossAmount", "deliverySlotDisplay", "deliveryProgress",
         "stopsBefore", "deliveriesCount", "difficultyString", "imageUrl", "isLikedByUser", "likeCount",
         "providerName", "isError",
     )
 }
+# The existing order view uses this spelling for tracking.
+_ODA_RESPONSE_FIELDS["deliveryWindow"] = "delivery_window"
 
 
 def _oda_response_fields(value: Any) -> Any:
@@ -72,7 +74,24 @@ def _oda_response_fields(value: Any) -> Any:
         result[field] = _oda_response_fields(item)
     if result.get("isError", False) is not False or "error" in result:
         raise HouseholdError("Oda returned an unsuccessful structured result")
+    # Cart and order replies may be journaled. Keep account purchase markers
+    # out of all regular responses, including product planning observations.
+    result.pop("previouslyBought", None)
     return result
+
+
+def _show_previous_purchases(products, rows):
+    """Annotate only the verified catalog window. Conflicting history is unknown."""
+    markers = {}
+    for row in rows:
+        product_id = row["id"]
+        flag = row.get("previously_bought", row.get("previouslyBought"))
+        if type(flag) is not bool or markers.setdefault(product_id, flag) is not flag:
+            markers[product_id] = None
+    for product in products:
+        flag = markers[product["product_id"]]
+        if flag is not None:
+            product["previously_bought"] = flag
 
 
 def _product_page(value, *, provider, requested_size, observed_at=None):
@@ -359,13 +378,18 @@ class RetailMcpClient:
                                      deadline=deadline) for query in queries}
         return self.call("product_search", {"queries": queries, "page": 1, "size": size}, deadline=deadline)
 
-    def call(self, tool: str, arguments: Mapping[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
+    def call(self, tool: str, arguments: Mapping[str, Any], *, deadline: float | None = None,
+             include_previously_bought: bool = False) -> dict[str, Any]:
         if not isinstance(tool, str) or not tool:
             raise HouseholdError(f"{self.label} tool is missing")
         timeout = 90.0 if deadline is None else deadline - time.monotonic()
         if timeout <= 0:
             raise RetailPreDispatchError(f"{self.label} operation deadline reached")
         provider_arguments = dict(arguments)
+        if type(include_previously_bought) is not bool or (include_previously_bought and (
+                type(self) is not RetailMcpClient or self.provider != "oda" or tool != "product_search"
+                or not isinstance(arguments.get("queries"), list) or len(arguments["queries"]) != 1)):
+            raise RetailPreDispatchError("Purchase markers require a single Oda catalog search")
         if self.provider == "oda" and tool in {"product_search", "recipe_search", "get_orders"} and "size" in provider_arguments:
             size = provider_arguments["size"]
             if type(size) is not int or not 1 <= size <= 20:
@@ -378,7 +402,9 @@ class RetailMcpClient:
             # The Swedish catalog's oil search uses rapsolja. Keep the exact
             # ingredient identity and the actual provider search observable.
             provider_arguments["queries"] = ["rapsolja"]
-        result = self._run(tool, provider_arguments, min(timeout, 90.0))
+        # Local display options never become retailer arguments or shared client state.
+        view = {"include_previously_bought": True} if include_previously_bought else {}
+        result = self._run(tool, provider_arguments, min(timeout, 90.0), **view)
         if translated_query:
             if result.get("query") != "rapsolja":
                 raise HouseholdError("Mathem product search query changed")
@@ -386,7 +412,7 @@ class RetailMcpClient:
             result["scope"]["provider_query"] = "rapsolja"
         return result
 
-    def _run(self, tool: str | None, arguments: dict[str, Any], timeout: float) -> dict[str, Any]:
+    def _run(self, tool: str | None, arguments: dict[str, Any], timeout: float, **view) -> dict[str, Any]:
         if not self.token_directory.is_dir():
             raise RetailPreDispatchError(f"{self.label} login is required")
         deadline = time.monotonic() + timeout
@@ -395,7 +421,7 @@ class RetailMcpClient:
             if remaining <= 0:
                 raise RetailPreDispatchError(f"{self.label} operation deadline reached")
             try:
-                return asyncio.run(self._run_async(tool, arguments, remaining))
+                return asyncio.run(self._run_async(tool, arguments, remaining, **view))
             except HouseholdError:
                 raise
             except Exception as exc:
@@ -410,7 +436,8 @@ class RetailMcpClient:
                         errors.extend(error.exceptions)
                 raise HouseholdError(f"{self.label} MCP is unavailable") from None
 
-    async def _run_async(self, tool: str | None, arguments: dict[str, Any], timeout: float, *, auth=None) -> dict[str, Any]:
+    async def _run_async(self, tool: str | None, arguments: dict[str, Any], timeout: float, *, auth=None,
+                         include_previously_bought: bool = False) -> dict[str, Any]:
         # Session negotiation, authentication and discovery can contact the
         # provider, but cannot dispatch the requested merchant tool. Once
         # call_tool begins, even a transport teardown failure is ambiguous.
@@ -476,9 +503,9 @@ class RetailMcpClient:
             raise HouseholdError(f"{self.label} rejected the operation")
         structured = getattr(result, "structured_content", getattr(result, "structuredContent", None))
         value = _json_value(structured)
-        return self._normalize_result(tool, arguments, value)
+        return self._normalize_result(tool, arguments, value, include_previously_bought=include_previously_bought)
 
-    def _normalize_result(self, tool, arguments, value):
+    def _normalize_result(self, tool, arguments, value, *, include_previously_bought=False):
         if not isinstance(value, dict):
             raise HouseholdError(f"{self.label} returned no structured result")
         if self.provider == "oda" and tool != "product_search":
@@ -511,6 +538,8 @@ class RetailMcpClient:
                                        requested_size=requested_size if self.provider == "oda" else None)
             if self.provider == "oda" and queries != [value["result"][0]["query"]]:
                 raise HouseholdError("Product search result query changed")
+            if self.provider == "oda" and include_previously_bought is True:
+                _show_previous_purchases(normalized["products"], value["result"][0]["products"])
             if isinstance(requested_size, int) and not isinstance(requested_size, bool):
                 normalized["scope"]["requested_size"] = requested_size
             return normalized

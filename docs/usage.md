@@ -90,6 +90,11 @@ Product suggestions and price estimates cover **menu ingredients**; personal
 extras stay on the ordinary list and are not included in the estimate. Delivery
 fees and recurring groceries are also excluded from this view.
 
+In a private chat with a managed Oda installation, try “Search for oats and
+show which ones this account has bought before.” Only products Oda marks as
+previous purchases get that label. This request leaves product selection
+unchanged. Meal Concierge does not save these markers in the household.
+
 Oda suggestions may serve as a reference when shopping at REMA, but they do not
 verify REMA's assortment, prices or stock. Prices and availability always belong
 to the named retailer. One installation does not compare several connected

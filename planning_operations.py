@@ -20,7 +20,7 @@ import secrets
 import time
 from typing import Any, Mapping
 from core import HouseholdError, cart_contents, cart_summary
-from retail_mcp import RetailPreDispatchError
+from retail_mcp import RetailMcpClient, RetailPreDispatchError
 from meny import MAX_CART_CLICKS, MENY_CART_TIMEOUT, MenyBrowserError, MenyCartStoppedError, MenyClient
 from recipes import RecipeError, normalize_recipe, prepare_recipe_input, validate_recipe_image, recipe_key, scale_recipe, validate_week
 from recipes import recipe_provider_problem, RECIPE_CATEGORIES
@@ -2537,6 +2537,12 @@ class PlanningOperations:
 
     def _catalog(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action")
+        history = request.get("include_previously_bought", False)
+        if type(history) is not bool:
+            raise HouseholdError("include_previously_bought must be true or false")
+        if history and (action != "products" or self.provider != "oda"
+                        or not isinstance(self.provider_client, RetailMcpClient)):
+            raise HouseholdError("Purchase markers require a direct managed Oda product search")
         kwargs = {
             "deadline": request.get("_deadline"),
             "allow_recovery": request.get("_allow_browser_recovery") is True,
@@ -2546,6 +2552,8 @@ class PlanningOperations:
             if not isinstance(query_value, str):
                 raise HouseholdError("catalog query must be text")
             query = query_value.strip()
+            if history:
+                kwargs["include_previously_bought"] = True
             return self.provider_client.call("product_search", {"queries": [query], "page": 1, "size": bounded_limit(request.get("limit"), default=5, maximum=MAX_PRODUCTS)}, **kwargs)
         if action == "recipes":
             query = request.get("query", "")

@@ -23,6 +23,44 @@ from service import Application
 
 
 class ProviderProtocolTests(unittest.TestCase):
+    def test_purchase_markers_stop_before_an_attached_transport(self):
+        class Attached(RetailMcpClient):
+            def _run(self, tool, arguments, timeout):
+                raise AssertionError("attached transport must not receive this request")
+
+        with self.assertRaises(RetailPreDispatchError):
+            Attached("/unused").call("product_search", {"queries": ["oats"]}, include_previously_bought=True)
+
+    def test_previous_purchases_are_opt_in_for_direct_managed_oda_catalog_only(self):
+        from test_provider_oauth import ProviderWire, seed, use_wire
+        with tempfile.TemporaryDirectory() as root:
+            client, _ = seed(Path(root))
+            page = {"query": "oats", "has_more": False, "products": [
+                {"id": 1, "name": "Oats", "previously_bought": True}]}
+            wire = ProviderWire(tool_results={"product_search": {"result": [page]}})
+            store = StateStore(Path(root) / "household", {"provider": "oda", "household": "Synthetic Oda"})
+            request = {"operation": "catalog", "action": "products", "query": "oats"}
+            with use_wire(wire):
+                app = Application(store, client, None)
+                before = store.read()
+                for option in ({}, {"include_previously_bought": True}, {"include_previously_bought": False}, {}):
+                    result = app.handle({**request, **option})
+                    self.assertIs(result["products"][0].get("previously_bought"),
+                                  True if option.get("include_previously_bought") else None)
+                self.assertEqual(before, store.read())
+                for invalid in ({"include_previously_bought": "true"}, {"include_previously_bought": 1},
+                                {"include_previously_bought": True, "action": "recipes"},
+                                {"include_previously_bought": True, "action": "usuals"}):
+                    with self.assertRaises(HouseholdError):
+                        app.handle({**request, **invalid})
+                for provider, queries in (("mathem", ["oats"]), ("oda", ["oats", "rice"])):
+                    with self.assertRaises(RetailPreDispatchError):
+                        RetailMcpClient(root, provider=provider).call("product_search", {"queries": queries},
+                                                                    include_previously_bought=True)
+            self.assertEqual(len(wire.tool_calls), 4)
+            for params in wire.tool_calls:
+                self.assertEqual(params["arguments"], {"queries": ["oats"], "page": 1, "size": 5})
+
     def test_oda_cart_reads_and_write_receipts_preserve_lines_fees_and_delivery(self):
         client = RetailMcpClient("/unused")
         item = {"product": {"id": 8, "name": "Oats", "price": "10.00"}, "quantity": 2,
@@ -65,6 +103,9 @@ class ProviderProtocolTests(unittest.TestCase):
         self.assertEqual(client._normalize_result("get_orders", {}, orders),
                          {"orders": [{"orderNumber": "123", "deliverySlotDisplay": "Morning", "grossAmount": 23}],
                           "hasMore": True})
+        for field in ("delivery_window", "deliveryWindow"):
+            tracking = client._normalize_result("order_tracking", {}, {field: "Morning"})
+            self.assertEqual(tracking["delivery_window"], "Morning")
 
     def test_direct_oda_catalog_and_order_page_sizes_stop_before_transport(self):
         with tempfile.TemporaryDirectory() as root:

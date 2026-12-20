@@ -18,6 +18,51 @@ def batch(query, ref):
 
 
 class ProductBatchTests(unittest.TestCase):
+    def test_requested_purchase_markers_require_consistent_exact_booleans_per_returned_id(self):
+        client = RetailMcpClient("/unused")
+        args = {"queries": ["oats"], "size": 9}
+        rows = [{"id": i, "name": "Oats", "price": "4.00"} for i in range(1, 11)]
+        for row, value in zip(rows, [True, False, None, 1, 0, "false", True, True]):
+            row["previously_bought"] = value
+        rows.extend([{**rows[6], "previously_bought": False}, {"id": 8, "name": "Oats", "price": "4.00"}])
+
+        def read(rows, **kwargs):
+            page = {"query": "oats", "has_more": False, "products": rows}
+            return client._normalize_result("product_search", args, {"result": [page]}, **kwargs)["products"]
+
+        original = deepcopy(rows)
+        marked = read(rows, include_previously_bought=True)
+        self.assertEqual([p["product_id"] for p in marked], list(range(1, 10)))
+        self.assertIs(marked[0].pop("previously_bought"), True)
+        self.assertIs(marked[1].pop("previously_bought"), False)
+        self.assertTrue(all("previously_bought" not in p for p in marked))
+        self.assertEqual(rows, original)
+        for product in read(rows):
+            self.assertNotIn("previously_bought", product)
+        for extra in ({"previouslyBought": True}, {"price": "5.00"}):
+            with self.assertRaises(HouseholdError):
+                read([*rows, {**rows[0], **extra}], include_previously_bought=True)
+
+    def test_purchase_markers_cannot_change_planning_or_escape_in_provider_records(self):
+        from product_planner import product_plan_digest
+        client = RetailMcpClient("/unused")
+        args = {"queries": ["oats"], "size": 5}
+        page = batch("oats", 1)
+        product = page["products"][0]
+        digests = set()
+        for flag in (True, False, None):
+            product["previouslyBought"] = flag
+            result = client._normalize_result("product_search", args, {"result": [page]})
+            self.assertNotIn("previously", str(result))
+            digests.add(product_plan_digest({"requirements": [{"observation": result}]}))
+            shown = client._normalize_result("product_search", args, {"result": [page]},
+                                             include_previously_bought=True)
+            self.assertIs(shown["products"][0].get("previously_bought"), flag)
+            for tool in ("get_cart", "get_order", "get_orders", "likely_to_buy"):
+                reply = client._normalize_result(tool, {}, {"items": [product, {"previously_bought": flag}]})
+                self.assertNotIn("previously", str(reply))
+        self.assertEqual(len(digests), 1)
+
     def test_oda_snake_case_search_validates_then_limits_single_and_batch_pages(self):
         client = RetailMcpClient("/unused")
         product = {"id": 1, "name": "Oats", "price": "10.00", "description": "500 g",
