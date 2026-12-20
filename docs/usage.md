@@ -90,7 +90,8 @@ Product suggestions and price estimates cover **menu ingredients**; personal
 extras stay on the ordinary list and are not included in the estimate. Delivery
 fees and recurring groceries are also excluded from this view.
 
-In a private chat with a managed Oda installation, try “Search for oats and
+In a private Oda chat using the managed client, the Dots plugin or the Duet
+connector, try “Search for oats and
 show which ones this account has bought before.” Only products Oda marks as
 previous purchases get that label. This request leaves product selection
 unchanged. Meal Concierge does not save these markers in the household.

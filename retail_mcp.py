@@ -24,6 +24,7 @@ import time
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
+import oda_responses
 from core import HouseholdError, cart_contents, cart_summary, validate_delivery_slot
 from product_observations import _mathem_ore, normalize_retail_product_search, normalize_retail_product_search_batch
 
@@ -40,69 +41,6 @@ REQUIRED_TOOLS = frozenset({
     "manipulate_cart", "get_delivery_addresses", "get_delivery_slots",
     "select_delivery_slot", "get_orders", "get_order", "order_tracking",
 })
-
-# Oda MCP 2.7 emits the manifest names. Map only known response fields back
-# to the names used by the existing validators. Request fields, dietary
-# evidence (e.g. may_contain) and opaque identifiers keep their spelling.
-_ODA_RESPONSE_FIELDS = {
-    re.sub(r"[A-Z]", lambda match: "_" + match[0].lower(), field): field
-    for field in (
-        "hasMore", "unitPrice", "unitName", "brandId", "thumbnailUrl", "previouslyBought", "isAvailable",
-        "productQuantityCount", "totalGrossAmount", "totalBreakdown", "productDiscounts", "couponDiscount",
-        "bottleDeposit", "deliveryFee", "surchargeThresholdDescription", "validationMessages", "groupType",
-        "deliverySlot", "deliveryAddress", "isUnattendedDelivery", "deliveryDate", "isSelected", "isPrimary",
-        "openDatetime", "closeDatetime", "isFull", "isUnavailable", "unavailableDescription", "cutoffTime",
-        "expireAt", "orderNumber", "grossAmount", "deliverySlotDisplay", "deliveryProgress",
-        "stopsBefore", "deliveriesCount", "difficultyString", "imageUrl", "isLikedByUser", "likeCount",
-        "providerName", "isError",
-    )
-}
-# The existing order view uses this spelling for tracking.
-_ODA_RESPONSE_FIELDS["deliveryWindow"] = "delivery_window"
-
-
-def _oda_response_fields(value: Any) -> Any:
-    if isinstance(value, list):
-        return [_oda_response_fields(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    result = {}
-    for key, item in value.items():
-        field = _ODA_RESPONSE_FIELDS.get(key, key)
-        if field in result:
-            raise HouseholdError("Oda returned ambiguous field aliases")
-        result[field] = _oda_response_fields(item)
-    if result.get("isError", False) is not False or "error" in result:
-        raise HouseholdError("Oda returned an unsuccessful structured result")
-    # Cart and order replies may be journaled. Keep account purchase markers
-    # out of all regular responses, including product planning observations.
-    result.pop("previouslyBought", None)
-    return result
-
-
-def _show_previous_purchases(products, rows):
-    """Annotate only the verified catalog window. Conflicting history is unknown."""
-    markers = {}
-    for row in rows:
-        product_id = row["id"]
-        flag = row.get("previously_bought", row.get("previouslyBought"))
-        if type(flag) is not bool or markers.setdefault(product_id, flag) is not flag:
-            markers[product_id] = None
-    for product in products:
-        flag = markers[product["product_id"]]
-        if flag is not None:
-            product["previously_bought"] = flag
-
-
-def _product_page(value, *, provider, requested_size, observed_at=None):
-    # Decide per query so a malformed sibling cannot discard a valid page.
-    pages = value.get("result")
-    extra = (provider == "oda" and isinstance(pages, list) and len(pages) == 1
-             and isinstance(pages[0], dict) and "has_more" in pages[0])
-    return normalize_retail_product_search(
-        _oda_response_fields(value) if provider == "oda" else value, provider=provider,
-        observed_at=observed_at, requested_size=requested_size, allow_extra=extra,
-    )
 
 
 RETAIL_TIMESTAMP = re.compile(
@@ -363,6 +301,11 @@ class RetailMcpClient:
         self._detail_cache = {}
         self._detail_cache_lock = Lock()
 
+    @property
+    def supports_purchase_markers(self) -> bool:
+        # Subclasses such as the attached Muse transport have distinct protocols.
+        return type(self) is RetailMcpClient and self.provider == "oda"
+
     def probe(self) -> dict[str, Any]:
         return self._run(None, {}, 90.0)
 
@@ -387,7 +330,7 @@ class RetailMcpClient:
             raise RetailPreDispatchError(f"{self.label} operation deadline reached")
         provider_arguments = dict(arguments)
         if type(include_previously_bought) is not bool or (include_previously_bought and (
-                type(self) is not RetailMcpClient or self.provider != "oda" or tool != "product_search"
+                not self.supports_purchase_markers or tool != "product_search"
                 or not isinstance(arguments.get("queries"), list) or len(arguments["queries"]) != 1)):
             raise RetailPreDispatchError("Purchase markers require a single Oda catalog search")
         if self.provider == "oda" and tool in {"product_search", "recipe_search", "get_orders"} and "size" in provider_arguments:
@@ -509,7 +452,7 @@ class RetailMcpClient:
         if not isinstance(value, dict):
             raise HouseholdError(f"{self.label} returned no structured result")
         if self.provider == "oda" and tool != "product_search":
-            value = _oda_response_fields(value)
+            value = oda_responses.fields(value)
         if tool == "manipulate_cart":
             # Both retail manifests return an updated grouped cart. A transport
             # admission or bare success flag cannot establish that ending.
@@ -531,15 +474,14 @@ class RetailMcpClient:
             requested_size = arguments.get("size", 5 if self.provider == "oda" else None)
             if isinstance(queries, list) and len(queries) > 1:
                 if self.provider == "oda":
-                    _oda_response_fields({key: item for key, item in value.items() if key != "result"})
-                return normalize_retail_product_search_batch(value, queries, size=requested_size, provider=self.provider,
-                                                             normalize_page=_product_page)
-            normalized = _product_page(value, provider=self.provider,
-                                       requested_size=requested_size if self.provider == "oda" else None)
+                    oda_responses.fields({key: item for key, item in value.items() if key != "result"})
+                return normalize_retail_product_search_batch(value, queries, size=requested_size, provider=self.provider)
+            normalized = normalize_retail_product_search(value, provider=self.provider,
+                                                         requested_size=requested_size if self.provider == "oda" else None)
             if self.provider == "oda" and queries != [value["result"][0]["query"]]:
                 raise HouseholdError("Product search result query changed")
             if self.provider == "oda" and include_previously_bought is True:
-                _show_previous_purchases(normalized["products"], value["result"][0]["products"])
+                oda_responses.show_previous_purchases(normalized["products"], value["result"][0]["products"])
             if isinstance(requested_size, int) and not isinstance(requested_size, bool):
                 normalized["scope"]["requested_size"] = requested_size
             return normalized

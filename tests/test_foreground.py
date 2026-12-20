@@ -551,6 +551,10 @@ class HostedOdaForegroundTests(unittest.TestCase):
         for key, value in (("address_edit_path", "/no/account/delivery/edit/8/"), ("total_ore", 4000)):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "exact order|amount or delivery date"):
                 self.finish({**reply, "browser": {**reply["browser"], key: value}})
+        for bad in ({"delivery_address_id": 8}, {"deliveryAddressId": "7"}):
+            with self.assertRaisesRegex(ValueError, "different delivery address"):
+                self.finish({**reply, "order": {**reply["order"], **bad}})
+        reply["order"]["delivery_address_id"] = 7
         current, code = self.finish(reply)
         self.assertEqual(code, 0, current)
         self.assertTrue(current["result"]["handoff_ready"])
@@ -702,6 +706,29 @@ class HostedOdaForegroundTests(unittest.TestCase):
         payload = (self.calls / f"{self.identifier}.json").read_text()
         self.assertNotIn("rosenkål", payload)
         self.assertNotIn("Synthetic sprouts", payload)
+
+    def test_hosted_purchase_marker_is_bound_to_the_request_and_absent_on_replay(self):
+        request = {"operation": "catalog", "action": "products", "query": "oats", "response_view": "agent"}
+        with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+            foreground.cli.read_request(io.BytesIO(b'{"operation":"catalog","include_previously_bought":false,'
+                                                   b'"include_previously_bought":true}'))
+        with self.assertRaises(ValueError):
+            self.begin({**request, "include_previously_bought": 1})
+        frame = self.begin({**request, "include_previously_bought": True})[0]["hosted_request"]
+        self.assertEqual(frame["arguments"], {"queries": ["oats"], "page": 1, "size": 5})
+        with self.assertRaisesRegex(ValueError, "different input"):
+            self.begin(request)
+        reply = {key: frame[key] for key in ("read_id", "plugin_id", "tool", "arguments")}
+        row = {"id": 42, "name": "Oats", "previously_bought": True}
+        reply.update(observed_at=datetime.now(timezone.utc).isoformat(),
+                     catalog={"result": [{"query": "oats", "has_more": False, "products": [row]}]})
+        with self.assertRaises(ValueError):
+            self.finish({**reply, "include_previously_bought": True})
+        result, code = self.finish(reply)
+        self.assertEqual(code, 0)
+        self.assertIs(result["result"]["products"][0]["previously_bought"], True)
+        self.assertNotIn("previously", (self.calls / f"{self.identifier}.json").read_text())
+        self.assertNotIn("previously", str(self.begin({**request, "include_previously_bought": True})))
 
     def test_hosted_catalog_at_page_limit_completes_without_truncation(self):
         maximum = hosted_oda.MAX_PRODUCTS

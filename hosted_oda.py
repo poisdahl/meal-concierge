@@ -8,6 +8,7 @@ import math
 import re
 import uuid
 
+import oda_responses
 from agent_views import project_agent_result
 from core import HouseholdError, cart_contents, contains_line_controls, money_cents
 from product_observations import MAX_PRODUCTS, normalize_retail_product_search, validated_retail_product_batches
@@ -30,12 +31,24 @@ TRACKING_STATUSES = {"unpaid_order", "unpaid_order_change", "paid_and_modifiable
                      "picking", "shipped", "delivered", "failed", "cancelled"}
 
 
+def provider_fields(data, *, reject_purchase_markers=False):
+    """Normalize only the Oda part of a host-supplied observation."""
+    try:
+        return oda_responses.fields(data, reject_purchase_markers=reject_purchase_markers)
+    except oda_responses.ResponseError as exc:
+        raise ValueError("the original Oda provider observation returned an error or ambiguous aliases") from exc
+
+
 def tool_request(request):
     operation, action = request.get("operation"), request.get("action")
     tool = TOOLS.get(operation, {}).get(action) if isinstance(operation, str) and isinstance(action, str) else None
     if not tool or request.get("response_view") != "agent":
         raise ValueError("hosted Oda supports only cart get and the discovered read-only actions")
     extras = set(request) - {"operation", "action", "response_view"}
+    if tool == "product_search" and "include_previously_bought" in extras:
+        if type(request["include_previously_bought"]) is not bool:
+            raise ValueError("include_previously_bought must be true or false")
+        extras.remove("include_previously_bought")
     if (operation, action) == ("delivery", "options"):
         if extras:
             raise ValueError("one-off delivery options start with the store's current local date")
@@ -219,12 +232,8 @@ def recipes(data, arguments, *, provider="oda"):
     return {"provider": provider, "query": arguments["query"], "recipes": rows, "has_more": data["hasMore"]}
 
 
-def reports_search_error(value):
-    return isinstance(value, dict) and (value.get("isError", False) is not False or "error" in value)
-
-
 def product_search_views(data, arguments, observed_at, *, provider="oda", evidence=EVIDENCE):
-    if not isinstance(data, dict) or reports_search_error(data):
+    if not isinstance(data, dict) or oda_responses.reports_error(data):
         raise ValueError("expected a successful structured Oda product search")
     if (not isinstance(arguments, dict) or arguments.keys() != {"queries", "page", "size"}
             or type(arguments["page"]) is not int or arguments["page"] != 1):
@@ -234,21 +243,14 @@ def product_search_views(data, arguments, observed_at, *, provider="oda", eviden
         raise ValueError(f"hosted Oda product search requires a size of 1 to {MAX_PRODUCTS}")
     # The official app sometimes returns extra rows. Validate the whole bounded reply,
     # including conflicting duplicate IDs beyond the requested window, before offering choices.
+    if provider == "oda":
+        provider_fields({key: item for key, item in data.items() if key != "result"})
     batches = validated_retail_product_batches(data, arguments["queries"], size=size)
     views, products_by_id = {}, {}
     if observed_at is None:
         observed_at = datetime.now(timezone.utc).isoformat()
-    for batch in batches:
-        if reports_search_error(batch):
-            raise ValueError("expected a successful structured Oda product search")
-        raw = batch.get("products")
-        if isinstance(raw, list):
-            if len(raw) > MAX_PRODUCTS:
-                raise HouseholdError(f"Oda returned more than {MAX_PRODUCTS} products for one query. Retry with a fresh, complete app reply.")
-            if any(reports_search_error(row) for row in raw):
-                raise ValueError("expected a successful structured Oda product search")
-        view = normalize_retail_product_search({"result": [batch]}, observed_at=observed_at, provider=provider)
-        products = view["products"]
+
+    def inspect_page(products):
         # The hosted product search schema supplies no ingredient or allergen labels.
         for product in products:
             product.pop("dietary_evidence", None)
@@ -256,20 +258,31 @@ def product_search_views(data, arguments, observed_at, *, provider="oda", eviden
                 raise ValueError("hosted Oda product display contains control text")
             if products_by_id.setdefault(product["product_id"], product) != product:
                 raise HouseholdError("Oda returned conflicting observations for the same product across search queries")
-        window = {row["id"] for row in raw[:size]}
-        view["products"] = [product for product in products if product["product_id"] in window]
-        scope = view["scope"]
-        scope.update(requested_size=size, returned=len(view["products"]), provider_returned=len(raw),
-                     provider_has_more=batch["hasMore"], truncated=len(raw) > size,
-                     has_more=batch["hasMore"] or len(raw) > size, semantics="bounded_provider_order", evidence=evidence)
+
+    for batch in batches:
+        if provider != "oda":
+            raw = batch.get("products")
+            if oda_responses.reports_error(batch) or (isinstance(raw, list) and any(map(oda_responses.reports_error, raw))):
+                raise ValueError("expected a successful structured Oda product search")
+        try:
+            view = normalize_retail_product_search({"result": [batch]}, observed_at=observed_at, provider=provider,
+                                                   requested_size=size, inspect_hosted_page=inspect_page)
+        except oda_responses.ResponseError as exc:
+            raise ValueError("expected a successful structured Oda product search") from exc
+        view["scope"].update(semantics="bounded_provider_order", evidence=evidence)
         views[batch["query"]] = view
     return views
 
 
-def catalog_view(tool, data, arguments, observed_at):
+def catalog_view(tool, data, arguments, observed_at, *, provider="oda", evidence=EVIDENCE,
+                 include_previously_bought=False):
     if tool == "product_search":
-        return product_search_views(data, arguments, observed_at)[arguments["queries"][0]]
-    return recipes(data, arguments)
+        views = product_search_views(data, arguments, observed_at, provider=provider, evidence=evidence)
+        view = views[arguments["queries"][0]]
+        if provider == "oda" and include_previously_bought is True and len(arguments["queries"]) == 1:
+            oda_responses.show_previous_purchases(view["products"], data["result"][0]["products"])
+        return view
+    return recipes(provider_fields(data) if provider == "oda" else data, arguments, provider=provider)
 
 
 def delivery_view(data, arguments):
@@ -374,8 +387,12 @@ def order_change_handoff(tracking, order, browser, addresses):
             or any(change not in ("items", "delivery", "cancel") for change in available)
             or len(set(available)) != len(available)):
         raise ValueError("no supported change control was verified on the original Oda order")
-    if not isinstance(order, dict) or "error" in order or order.get("isError", False) is not False:
+    if not isinstance(order, dict) or oda_responses.reports_error(order):
         raise ValueError("the original Oda order detail is unavailable")
+    order = provider_fields(order)
+    if "deliveryAddressId" in order and (type(order["deliveryAddressId"]) is not int
+                                           or order["deliveryAddressId"] != address):
+        raise ValueError("the Oda order belongs to a different delivery address")
     detail = orders_view("get_order", order, {"order_number": order_id})
     if (type(browser["total_ore"]) is not int or browser["total_ore"] != money_cents(order["grossAmount"])
             or browser["delivery_date"] != order["deliveryDate"]):
@@ -412,13 +429,15 @@ def complete(frame, reply):
         return {"ok": False, "status": "hosted_oda_unavailable",
                 "next": "Check the original Oda plugin and authorization before asking for a new read."}
     data = reply[field]
-    if not isinstance(data, dict) or data.get("isError", False) is not False or "error" in data:
+    if not isinstance(data, dict) or oda_responses.reports_error(data):
         raise ValueError("expected a successful structured Oda result")
     arguments = reply.get("arguments")
     if field == "cart" and "arguments" in reply and arguments != {}:
         raise ValueError("the hosted Oda cart read takes no arguments")
     if field != "cart" and (not isinstance(arguments, dict) or arguments_digest(arguments) != frame["arguments_sha256"]):
         raise ValueError("arguments do not match the original hosted Oda request")
+    if field != "catalog":
+        data = provider_fields(data)
     if options:
         from hosted_oda_options import observed_options
 
@@ -428,7 +447,8 @@ def complete(frame, reply):
     if field == "cart":
         result = cart_view(data)
     elif field == "catalog":
-        result = catalog_view(tool, data, arguments, observation.isoformat())
+        result = catalog_view(tool, data, arguments, observation.isoformat(),
+                              include_previously_bought=frame.get("include_previously_bought", False))
     elif field == "delivery":
         result = delivery_view(data, arguments)
     else:

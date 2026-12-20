@@ -62,7 +62,7 @@ def observed_options(frame, cart, reads, cart_time, checked):
         if not previous_time <= observed <= checked:
             raise ValueError("Oda delivery observations changed time or order")
         previous_time = observed
-        data = actual["delivery"]
+        data = hosted_oda.provider_fields(actual["delivery"])
         day = required["arguments"]["delivery_date"]
         hosted_oda.delivery_view(data, required["arguments"])  # Checks date, unique slot IDs and the original Oda schema.
         dates.append(day)

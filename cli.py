@@ -26,7 +26,14 @@ def read_request(stream):
     raw = stream.read(MAX_INPUT + 1)
     if len(raw) > MAX_INPUT:
         raise ValueError('request exceeds the meal concierge size limit')
-    request = json.loads(raw)
+    # This client is also packaged without the server modules.
+    def unique_fields(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return result
+
+    request = json.loads(raw, object_pairs_hook=unique_fields)
     if not isinstance(request, dict) or not isinstance(request.get('operation'), str):
         raise ValueError('request must be an object with a string operation')
     return request

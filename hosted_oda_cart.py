@@ -10,6 +10,7 @@ import re
 import stat
 import uuid
 
+import oda_responses
 import hosted_oda
 import hosted_oda_delivery
 import hosted_oda_menu
@@ -385,7 +386,7 @@ def address_selection(addresses):
     if not isinstance(addresses, list) or not 1 <= len(addresses) <= 100:
         raise ValueError("Oda cart writes require a stable selected-address observation")
     identifiers, selections = set(), []
-    for item in addresses:
+    for item in hosted_oda.provider_fields(addresses, reject_purchase_markers=True):
         require_fields(item, ("id", "isSelected"))
         identity, selected = item["id"], item["isSelected"]
         if not provider_id(identity) or type(selected) is not bool or identity in identifiers:
@@ -401,6 +402,18 @@ def address_selection(addresses):
 def account_fingerprint(addresses, key):
     payload = hosted_oda.arguments_digest(address_selection(addresses))
     return hmac.new(bytes.fromhex(key), payload.encode(), hashlib.sha256).hexdigest()
+
+
+def provider_observations(value):
+    # The frame, arguments, browser evidence and local is_error have distinct
+    # contracts. Keep product pages raw until the search validator sees them.
+    keys = {"cart", "slots", "existing_orders", "order", "tracking"}
+    return {key: hosted_oda.provider_fields(item) if key in keys else item for key, item in value.items()}
+
+
+def cart_response_digest(cart):
+    """Bind the original cart spelling and amounts, excluding purchase history."""
+    return hosted_oda.arguments_digest(oda_responses.without_purchase_markers(cart))
 
 
 def validate_cart(cart):
@@ -648,6 +661,9 @@ def review_cart_prices(record, value, key):
     pending = record.get("price_read")
     if not pending:
         raise ValueError("request a fresh price read on the original Oda menu operation")
+    # Older evidence was hashed with the original wire field names.
+    original = value.get("cart")
+    value = provider_observations(value)
     _, observed_at = bound_observation(record, pending, value, key)
     cart = value["cart"]
     if not cart_matches(cart, record, True):
@@ -659,9 +675,12 @@ def review_cart_prices(record, value, key):
     # Older add receipts only bound the price and identity together. The hash
     # of their original successful response can still prove an identical cart.
     original_identity = reply.get("product_identity_match", reply.get("product_details_match")) is True
-    if not original_identity and ("product_identity_match" in reply
-            or hosted_oda.arguments_digest(cart) != record["add_response"].get("response_sha256")):
-        raise ValueError("the original Oda addition has insufficient matching product evidence for repricing")
+    if not original_identity:
+        saved = record["add_response"].get("response_sha256")
+        # Older receipts could also bind the exact unfiltered response.
+        if "product_identity_match" in reply or saved not in (cart_response_digest(original),
+                                                              hosted_oda.arguments_digest(original)):
+            raise ValueError("the original Oda addition has insufficient matching product evidence for repricing")
     if review.get("approved"):
         if review["cart_sha256"] != prices["cart_sha256"]:
             raise ValueError("the Oda cart changed after price approval; review its current terms again")
@@ -806,7 +825,7 @@ def acknowledge(record, value):
             or not dispatched <= observed <= now()):
         raise ValueError("the original hosted Oda dispatch time could not be verified")
     added = status == "awaiting_add_response"
-    result = value["cart"]
+    result = hosted_oda.provider_fields(value["cart"])
     if value["is_error"]:
         if result is not None:
             raise ValueError("a confirmed Oda provider error has no successful cart response")
@@ -834,7 +853,7 @@ def acknowledge(record, value):
     record[step + "_response"] = {
         "frame_id": pending["frame_id"], "dispatched_at": dispatched.isoformat(), "observed_at": observed.isoformat(),
         "arguments_sha256": hosted_oda.arguments_digest(pending["arguments"]),
-        "response_sha256": hosted_oda.arguments_digest(result),
+        "response_sha256": cart_response_digest(value["cart"]),
         "invocation_sha256": hosted_oda.arguments_digest(invocation) if invocation is not None else None,
         "is_error": value["is_error"]}
     record.pop("recovery_read", None)
@@ -1174,6 +1193,8 @@ def advance_cart(record, value, key, locks):
     if "menu" in record and record["status"] == "added":
         record.pop("price_read", None)
         record["menu"].pop("cart_price_review", None)
+    if action in {"observe", "observe_menu_search", "observe_recovery"}:
+        value = provider_observations(value)
     if action == "observe":
         observe(record, value, key, locks)
     elif action == "observe_menu_search":
@@ -1364,14 +1385,14 @@ def run(state, directory, operation_id, value, plugin, build, *, library_transac
                     raise ValueError("use a fresh Oda reduction read frame or archive preview from the selected recovery build")
                 record["reduction"].pop("archive_review", None)
                 record["reduction_readback_build"] = build
-            delivery_dispatch = protocol.advance(record, value, saved["key"])
+            delivery_dispatch = protocol.advance(record, provider_observations(value), saved["key"])
         elif "delivery" in record:
             if record["status"] in checkout.PENDING:
                 checkout.migrate_retirement(record["delivery"]["checkout"], saved.get("checkout_recovery_version"))
             if action == "prepare_vipps_retry" and record["status"] == "checkout_readback":
                 checkout.start_vipps_retry(record, value, build)
             elif action != "observe_vipps_retry" or approved_retry_build:
-                delivery_dispatch = hosted_oda_delivery.advance(record, value, saved["key"])
+                delivery_dispatch = hosted_oda_delivery.advance(record, provider_observations(value), saved["key"])
                 if approved_retry_build and delivery_dispatch:
                     record["build"] = build
             else:

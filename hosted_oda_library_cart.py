@@ -562,7 +562,7 @@ def order_eligibility(state, binding, version, data, journal, operation, request
                                   "tracking", "order", "browser", "order_observed_at"))
     frame = existing["frame"]
     _, observed = cart.bound_times({"account": journal["account"]}, frame, request, journal["ledger"]["key"], "order_observed_at")
-    tracking = hosted_oda.orders_view("order_tracking", verified_provider_result(request["tracking"]),
+    tracking = hosted_oda.orders_view("order_tracking", verified_provider_result(hosted_oda.provider_fields(request["tracking"])),
                                      {"order_number": existing["order_id"]})
     if tracking["status"] != "paid_and_modifiable" and (request["order"] is not None or request["browser"] is not None):
         raise ValueError("an ineligible order requires only its exact tracking and selected account observation")

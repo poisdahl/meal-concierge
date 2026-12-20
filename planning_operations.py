@@ -20,7 +20,7 @@ import secrets
 import time
 from typing import Any, Mapping
 from core import HouseholdError, cart_contents, cart_summary
-from retail_mcp import RetailMcpClient, RetailPreDispatchError
+from retail_mcp import RetailPreDispatchError
 from meny import MAX_CART_CLICKS, MENY_CART_TIMEOUT, MenyBrowserError, MenyCartStoppedError, MenyClient
 from recipes import RecipeError, normalize_recipe, prepare_recipe_input, validate_recipe_image, recipe_key, scale_recipe, validate_week
 from recipes import recipe_provider_problem, RECIPE_CATEGORIES
@@ -2541,7 +2541,7 @@ class PlanningOperations:
         if type(history) is not bool:
             raise HouseholdError("include_previously_bought must be true or false")
         if history and (action != "products" or self.provider != "oda"
-                        or not isinstance(self.provider_client, RetailMcpClient)):
+                        or getattr(self.provider_client, "supports_purchase_markers", False) is not True):
             raise HouseholdError("Purchase markers require a direct managed Oda product search")
         kwargs = {
             "deadline": request.get("_deadline"),

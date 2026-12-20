@@ -8,6 +8,7 @@ import uuid
 
 from core import contains_line_controls
 import hosted_oda
+import oda_responses
 from retail_mcp import MATHEM_ENDPOINT, ODA_ENDPOINT, normalize_retail_delivery_slots
 from service_common import safe_order_id
 from shopping_lists import _page, build_list
@@ -122,6 +123,8 @@ def start(request):
                 raise ValueError("A catalog search does not need a delivery address.")
         elif type(address) is not int or not 0 < address < 2**53:
             raise ValueError("Confirm the selected address ID from the original retailer account first.")
+        if provider != "oda" and "include_previously_bought" in extra:
+            raise ValueError("Purchase markers require an Oda connector product search.")
         arguments = {key: request[key] for key in extra - {"selected_address_id"}}
         tool, arguments = hosted_oda.tool_request({"operation": operation, "action": action,
                                                   "response_view": "agent", **arguments})
@@ -131,16 +134,17 @@ def start(request):
     now = datetime.now(timezone.utc)
     return {"provider": provider, "transport": transport, "origin": origin, "tool": tool,
             "read_id": str(uuid.uuid4()), "arguments": arguments,
+            **({"include_previously_bought": True} if request.get("include_previously_bought") is True else {}),
             "arguments_sha256": hosted_oda.arguments_digest(arguments),
             "issued_at": now.isoformat(), "expires_at": (now + timedelta(minutes=5)).isoformat(),
             "account_check": {"tool": "get_delivery_addresses", "arguments": {},
                               "selected_address_id": address} if address is not None else None}
 
 
-def connector_fields(value):
+def mathem_fields(value):
     """Accept the manifest's snake_case names and the existing wire aliases."""
     if isinstance(value, list):
-        return [connector_fields(item) for item in value]
+        return [mathem_fields(item) for item in value]
     if not isinstance(value, dict):
         return value
     result = {}
@@ -148,14 +152,15 @@ def connector_fields(value):
         key = re.sub(r"_([a-z])", lambda match: match[1].upper(), key)
         if key in result:
             raise ValueError("Connector result contains ambiguous field aliases.")
-        result[key] = connector_fields(item)
-    if hosted_oda.reports_search_error(result):
+        result[key] = mathem_fields(item)
+    if oda_responses.reports_error(result):
         raise ValueError("The connector did not return a successful structured result.")
     return result
 
 
-def observed_addresses(value):
-    rows = connector_fields(value).get("result")
+def observed_addresses(value, provider):
+    data = hosted_oda.provider_fields(value, reject_purchase_markers=True) if provider == "oda" else mathem_fields(value)
+    rows = data.get("result")
     if (not isinstance(rows, list) or not 1 <= len(rows) <= 100
             or any(not isinstance(row, dict) or row.keys() != {"id", "isSelected"} or type(row.get("id")) is not int
                    or not 0 < row["id"] < 2**53 or type(row.get("isSelected")) is not bool for row in rows)
@@ -183,20 +188,20 @@ def browser_products(provider, arguments, data):
     return {"query": arguments["query"], "products": products, "scope": "public_product_pages"}
 
 
-def connector_view(provider, tool, arguments, data, observed):
-    data = connector_fields(data)
+def connector_view(provider, tool, arguments, data, observed, *, include_previously_bought=False):
+    if provider == "mathem":
+        data = mathem_fields(data)
+    if tool in {"product_search", "recipe_search"}:
+        return hosted_oda.catalog_view(tool, data, arguments, observed, provider=provider,
+                                       evidence="duet_host_connector", include_previously_bought=include_previously_bought)
+    if provider == "oda":
+        data = hosted_oda.provider_fields(data)
     if tool == "get_cart":
         currency = STORES[provider]["currency"]
         if data.get("currency", currency) != currency:
             raise ValueError("The connector cart currency does not match this retailer.")
         cart = {key: data[key] for key in hosted_oda.CART_FIELDS if key in data}
         return hosted_oda.cart_view(cart, provider=provider)
-    if tool == "product_search":
-        query = arguments["queries"][0]
-        return hosted_oda.product_search_views(data, arguments, observed, provider=provider,
-                                               evidence="duet_host_connector")[query]
-    if tool == "recipe_search":
-        return hosted_oda.recipes(data, arguments, provider=provider)
     if tool == "get_delivery_slots":
         if provider == "oda":
             return hosted_oda.delivery_view(data, arguments)
@@ -230,7 +235,7 @@ def complete(frame, reply):
             or hosted_oda.arguments_digest(reply["arguments"]) != frame["arguments_sha256"]):
         raise ValueError("An actual structured read is required. A directory listing or success message does not count.")
     if frame["account_check"]:
-        before, after = (observed_addresses(reply[key]) for key in ("account_before", "account_after"))
+        before, after = (observed_addresses(reply[key], frame["provider"]) for key in ("account_before", "account_after"))
         if before != after or [reference for reference, selected in before.items() if selected] != [
                 frame["account_check"]["selected_address_id"]]:
             raise ValueError("The observed account or selected address changed. Reopen the original retailer connection.")
@@ -239,7 +244,8 @@ def complete(frame, reply):
         result = browser_products(provider, frame["arguments"], data)
         evidence = "duet_host_public_browser"
     else:
-        result = connector_view(provider, frame["tool"], frame["arguments"], data, observed.isoformat())
+        result = connector_view(provider, frame["tool"], frame["arguments"], data, observed.isoformat(),
+                                include_previously_bought=frame.get("include_previously_bought", False))
         evidence = "duet_host_connector"
     return {"ok": True, "status": "store_read_observed", "evidence": evidence,
             "observed_at": observed.isoformat(), "provider": provider, "currency": STORES[provider]["currency"],

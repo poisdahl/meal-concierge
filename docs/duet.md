@@ -235,6 +235,12 @@ request=$(python3 -c 'import uuid; print(uuid.uuid4())')
 printf '%s\n' '{"provider":"oda","operation":"catalog","action":"products","transport":"connector","query":"havregryn","limit":3}' | duet store "$request"
 ```
 
+Only when explicitly asked in a private Oda connector search, add
+`"include_previously_bought":true` to the initial `duet store` product request.
+Keep the emitted connector arguments unchanged. The fresh result can mark
+products bought before on the connected account. Keep the same product choices.
+Receipts, checkpoints and replays omit these markers.
+
 For a MENY browser read, use the following request body.
 
 ```json

@@ -549,7 +549,12 @@ REQUEST_UUID`, passing one JSON object on stdin. Supply `read_id`, `plugin_id`,
 Copy only the fields listed in the frame's `reply_projection.cart` into `cart`.
 From the structured tool response on an older build, copy `groups`,
 `productQuantityCount`, `totalGrossAmount`, `totalBreakdown` and `url`.
-Pass their original values to the build that issued the read. Omit account and
+With Oda MCP 2.7, the corresponding fields are `groups`, `product_quantity_count`,
+`total_gross_amount`, `total_breakdown` and `url`. Use the returned spelling
+throughout each provider result, including nested products and fees. The runner
+also accepts these aliases for cart, address, delivery and order observations
+in shopping flows. Leave the frame, arguments and browser evidence unchanged.
+Pass the original values to the build that issued the read. Omit account and
 delivery details from this handoff. On an unavailable tool or authorization
 failure, use `error:"unavailable"` instead of `cart`.
 For a successful cart read, `arguments` may be omitted or set to `{}`.
@@ -584,6 +589,11 @@ Use the same hosted Oda household and a new request ID for each search.
 {"operation":"catalog","action":"products","query":"havregryn","limit":5}
 {"operation":"catalog","action":"recipes","query":"pasta","limit":5}
 ```
+
+When explicitly asked in private, add `"include_previously_bought":true` to
+the initial product `call` only. The fresh response can show which products
+the connected Oda account bought before. Keep the same ranking. The receipt
+omits the markers, so a later request needs a fresh search.
 
 Invoke the emitted `product_search` or `recipe_search` in the attached plugin,
 with the exact arguments. For `complete-hosted`, pass the same request, plugin,
@@ -1132,7 +1142,8 @@ stage below runs on the selected Oda program with private JSON on stdin:
    `catalog_arguments`, the complete structured search result as `catalog`,
    and the complete current `cart`.
    Pass the complete search reply even when the Oda app returns more rows
-   than requested. The runner validates up to 20 raw rows per query and offers
+   than requested. The runner validates up to 40 raw rows per query on a
+   `has_more` page and up to 20 on a legacy `hasMore` page. It offers
    distinct products from the requested first positions in Oda's listed order.
    For multiple emitted product searches, supply `catalog_arguments` as the
    ordered list of emitted arguments and `catalog` as a matching list of

@@ -87,16 +87,19 @@ The service checks the required tools through authenticated `initialize` and
 
 The direct Oda client accepts page sizes of 1–20 for product search, recipe
 search and order history. Product search defaults to five results per query.
-The client recognizes both the older camelCase fields and Oda MCP 2.7’s
-snake_case response fields. It rejects duplicate aliases. When a 2.7 search
-returns extra products, the client validates up to 40 rows per query, rejects
+The managed client, the Dots Oda plugin path and Duet's Oda connector
+recognize both the older camelCase fields and Oda MCP 2.7's snake_case
+response fields. They reject duplicate aliases. When a 2.7 search
+returns extra products, each path validates up to 40 rows per query, rejects
 larger replies and shows only the requested window in provider order.
 An abbreviated page reports `scope.truncated` and `scope.has_more`.
-For an explicit request in a private managed Oda catalog search, set
+For an explicit request in a private Oda product search on these paths, set
 `action=products` and `include_previously_bought=true`. The default is false.
 The optional boolean `previously_bought` describes one product on the connected
 account. Missing, malformed or conflicting signals are omitted. This local
-display option leaves ranking and shopping plans unchanged.
+display option leaves ranking and shopping plans unchanged. The marker
+appears only on the fresh response. Receipts and replays omit it. The host
+determines the chat context, so use this option only in a private session.
 Checkout and payment take place in Oda's shop.
 [Oda MCP specification](https://oda.com/mcp/manifest/)
 
