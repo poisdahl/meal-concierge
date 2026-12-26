@@ -6015,7 +6015,11 @@ class OrderOperations:
             if receipt or hint:
                 identity = safe_order_id(receipt or hint)
                 for token, attempt in attempts:
-                    self._meny_retain_late_candidates(token, attempt, {identity}, receipt=receipt)
+                    # An open detail can be an unrelated historic order. An
+                    # existing hold already requires a fresh history review.
+                    if receipt or not attempt.get("possible_order_ids"):
+                        self._meny_retain_late_candidates(token, attempt, {identity}, receipt=receipt,
+                                                          detail_hint=hint)
 
     def _meny_visible_order(self, deadline):
         receipt = self.browser.checkout_confirmation_order_id(deadline=deadline)
@@ -6023,7 +6027,7 @@ class OrderOperations:
         hint = hint_reader(deadline=deadline) if not receipt and callable(hint_reader) else None
         return receipt, hint
 
-    def _meny_retain_late_candidates(self, token, attempt, ids, *, receipt=None):
+    def _meny_retain_late_candidates(self, token, attempt, ids, *, receipt=None, detail_hint=None):
         # Navigation can hide the receipt or open order even if the next
         # history or detail read fails. Retain new IDs before leaving the page.
         checking = attempt.get("checking_order_ids", [])
@@ -6031,6 +6035,8 @@ class OrderOperations:
         updated = dict(attempt)
         if candidates != checking:
             updated["checking_order_ids"] = candidates
+        if detail_hint in candidates and detail_hint not in checking:
+            updated["detail_order_ids"] = sorted([*attempt.get("detail_order_ids", []), detail_hint])
         if receipt and receipt not in attempt["before_ids"]:
             # A checkout confirmation is stronger evidence than a history
             # entry. Preserve it even when the order is already on hold.
@@ -6069,8 +6075,13 @@ class OrderOperations:
         matches = []
         possible = []
         checking = []
+        retained_details = set(attempt.get("detail_order_ids", []))
         for order_id in candidates:
-            if order_id not in ids:
+            # A historical detail can be older than the visible list. Check
+            # its own creation time even after navigation or a restart.
+            detail_only = (order_id == detail_hint or order_id in retained_details) and (
+                attempt.get("meny_confirmation_order_id") != order_id)
+            if order_id not in ids and not detail_only:
                 checking.append(order_id)
                 continue
             order = self.provider_client.call("get_order", {"order_number": order_id}, deadline=deadline)
@@ -6080,7 +6091,7 @@ class OrderOperations:
                     and attempt.get("meny_confirmation_order_id") != order_id
                     and order == resolution["observation"]["order"]):
                 continue
-            if order_id == detail_hint and self._meny_order_created_during_checkout(order, attempt) is False:
+            if detail_only and self._meny_order_created_during_checkout(order, attempt) is False:
                 continue
             if meny_order_matches_checkout(order, summary):
                 matches.append(order_id)
@@ -6098,6 +6109,12 @@ class OrderOperations:
                 record["meny_attempt"]["checking_order_ids"] = checking
             else:
                 del record["meny_attempt"]["checking_order_ids"]
+            if retained_details:
+                remaining = retained_details.intersection(checking)
+                if remaining:
+                    record["meny_attempt"]["detail_order_ids"] = sorted(remaining)
+                else:
+                    del record["meny_attempt"]["detail_order_ids"]
             if matches:
                 record["meny_attempt"]["matching_order_ids"] = matches
             if possible:

@@ -137,6 +137,7 @@ def handle(app, deadline, request):
             protected = current["protected_results"][token]
             retained = protected["meny_attempt"]
             retained.pop("checking_order_ids", None)
+            retained.pop("detail_order_ids", None)
             retained["possible_order_ids"] = [order_id] if same else []
             retained["owner_resolution"] = {"request_digest": _digest(_decision(request)),
                 "owner_authorization": deepcopy(request["owner_authorization"]), "relation": relation,

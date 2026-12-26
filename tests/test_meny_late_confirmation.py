@@ -112,6 +112,32 @@ class LateMenyConfirmationTests(unittest.TestCase):
         self.assertIn("another_order", review["allowed_relations"])
         self.assertEqual(self.shop.checkout_clicks, 1)
 
+    def test_older_detail_does_not_strand_an_existing_hold(self):
+        self.case.assert_held(self.case.app.handle(self.reconcile))
+        self.shop.orders.append(receipts.changed_order(
+            orderNumber="99990003", merchant_created_at="2026-08-20T10:00:00+00:00",
+            deliverySlotDisplay="fredag 4. sep. kl. 09:00-12:00"))
+        with patch.object(self.shop, "checkout_order_detail_hint", return_value="99990003", create=True):
+            self.case.app.handle({"operation": "cart", "action": "get"})
+        self.shop.orders.pop()
+        self.case.restart()
+        self.case.assert_held(self.case.app.handle(self.reconcile))
+        review = self.case.app.handle(self.review)
+        self.assertIn("another_order", review["allowed_relations"])
+        self.assertEqual(self.shop.checkout_clicks, 1)
+
+    def test_older_unlisted_detail_does_not_create_a_hold_after_navigation(self):
+        self.shop.orders.clear()
+        self.case.detail_only(merchant_created_at="2026-08-20T10:00:00+00:00")
+        self.case.app.handle({"operation": "cart", "action": "get"})
+        # The page is gone, but direct lookup still identifies the older order.
+        del self.shop.checkout_order_detail_hint
+        self.case.restart()
+        result = self.case.app.handle(self.reconcile)
+        self.assertTrue(result["fresh_review_required"])
+        self.assertNotIn("possible_order_ids", result)
+        self.assertEqual(self.shop.checkout_clicks, 1)
+
     def test_standing_submit_cannot_lose_unlisted_receipt_while_preparing(self):
         self.case.restart()
         self.case.app.confirmation_policy = "standing"
