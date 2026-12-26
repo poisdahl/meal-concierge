@@ -208,6 +208,16 @@ class Household:
         session.update(pending=request_id, candidate=None)
         install.write_json(self.binding, session)
 
+    def check_publication(self, session, record, digest):
+        """A stale recover must not knowingly fork an otherwise usable history."""
+        records = self.history()
+        visible = checkpoints.latest(records, self.expected)
+        if (record["parent"] != session["base"] or record["household_id"] != session["household_id"]
+                or visible not in (record["parent"], digest)
+                or visible and records[visible]["household_id"] != record["household_id"]):
+            raise CheckpointError("The project changed. Preserve this pending scratch and resume the current "
+                                  "checkpoint in clean scratch. Inspect the original request before any retry.")
+
     def finish(self, session):
         """Seal local state, then publish it before a result leaves the runner."""
         record = session.get("candidate")
@@ -221,14 +231,17 @@ class Household:
                 (stage / "backup.zip").replace(self.payload)
             record = {"format": 1, "household_id": session["household_id"], "parent": session["base"],
                       "archive": archive, "build": build}
-            checkpoints.validate_manifest(record)
             session["candidate"] = record
             install.write_json(self.binding, session)
+        checkpoints.validate_manifest(record)
         digest = checkpoints.manifest_id(record)
+        self.check_publication(session, record, digest)
         with tempfile.TemporaryDirectory(dir=self.root) as staging:
             document = Path(staging) / "checkpoint.json"
             document.write_bytes(checkpoints.encode(record))
             checkpoints.publish_file(self.project, f"backup-{record['archive']}.zip", self.payload, record["archive"])
+            # The shared project may have advanced during a large upload.
+            self.check_publication(session, record, digest)
             checkpoints.publish_file(self.project, f"checkpoint-{digest}.json", document, digest, checkpoints.MAX_RECORD)
         visible, _current = self.head()
         if visible != digest:

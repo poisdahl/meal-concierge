@@ -253,6 +253,46 @@ class Checkpoints(unittest.TestCase):
         self.assertFalse(destination.exists())
         self.assertFalse((self.root / "outside").exists())
 
+    def pending_candidate(self, parent):
+        runner = self.runner(parent)
+        self.scratch.mkdir(mode=0o700)
+        archive = checkpoints.create_archive(self.backup, runner.payload)
+        record = {"format": 1, "household_id": self.household, "parent": parent, "archive": archive, "build": BUILD}
+        write_json(runner.binding, {"project": str(self.project), "household_id": self.household,
+                                   "base": parent, "pending": str(uuid.uuid4()), "candidate": record})
+        return runner
+
+    def test_stale_recovery_preserves_both_scratch_and_current_project(self):
+        parent, _ = self.record()
+        (self.backup / "state/.change").write_text("pending")
+        runner = self.pending_candidate(parent)
+        (self.backup / "state/.change").write_text("published")
+        current, _ = self.record(parent)
+        files = set(self.project.iterdir())
+        session = runner.session()
+        with self.assertRaisesRegex(checkpoints.CheckpointError, "Preserve"):
+            runner.execute(SimpleNamespace(action="recover"))
+        self.assertEqual(set(self.project.iterdir()), files)
+        self.assertEqual(runner.session(), session)
+        self.assertTrue(runner.payload.exists())
+        self.assertEqual(runner.head()[0], current)
+
+    def test_competing_init_during_upload_does_not_publish_a_second_root(self):
+        runner = self.pending_candidate(None)
+        publish = checkpoints.publish_file
+        (self.backup / "state/.change").write_text("competing")
+
+        def competing_publish(*args):
+            publish(*args)
+            with patch.object(checkpoints, "publish_file", publish):
+                self.record()
+
+        with patch.object(checkpoints, "publish_file", competing_publish):
+            with self.assertRaisesRegex(checkpoints.CheckpointError, "Preserve"):
+                runner.execute(SimpleNamespace(action="recover"))
+        self.assertEqual(len(runner.history()), 1)
+        self.assertNotEqual(runner.head()[0], checkpoints.manifest_id(runner.session()["candidate"]))
+
     def test_recover_published_candidate_when_original_reply_disappeared(self):
         first, _ = self.record()
         runner = self.runner(first)
@@ -430,6 +470,19 @@ class StoreReads(unittest.TestCase):
                                   ("schedule", "due"), ("checkout", "confirm")):
             with self.assertRaises(ValueError):
                 foreground.validate_duet_request({"operation": operation, "action": action})
+
+    def test_replayed_handoffs_do_not_repeat_instructions_to_act(self):
+        for action in ("cancel_order", "edit_order", "delivery", "checkout"):
+            with self.subTest(action=action):
+                scope = {"action": action, "provider": "mathem"}
+                response = {"status": "owner_handoff", "scope": scope, "dispatch": False,
+                            "outcome": "unverified", "next": "Complete the approved step"}
+                record = {"response": response, "exit_code": 0, "build": BUILD}
+                receipt, _ = foreground.receipt_view(record, str(uuid.uuid4()))
+                self.assertEqual(receipt["scope"], scope)
+                self.assertFalse(receipt["dispatch"])
+                self.assertIn("Reconcile", receipt["next"])
+                self.assertEqual(response["next"], "Complete the approved step")
 
     def test_vipps_handoff_guides_the_agent_to_start_and_the_owner_to_approve(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
