@@ -100,6 +100,15 @@ class StockAnswer(TypedDict):
     unit: NotRequired[str]
 
 
+ExpectedDietRestrictions = Annotated[dict[str, Any], Field(description=(
+    "Supplied dietary lists replace the saved lists. Keep existing restrictions when adding rules. "
+    "Only for explicitly requested removals or downgrades, copy both current lists "
+    "{rules, allergies_or_sensitivities} from profile.show profile.diet or setup.show current.diet. "
+    "If settings changed, review them again before replacing restrictions. "
+    "Use profile.reset with exact paths only for explicitly requested resets."
+))]
+
+
 class CartOperation(TypedDict):
     product_id: str | int
     quantity: int  # Signed package delta: positive adds, negative removes.
@@ -572,13 +581,20 @@ def meal_concierge_setup(
     action: Literal["show", "apply", "rerun"] = "show",
     keep_current: bool | None = None,
     changes: dict[str, Any] | None = None,
+    expected_diet_restrictions: ExpectedDietRestrictions | None = None,
 ) -> Any:
-    return _agent_text(rpc("setup", action=action, keep_current=keep_current, changes=changes or {}))
+    return _agent_text(rpc("setup", action=action, keep_current=keep_current, changes=changes or {},
+                           expected_diet_restrictions=expected_diet_restrictions))
 
 
 @server.tool(structured_output=False, description="Show, update or reset household meal preferences, or set the private email recipient. reset requires a nonempty list of explicit field paths, for example meals.portions; missing or empty paths are rejected. Only the single wildcard * resets the entire profile, including dietary exclusions, and requires an explicit whole-profile reset request. Reset returns previous_values for the affected paths. overview gives effective preferences, schedule, recurring items, pantry review, delivery formats and a short user guide. review_pantry records an explicit stock/standing-list answer with the current household date; changes accepts assume and assumptions_accepted only. A suggested pantry list is not consent. Accepted ordinary basics skip repeated questions; when pantry_review.review_due is true ask one restocking question during normal shopping, never auto-buy. Saved diet.patterns, diet.nutrition and explicit goals/preferences guide nutrition; interpret them rather than applying universal nutrient or food-group priorities. New profiles start with an explicit editable Norwegian dietary-guidelines preset; explain that it can be kept, changed or removed. Clarify the intended country only for a legacy unspecified national-guidelines goal, never from the retailer or conversation language. Empty fish_grams_per_person disables that target; zero minima and all-zero plate mean no additional target. Preserve explicit empty goals and existing profiles. Reversible preference writes need no code. Recurring meals use meals.meal_mode, dinner_days, batch_dishes, dishes, prepared_portion_range, equipment (known specialist appliances; pot/pan/oven are defaults), portions consumed per meal, cook_days/eat_days and explicitly accepted recurring_batch_accepted. A recurring-definition change clears prior acceptance unless the same atomic update supplies recurring_batch_accepted=true with one complete coherent batch/mixed definition; fresh mode requires one dish per dinner day and batch_dishes=0. Preserve old numbers/text. diet.rules has explicit kind and term; uncertainty_permissions requires exact kind/term/product_ref/condition plus accepted=true and notify=true. Do not infer a diagnosis, weaken exclusions or infer consent. diet.leafy_green_days is an inclusive [minimum,maximum] count of dinners per week, not weekday numbers; days may vary. Count meaningful leafy-green dinner servings, not herbs, garnish or the full weight of mixed products. Agent assessments should cite exact ingredient indices and a brief culinary basis; the service checks listed mass and portions separately. Unknown quantity stays unknown.")
-def meal_concierge_profile(action: Literal["show", "overview", "update", "reset", "set_email", "review_pantry"] = "show", changes: dict[str, Any] | None = None, paths: list[str] | None = None, email: str | None = None) -> Any:
-    return _agent_text(rpc("profile", action=action, changes=changes or {}, paths=paths, email=email))
+def meal_concierge_profile(
+    action: Literal["show", "overview", "update", "reset", "set_email", "review_pantry"] = "show",
+    changes: dict[str, Any] | None = None, paths: list[str] | None = None, email: str | None = None,
+    expected_diet_restrictions: ExpectedDietRestrictions | None = None,
+) -> Any:
+    return _agent_text(rpc("profile", action=action, changes=changes or {}, paths=paths, email=email,
+                           expected_diet_restrictions=expected_diet_restrictions))
 
 
 @server.tool(description="List, add or remove local favorite grocery products. For add, pass the exact product_id and product name returned by product search as top-level arguments. Product favorites never change the cart and never store recipe favorites.")

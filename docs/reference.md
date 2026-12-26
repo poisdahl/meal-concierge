@@ -399,6 +399,14 @@ basics are not stock until accepted with `profile review_pantry`. That action
 records the answered review date. Product prepare/get surfaces the next review;
 a due check is a conversation prompt, never a purchase instruction.
 
+`profile.update` and `setup.apply` replace supplied dietary lists. Keep all
+existing restrictions when adding an item. To intentionally remove or change
+an allergy, sensitivity, ambiguous allergy or sensitivity, or never-buy rule,
+send `expected_diet_restrictions` alongside the changes. Copy both complete
+current lists into its `rules` and `allergies_or_sensitivities` fields. A
+stale expectation requires reading the current profile again. An explicit
+profile reset still requires explicit paths.
+
 Oda and MENY households start with the local bank and Oda/MENY switches enabled.
 Mathem households start with the local bank and Mathem enabled. Discovery uses
 only the selected store. A household without a store can use its local bank,

@@ -407,6 +407,34 @@ def validate_profile(profile: Mapping[str, Any]) -> None:
         raise HouseholdError("profile plate fractions must be between zero and one")
 
 
+def validate_diet_restriction_change(
+    previous: Mapping[str, Any], candidate: Mapping[str, Any], expected: Mapping[str, Any] | None,
+) -> None:
+    """Guard list replacements against the locked household's current exclusions."""
+    from dietary_assessment import text
+
+    before = previous["diet"]
+    after = candidate["diet"]
+    if expected is not None:
+        current = {field: before[field] for field in ("rules", "allergies_or_sensitivities")}
+        if expected != current:
+            raise HouseholdError("expected_diet_restrictions differs from the current profile. Read settings again before replacing restrictions.")
+        return
+
+    def restrictions(diet):
+        return {(rule["kind"], text(rule["term"])) for rule in diet["rules"]
+                if rule["kind"] in {"allergy", "sensitivity", "never_buy", "allergy_or_sensitivity"}}
+
+    def legacy(diet):
+        return {text(term) for term in diet["allergies_or_sensitivities"]}
+
+    if restrictions(before) - restrictions(after) or legacy(before) - legacy(after):
+        raise HouseholdError(
+            "Keep existing dietary exclusions when adding rules. For an explicitly requested removal, "
+            "send expected_diet_restrictions with both current rules and allergies_or_sensitivities lists."
+        )
+
+
 def finalize_recurring_profile_write(
     previous: Mapping[str, Any], candidate: dict[str, Any], *,
     provided_meal_fields: frozenset[str], setup: bool = False,
@@ -1344,7 +1372,9 @@ class StateStore:
         with self.locked(readonly=True) as state:
             return state
 
-    def update_profile(self, changes: Mapping[str, Any]) -> dict[str, Any]:
+    def update_profile(
+        self, changes: Mapping[str, Any], *, expected_diet_restrictions: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         with self.locked() as state:
             previous = state["profile"]
             candidate = deepcopy(previous)
@@ -1354,6 +1384,7 @@ class StateStore:
                 candidate["pantry"]["assumptions_accepted"] = False
                 candidate["pantry"]["last_reviewed_on"] = ""
             validate_profile(candidate)
+            validate_diet_restriction_change(previous, candidate, expected_diet_restrictions)
             meal_changes = changes.get("meals") if isinstance(changes, Mapping) else None
             finalize_recurring_profile_write(
                 previous,

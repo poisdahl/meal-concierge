@@ -14,21 +14,46 @@ KINDS = {'allergy', 'sensitivity', 'preference', 'never_buy', 'allergy_or_sensit
 _MILK_NAMES = ('milk', 'melk', 'mjölk', 'helmelk', 'lettmelk', 'skummetmelk',
                'kremfløte', 'matfløte', 'melkepulver', 'melkeprotein', 'melkefett', 'melkesjokolade')
 _PEANUT_NAMES = ('peanut', 'peanuts', 'peanøtt', 'peanøtter', 'jordnöt', 'jordnötter')
-_WALNUT_NAMES = ('valnøtt', 'valnøtter', 'walnut', 'walnuts')
+_GENERAL_NUT_NAMES = ('nøtt', 'nøtter', 'nut', 'nuts', 'tree nut', 'tree nuts', 'nötter')
+_NUT_GROUPS = (
+    ('valnøtt', 'valnøtter', 'walnut', 'walnuts', 'valnöt', 'valnötter'),
+    ('cashew', 'cashews', 'cashew nut', 'cashew nuts', 'cashewnøtt', 'cashewnøtter', 'cashewnöt', 'cashewnötter'),
+    ('almond', 'almonds', 'mandel', 'mandler', 'mandlar'),
+    ('hazelnut', 'hazelnuts', 'hasselnøtt', 'hasselnøtter', 'hasselnöt', 'hasselnötter'),
+    ('pistachio', 'pistachios', 'pistachio nut', 'pistachio nuts', 'pistasj', 'pistasjnøtt', 'pistasjnøtter',
+     'pistasch', 'pistaschnöt', 'pistaschnötter'),
+    ('pecan', 'pecans', 'pecan nut', 'pecan nuts', 'pekannøtt', 'pekannøtter', 'pekannöt', 'pekannötter'),
+    ('brazil nut', 'brazil nuts', 'paranøtt', 'paranøtter', 'paranöt', 'paranötter'),
+    ('macadamia', 'macadamias', 'macadamia nut', 'macadamia nuts', 'macadamianøtt', 'macadamianøtter',
+     'macadamianöt', 'macadamianötter'),
+)
+
+
+def _nut_patterns():
+    # Match whole phrases together so "without cashew nuts" cannot match a
+    # second time on "nuts". Bare Swedish "nöt" can also denote beef.
+    result = {}
+    for group in (*_NUT_GROUPS, _GENERAL_NUT_NAMES):
+        terms = group if group != _GENERAL_NUT_NAMES else group + sum(_NUT_GROUPS, ())
+        choices = '|'.join(re.escape(term) for term in sorted(terms, key=len, reverse=True))
+        pattern = re.compile(r'(?<!\w)(?:' + choices + r')(?!\w)')
+        result.update(dict.fromkeys(group, pattern))
+    return result
+
+
+_NUT_PATTERNS = _nut_patterns()
 _EGG_NAMES = ('egg', 'eggs', 'ägg', 'eggeplomme', 'eggeplommer', 'eggehvite', 'eggehviter', 'eggepulver')
 _SHRIMP_NAMES = ('reke', 'reker', 'shrimp', 'shrimps', 'prawn', 'prawns')
 LITERAL_EQUIVALENTS = {
     **{term: _MILK_NAMES for term in ('milk', 'melk', 'mjölk')},
-    **{term: ('nøtt', 'nøtter', 'nut', 'nuts', *_WALNUT_NAMES) for term in ('nøtt', 'nøtter', 'nut', 'nuts')},
     **{term: _PEANUT_NAMES for term in _PEANUT_NAMES},
-    **{term: _WALNUT_NAMES for term in _WALNUT_NAMES},
     **{term: _EGG_NAMES for term in ('egg', 'eggs', 'ägg')},
     **{term: _SHRIMP_NAMES for term in _SHRIMP_NAMES},
 }
 _FREE_PREFIXES = {
     **{term: r'(?<!\w)(?:melkefri|mjölkfri|milk[- ]free)(?!\w)' for term in ('milk', 'melk', 'mjölk')},
     **{term: r'(?<!\w)(?:eggfri|äggfri|egg[- ]free)(?!\w)' for term in ('egg', 'eggs', 'ägg')},
-    **{term: r'(?<!\w)(?:nøttefri|nut[- ]free)(?!\w)' for term in ('nøtt', 'nøtter', 'nut', 'nuts')},
+    **{term: r'(?<!\w)(?:nøttefri|nötfri|nut[- ]free)(?!\w)' for term in _NUT_PATTERNS},
 }
 
 
@@ -45,7 +70,9 @@ def validate_rules(value):
         raise HouseholdError('diet.rules must be a bounded list')
     seen = set()
     for rule in value:
-        if not isinstance(rule, dict) or set(rule) != {'kind', 'term'} or rule['kind'] not in KINDS or not isinstance(rule['term'], str) or not 1 <= len(rule['term'].strip()) <= 200:
+        if (not isinstance(rule, dict) or set(rule) != {'kind', 'term'}
+                or not isinstance(rule['kind'], str) or rule['kind'] not in KINDS
+                or not isinstance(rule['term'], str) or not 1 <= len(rule['term'].strip()) <= 200):
             raise HouseholdError('each dietary rule needs an explicit kind and ingredient/allergen term')
         key = (rule['kind'], text(rule['term']))
         if key in seen:
@@ -104,9 +131,11 @@ def retail_evidence(product, detail, *, cart_name=None):
 
 def matches(term, value, *, milk_ambiguity=False, free_prefix=None):
     values = value if isinstance(value, list) else [value]
+    key = text(term)
+    pattern = _NUT_PATTERNS.get(key) or re.compile(r'(?<!\w)' + re.escape(key) + r'(?!\w)')
     for part in values:
         normalized = text(part)
-        for match in re.finditer(r'(?<!\w)' + re.escape(text(term)) + r'(?!\w)', normalized):
+        for match in pattern.finditer(normalized):
             before = normalized[max(0, match.start() - 35):match.start()]
             after = normalized[match.end():match.end() + 12]
             if free_prefix and re.search(free_prefix + r'\s*$', before):
@@ -348,3 +377,39 @@ def read_retail_product_evidence(reference, deadline=None, *, provider, previous
     finally:
         timer.cancel()
         connection.close()
+
+
+def native_checkout_check(profile, products, *, provider):
+    """Assess complete native basket names without treating titles as ingredient labels."""
+    if not rules(profile):
+        return None
+    affected = set()
+    for row in products:
+        reference = str(row['product_id'])
+        item = {'product_ref': reference, 'provider': provider, 'name': row['name'],
+                'dietary_evidence': {'cart_name': row.get('description') or ''}}
+        for finding in assess(profile, item):
+            if finding['blocked']:
+                raise HouseholdError(f"Product {reference} conflicts with a saved dietary exclusion. "
+                                     "Remove or replace the item before checkout.")
+            if finding['condition'] == 'unknown' and finding['kind'] in {'preference', 'never_buy'}:
+                continue
+            if finding['condition'] != 'compatible_label':
+                affected.add(reference)
+    # Keep rules and raw findings out of browser frames and host receipts. The
+    # enclosing approval also binds the merchant, account, goods and prices.
+    check = {'scope': 'product_names_only', 'review_product_ids': sorted(affected),
+             'assessment_digest': digest({'provider': provider, 'diet': profile['diet'], 'products': products}),
+             'guidance': 'Product names do not establish ingredient or allergen suitability. Check the labels.'}
+    if affected:
+        check['guidance'] += (' Review the affected items and unresolved findings with the owner. '
+                              'Only then include assessment_digest as dietary_review_digest in the approval.')
+    return check
+
+
+def require_native_dietary_review(check, request):
+    if check and check['review_product_ids']:
+        if request.get('dietary_review_digest') != check['assessment_digest']:
+            raise HouseholdError('Review the affected items with the owner and use the exact dietary_review_digest.')
+    elif 'dietary_review_digest' in request:
+        raise HouseholdError('Unexpected dietary_review_digest for this checkout.')

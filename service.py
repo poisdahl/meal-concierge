@@ -57,6 +57,7 @@ from core import (
     remove_item,
     recurring_schedule,
     recurring_due_on,
+    validate_diet_restriction_change,
     validate_profile,
     validate_delivery_slot,
     valid_email_address,
@@ -845,7 +846,8 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                 if not isinstance(source_changes, Mapping) or not set(source_changes).issubset(SOURCE_IDS):
                     raise HouseholdError("recipe source changes contain unknown sources")
                 validate_source_settings({**current, **dict(source_changes)})
-            return {"profile": self.store.update_profile(changes)}
+            return {"profile": self.store.update_profile(
+                changes, expected_diet_restrictions=request.get("expected_diet_restrictions"))}
         if action == "reset":
             paths = request.get("paths")
             if paths is not None and (not isinstance(paths, list) or not all(isinstance(item, str) for item in paths)):
@@ -1132,6 +1134,7 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                         profile["recipes"][other + "_sources"] = [
                             group for group in profile["recipes"][other + "_sources"] if group not in value]
             validate_profile(profile)
+            validate_diet_restriction_change(previous_profile, profile, request.get("expected_diet_restrictions"))
             finalize_recurring_profile_write(
                 previous_profile,
                 profile,
