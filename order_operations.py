@@ -3146,6 +3146,7 @@ class OrderOperations:
                     return {**self._first_meal_input(state), "mode": "cart_ready", "occurrence": occurrence,
                             "completed": False, "confirmed": False}
             try:
+                self._meny_preserve_before_navigation(state, deadline)
                 delivery_choice = self._scheduled_delivery_choice(
                     schedule, occurrence=occurrence, deadline=deadline, scheduler_context=context,
                 )
@@ -3436,6 +3437,7 @@ class OrderOperations:
                 raise HouseholdError("the order change is not ready for checkout; abort or recover it first")
             if order_change.get("delivery_only") and not order_change.get("requested_delivery"):
                 raise HouseholdError("Select the exact requested window before preparing a delivery-only change")
+        self._meny_preserve_before_navigation(state, deadline)
         if order_change and (self.provider in {"oda", "mathem"} or order_change.get("requested_delivery")):
             fresh_target = self._orders({"action": "get", "order_id": order_change["order_id"], "_deadline": deadline})
             if canonical(fresh_target) != canonical(order_change["before"]):
@@ -5316,6 +5318,7 @@ class OrderOperations:
             raise HouseholdError("Delivery price approval cannot authorize a different checkout operation")
         # No payment effect is possible here. Keep the original expiry and
         # require the same complete revalidation on the next explicit confirm.
+        self._meny_preserve_before_navigation(state, deadline)
         reprepared = self._revalidate_checkout_delivery(pending, deadline=deadline)
         if reprepared is not None:
             return reprepared
@@ -5989,6 +5992,37 @@ class OrderOperations:
             if attempt.get("replacement_id") == pending["confirmation_id"]:
                 del attempt["replacement_id"]
 
+    def _meny_preserve_before_navigation(self, state, deadline):
+        """Keep evidence the next cart, slot or history read could navigate away from."""
+        if (self.provider != "meny" or not self.managed_recovery
+                or (state.get("pending_checkout") or {}).get("status") in UNRESOLVED_CHECKOUT_STATUSES):
+            return
+        today = self._now().astimezone(ZoneInfo("Europe/Oslo")).date().isoformat()
+        attempts = [
+            (token, attempt) for token, record in state.get("protected_results", {}).items()
+            if (attempt := record.get("meny_attempt"))
+            and not attempt.get("replacement_id") and not attempt.get("matching_order_ids")
+            and (attempt.get("owner_resolution") or {}).get("relation") != "this_purchase"
+            and (not attempt.get("delivery_date") or attempt["delivery_date"] >= today)
+        ]
+        if not attempts:
+            return
+        with self._browser_operation(deadline, allow_pending_cart=True, allow_pending_delivery=True):
+            current = self.store.read()
+            if current.get("pending_checkout") != state.get("pending_checkout"):
+                raise HouseholdError("The MENY checkout changed before checking the current receipt")
+            receipt, hint = self._meny_visible_order(deadline)
+            if receipt or hint:
+                identity = safe_order_id(receipt or hint)
+                for token, attempt in attempts:
+                    self._meny_retain_late_candidates(token, attempt, {identity}, receipt=receipt)
+
+    def _meny_visible_order(self, deadline):
+        receipt = self.browser.checkout_confirmation_order_id(deadline=deadline)
+        hint_reader = getattr(self.browser, "checkout_order_detail_hint", None)
+        hint = hint_reader(deadline=deadline) if not receipt and callable(hint_reader) else None
+        return receipt, hint
+
     def _meny_retain_late_candidates(self, token, attempt, ids, *, receipt=None):
         # Navigation can hide the receipt or open order even if the next
         # history or detail read fails. Retain new IDs before leaving the page.
@@ -6015,14 +6049,12 @@ class OrderOperations:
     def _meny_matching_late_orders(self, token, attempt, deadline, prepared_history=None):
         if attempt.get("matching_order_ids"):
             return attempt["matching_order_ids"], attempt.get("possible_order_ids", []) + attempt.get("checking_order_ids", [])
-        receipt = self.browser.checkout_confirmation_order_id(deadline=deadline)
+        receipt, detail_hint = self._meny_visible_order(deadline)
         if receipt:
             receipt = safe_order_id(receipt)
             attempt = self._meny_retain_late_candidates(token, attempt, {receipt}, receipt=receipt)
         if attempt.get("possible_order_ids"):
             return [], attempt["possible_order_ids"] + attempt.get("checking_order_ids", [])
-        hint_reader = getattr(self.browser, "checkout_order_detail_hint", None)
-        detail_hint = hint_reader(deadline=deadline) if not receipt and callable(hint_reader) else None
         ids = self._meny_order_ids(prepared_history) if prepared_history is not None else set()
         if receipt or detail_hint:
             ids.add(safe_order_id(receipt or detail_hint))

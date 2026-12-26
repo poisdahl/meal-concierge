@@ -654,6 +654,14 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
         ):
             raise HouseholdError("Reconcile the original delivery selection using the operation_id in status before continuing")
         pending_cart = snapshot.get("pending_cart_change")
+        # A cart refresh or order lookup can replace the only visible MENY
+        # receipt before a new checkout gets to inspect merchant history.
+        if self.provider == "meny" and (
+            operation in {"cart", "orders", "catalog", "delivery"}
+            or operation == "products" and request.get("action") not in {"record_ingredients", "get"}
+            or pending_cart and operation == "checkout" and request.get("action", "prepare") == "prepare"
+        ):
+            self._meny_preserve_before_navigation(snapshot, time.monotonic() + MENY_READ_TIMEOUT)
         if (pending_cart and operation == "checkout" and request.get("action", "prepare") == "prepare"
                 and self._can_reread_ordinary_cart() and pending_cart.get("provider") == self.provider
                 and not any(pending_cart.get(k) for k in ("order_change", "native_cart_binding", "native_managed", "clear_requested"))):
@@ -705,11 +713,20 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
             if (self.provider == "meny" and self.integration.get("status") != "ready"
                     and not state.get("pending_cart_change") and not state.get("pending_delivery_selection")):
                 deadline = time.monotonic() + MENY_READ_TIMEOUT
-                with self._browser_operation(deadline):
-                    pending_status = (state.get("pending_checkout") or {}).get("status")
-                    if pending_status not in UNRESOLVED_CHECKOUT_STATUSES:
-                        safe = not state.get("pending_checkout") and not state.get("pending_cancellation") and not state.get("order_change") and not state.get("pending_cart_change")
-                        self._refresh_integration(deadline, allow_recovery=safe)
+                try:
+                    self._meny_preserve_before_navigation(state, deadline)
+                except HouseholdError as exc:
+                    # Keep status available without navigating away from a
+                    # receipt we could not verify or record.
+                    self.integration = {"status": "awaiting_login" if meny_login_lost(exc) else "unavailable",
+                                        "provider": self.provider, "message": str(exc)}
+                else:
+                    with self._browser_operation(deadline):
+                        state = self.store.read()
+                        pending_status = (state.get("pending_checkout") or {}).get("status")
+                        if pending_status not in UNRESOLVED_CHECKOUT_STATUSES:
+                            safe = not any(state.get(key) for key in ("pending_checkout", "pending_cancellation", "order_change", "pending_cart_change"))
+                            self._refresh_integration(deadline, allow_recovery=safe)
             state = self.store.read()
             return {
                 **masked_status(state, self.integration),
@@ -776,6 +793,8 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
         )
         if meny_read:
             timeout = MENY_ORDER_TIMEOUT if operation in {"products", "delivery", "orders"} else MENY_READ_TIMEOUT
+            if email_due_requires_meny:
+                self._meny_preserve_before_navigation(snapshot, time.monotonic() + timeout)
             if operation == "products" and action == "apply":
                 timeout = self.products_apply_budget_seconds
             deadline = time.monotonic() + timeout

@@ -825,7 +825,9 @@ goods. A same-day order with overlapping goods can have a different price
 or window. These observations block a replacement even with an explicit
 retry request. `possible_order_ids` identifies warnings only. An incomplete
 detail read stays unresolved until that same order can be checked. A
-missing entry on a later page cannot erase the warning. Inspect the
+missing entry on a later page cannot erase the warning. While a released
+attempt could still be retried, the service records a visible confirmation
+or detail ID before opening the cart, calendar or order list. Inspect the
 original receipt and payment before taking further action.
 
 For an interactive attempt with one changed receipt, wait for the recorded

@@ -57,9 +57,7 @@ def _observe(app, attempt, released, order_id, deadline):
     total = money_cents(summary.get("total"))
     if not total or app.browser.checkout_payment_handoff(total, deadline=deadline):
         raise HouseholdError("Reconcile the active MENY payment handoff first")
-    receipt = app.browser.checkout_confirmation_order_id(deadline=deadline)
-    hint_reader = getattr(app.browser, "checkout_order_detail_hint", None)
-    hint = hint_reader(deadline=deadline) if not receipt and callable(hint_reader) else None
+    receipt, hint = app._meny_visible_order(deadline)
     if receipt and receipt != captured or hint and hint != order_id:
         # Normal reconciliation records a newly open receipt before navigation.
         raise HouseholdError("Reconcile the newly visible MENY receipt before reviewing this order")
