@@ -161,6 +161,32 @@ def review_expired(attempt, now=None):
             and confirmation_deadline_expired(attempt, now or datetime.now(timezone.utc)))
 
 
+def oda_retirement_review(pending, instant, *, delivered=False):
+    """Elapsed delivery changes guidance only. Retirement still requires fresh merchant proof."""
+    if (pending.get("status") not in {"clicking", "uncertain", "awaiting_user_payment"}
+            or any(pending.get(key) for key in ("order_change", "occurrence", "automatic_checkout", "scheduler_context"))):
+        return None
+    attempt = current_review(pending)
+    token = attempt.get("confirmation_id")
+    if not isinstance(token, str) or not token:
+        return None
+    if not delivered:
+        if attempt.get("status") == "awaiting_confirmation":
+            return None
+        slot = (((pending.get("summary") or {}).get("delivery") or {}).get("slot") or {})
+        if not isinstance(slot, Mapping):
+            return None
+        try:
+            end = datetime.fromisoformat(slot.get("end_at"))
+        except (TypeError, ValueError):
+            return None
+        if end.tzinfo is None or instant.tzinfo is None or instant < end:
+            return None
+    return {"operation": "checkout", "action": "review_retirement", "confirmation_id": token,
+            "reason": "Inspect the original order and delivery evidence without submitting again. "
+                      "Payment is unresolved. Only an explicit owner instruction can close the local attempt."}
+
+
 def meny_retry_decision(pending, instant, *, receipt, candidates, matching_order,
                         owner_accepts_risk):
     """A local deadline permits review. It cannot establish a bank outcome."""

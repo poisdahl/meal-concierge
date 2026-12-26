@@ -1,5 +1,6 @@
 """Owner-local retirement preserves sent payment evidence without provider writes."""
 from copy import deepcopy
+from datetime import timedelta
 from pathlib import Path
 import sys
 import unittest
@@ -86,7 +87,8 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(record["result"]["owner_authorization"], self.authorization)
         self.assertIsNone(after["pending_checkout"])
         changed = {key for key in after if after[key] != self.before.get(key)}
-        self.assertEqual(changed, {"pending_checkout", "protected_results", "protected_requests", "last_checkout_confirmation_id"})
+        self.assertEqual(changed, {"pending_checkout", "protected_results", "protected_requests",
+                                   "last_checkout_confirmation_id", "version", "requires_managed_recovery"})
         self.assertEqual([call.args[0] for call in self.merchant.call.call_args_list],
                          ["get_orders", "get_order", "order_tracking"])
         self.assertEqual(self.browser.clicks, 0)
@@ -277,6 +279,28 @@ class RetirementTests(unittest.TestCase):
         self.assertTrue(self.retire()["idempotent"])
         with self.assertRaises(HouseholdError):
             self.retire(retirement_review_digest="a" * 64)
+        self.assertEqual(self.browser.clicks, 0)
+
+    def test_after_delivery_status_offers_inspection_instead_of_another_payment(self):
+        with self.app.store.locked() as state:
+            state["menu"] = None
+            state["cart_plan"] = None
+            state["pending_checkout"]["payment_requested_at"] = self.flow.now.isoformat()
+        self.freeze()
+        self.flow.now += timedelta(days=10)
+        with mock.patch.object(self.app, "managed_recovery", False):
+            status = self.app.handle({"operation": "status"})
+            self.assertNotEqual(status["workflow"]["next_action"]["action"], "review_retirement")
+        action = self.app.handle({"operation": "status"})["workflow"]["next_action"]
+        self.assertEqual(action["arguments"], {"action": "review_retirement", "confirmation_id": "original"})
+        self.assertNotIn("Approve", action["reason"])
+        self.assertTrue(self.flow.call(**action["arguments"])["retirement_available"])
+        self.assertEqual(self.app.store.read(), self.before)
+        result = self.flow.call("reconcile", confirmation_id="original")
+        self.assertEqual(result["next_action"]["action"], "review_retirement")
+        self.assertFalse(result["confirmed"])
+        self.assertFalse(result["retry_allowed"])
+        self.assertIsNotNone(self.app.store.read()["pending_checkout"])
         self.assertEqual(self.browser.clicks, 0)
 
     def test_owner_review_cannot_be_dropped_or_retargeted(self):

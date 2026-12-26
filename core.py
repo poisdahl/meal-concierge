@@ -43,7 +43,33 @@ class CancellationPreconditionError(HouseholdError):
     """Cancellation stopped before the final provider control was dispatched."""
 
 
+# Native hosts bind their own journals to the common household format. Promote
+# only managed households that actually write evidence a v15 reader ignores.
 STATE_VERSION = 15
+MANAGED_RECOVERY_STATE_VERSION = 16
+
+
+def current_household_format(state: Mapping[str, Any]) -> bool:
+    version = state.get("version")
+    if type(version) is not int:
+        return False
+    if version == STATE_VERSION:
+        return "requires_managed_recovery" not in state
+    return (version == MANAGED_RECOVERY_STATE_VERSION
+            and state.get("requires_managed_recovery") is True
+            and state.get("provider") in ("oda", "mathem", "meny"))
+
+
+def require_managed_recovery_reader(state: dict[str, Any]) -> None:
+    """Raise the minimum reader in the same transaction as the first managed journal.
+
+    Earlier runtimes reject higher versions on open. Keep the marker even
+    after reconciliation, as later receipts can still prevent a duplicate.
+    """
+    if not current_household_format(state) or state.get("provider") not in ("oda", "mathem", "meny"):
+        raise HouseholdError("managed recovery requires a current store household")
+    state.update(version=MANAGED_RECOVERY_STATE_VERSION, requires_managed_recovery=True)
+
 
 RECIPE_SOURCE_IDS = ("internal", "oda", "meny", "mathem")
 RETIRED_RECIPE_SOURCES = ("themealdb", "wikibooks")
@@ -842,8 +868,10 @@ def _migrate_state(
     version = state.get("version", 1)
     if isinstance(version, bool) or not isinstance(version, int) or version < 1:
         raise HouseholdError("household state version is invalid")
-    if version > STATE_VERSION:
+    if version > STATE_VERSION and not current_household_format(state):
         raise HouseholdError("household state is newer than this meal concierge")
+    if version <= STATE_VERSION and "requires_managed_recovery" in state:
+        raise HouseholdError("managed recovery requires a newer household state version")
     if version >= 6 and "favorites" in state:
         raise HouseholdError("household state contains the retired favorites key")
     if version == 1:

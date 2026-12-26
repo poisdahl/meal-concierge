@@ -8,7 +8,8 @@ import hashlib
 import json
 import re
 import unicodedata
-from payment_attempts import current_review, review_method, review_expired
+from checkout_retirement import REPEAT_REVIEW, retired_menu_order_id
+from payment_attempts import current_review, oda_retirement_review, review_method, review_expired
 from service_common import UNRESOLVED_CHECKOUT_STATUSES, independent_cancellation_review
 
 
@@ -80,7 +81,7 @@ def assess_menu(state):
     return result
 
 
-def workflow_status(state, *, now=None):
+def workflow_status(state, *, now=None, managed_recovery=True):
     assessment = assess_menu(state)
     menu = state.get("menu") or {}
     cart = state.get("cart_plan") or {}
@@ -121,6 +122,8 @@ def workflow_status(state, *, now=None):
             reason = "This checkout review expired without dispatch. Prepare a fresh review; do not confirm the expired reference."
         elif action == "confirm":
             reason = "Review and confirm this exact prepared recovery under the existing confirmation policy." if attempt is child else "Continue the exact prepared checkout under the existing confirmation policy."
+            if attempt is pending and (pending.get("summary") or {}).get("retired_order_ids"):
+                reason = REPEAT_REVIEW
         elif (attempt.get("payment_abort") or {}).get("status") == "closed":
             reason = ("The exact payment is closed. For an explicit order cancellation, "
                       "use orders cancel_prepare for this same order; a different payment method needs a fresh reviewed switch.")
@@ -189,6 +192,10 @@ def workflow_status(state, *, now=None):
             next_action["on_explicit_cancellation"] = {
                 "operation": "checkout", "action": "abort_payment",
                 "confirmation_id": attempt["confirmation_id"]}
+        if managed_recovery and state.get("provider") == "oda" and not change and not cancellation:
+            review = oda_retirement_review(pending, now or datetime.now(timezone.utc))
+            if review:
+                next_action = review
         if (cancellation and pending.get("status") in UNRESOLVED_CHECKOUT_STATUSES
                 and independent_cancellation_review(state)):
             next_action = {"operation": "checkout", "action": "reconcile",
@@ -202,6 +209,13 @@ def workflow_status(state, *, now=None):
         next_action = {"operation": "orders", "action": "cancel_reconcile" if cancellation.get("status") in {"clicking", "uncertain"} else "cancel_confirm", "reason": "Finish the existing cancellation.", "confirmation_id": cancellation.get("confirmation_id"), "order_id": cancellation.get("order_id")}
     elif change:
         next_action = {"operation": "orders", "action": "get", "reason": "Review the exact order being changed before continuing.", "order_id": change.get("order_id")}
+    elif not order_id and (retired_order := retired_menu_order_id(state, menu)):
+        meny = state["provider"] == "meny"
+        active_checkout_status = "resolved_locally" if meny else "retired_locally"
+        reason = ("The owner linked this menu to an existing MENY order." if meny else
+                  "The local checkout was retired against a delivered receipt.")
+        next_action = {"operation": "orders", "action": "get", "order_id": retired_order,
+                       "reason": reason + " Review that order without purchasing this menu again. Settlement remains unknown."}
     elif menu.get("phase") == "ordered" and menu.get("calendar_status"):
         next_action = {"operation": "menu", "action": "get",
                        "reason": "The purchase is confirmed, but the meal calendar needs review. Read the saved menu and ask how to schedule the remaining meals. Preserve the confirmed order and recorded meal history; do not purchase again or schedule/send recipes to repair the calendar."}
@@ -288,6 +302,8 @@ def _continuation(action, state, menu, cart):
         pending = state.get('pending_checkout') or {}
         if ((pending.get('summary') or {}).get('delivery_change') or {}).get('confirmation_required'):
             needs.append('delivery_price_approved=true_after_exact_total_approval')
+        if not pending.get("recovery") and (pending.get("summary") or {}).get("retired_order_ids"):
+            needs.append("repeat_purchase_approved=true_after_explicit_repeat_approval")
         needs.append('current_summary_dietary_review_if_required')
     action['arguments'] = arguments
     action['needs_input'] = needs

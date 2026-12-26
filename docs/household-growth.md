@@ -23,6 +23,13 @@ network sync, cold process startup, per-receipt insertion, menu history
 and real payment evidence. Archive compression and timing will vary.
 The automated test checks preservation without imposing a latency target.
 
+Separate boundary checks used valid synthetic JSON padded with whitespace.
+Duet backup validation, hosted Oda and the native MENY and Mathem readers
+each accepted 67,108,864 bytes (64 MiB) and refused one byte more. This
+is an input limit, not a target size for a working household. The
+[compatibility tests](../tests/test_household_compatibility.py) check the
+configured limit and exercise the boundary with a smaller fixture.
+
 The large case makes a full state rewrite costly. Repeat measurements on
 the target host before changing persistence. If common household sizes
 approach operation deadlines, compare an indexed archive of closed

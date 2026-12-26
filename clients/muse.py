@@ -330,7 +330,7 @@ class HostObservationShop:
 
 
 class MuseApplication(Application):
-    managed_delivery_selection = False
+    managed_recovery = False
     allow_observed_cart_recovery = False
 
     def handle(self, request):

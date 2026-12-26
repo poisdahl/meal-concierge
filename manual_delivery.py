@@ -7,7 +7,7 @@ import secrets
 import unicodedata
 from zoneinfo import ZoneInfo
 
-from core import HouseholdError, delivery_price_display, validate_delivery_slot
+from core import HouseholdError, delivery_price_display, require_managed_recovery_reader, validate_delivery_slot
 from retail_mcp import _retail_timestamp
 from service_common import canonical, oda_order_address_identity, UNRESOLVED_CHECKOUT_STATUSES
 
@@ -55,6 +55,7 @@ def claim_selection(state, claim):
     _guard(state, claim)
     if replay(state, {**claim, "action": "select"}):
         raise HouseholdError("Delivery operation already completed. Read its receipt.")
+    require_managed_recovery_reader(state)
     state["pending_delivery_selection"] = claim
 
 
@@ -119,7 +120,7 @@ def _cart_deadlines(cart):
 
 def managed_hold_closed(app, state, cart, slot):
     """A closed manual hold can still look selected on the store calendar."""
-    if not app.managed_delivery_selection:
+    if not app.managed_recovery:
         return False
     deadlines = list(_cart_deadlines(cart))
     receipt = state.get("last_delivery_receipt") or {}

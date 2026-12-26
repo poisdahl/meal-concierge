@@ -349,13 +349,23 @@ recovery. Installation does not perform provider login or prompt for payment
 configuration. Oda and MENY require the private `vipps_phone_number` in their
 config before a Vipps checkout can dispatch.
 
-JSON and SQLite migrations run offline. Clean state is v15; existing v6
+JSON and SQLite migrations run offline. Clean state is v15. Existing v6
 households gain `delivery.strategy="keep_selected"`, while new installations
 use `"cheapest"`. Preserve original operation identities and latest outcome
 journals. Do not restore old journals over possible external effects.
 
+When the managed service first writes a manual delivery claim, a pending
+MENY order check, an owner decision on a changed MENY receipt or a local
+Oda retirement, it saves v16 with
+`requires_managed_recovery=true` in the same transaction. This prevents
+older readers from ignoring unresolved work or replay protection. The
+minimum version remains in effect after resolution, including when a
+dispatch was proven unsent. Keep only one active service on a household.
+Open these backups with a build that supports managed v16. Native
+registers and other households continue to use the common v15 format.
+
 An error response during shopping can carry `outcome: "unknown"` when an
-unresolved cart, checkout, cancellation or order-change journal remains. MCP and
+unresolved cart, manual reservation, checkout, cancellation or order-change journal remains. MCP and
 CLI expose `status: "outcome_unknown"`; read status and reconcile the original
 attempt before another write. The error does not clear or retry that journal.
 
@@ -817,6 +827,31 @@ retry request. `possible_order_ids` identifies warnings only. An incomplete
 detail read stays unresolved until that same order can be checked. A
 missing entry on a later page cannot erase the warning. Inspect the
 original receipt and payment before taking further action.
+
+For an interactive attempt with one changed receipt, wait for the recorded
+payment deadline to pass. Use `checkout(action="review_meny_order",
+confirmation_id=..., order_id=...)`. Show the original and current goods,
+totals and delivery windows, and the available relations. A live handoff,
+an inconsistent creation time, incomplete order details or conflicting
+receipt evidence prevents resolution. Reconcile an exact receipt normally.
+
+Only on explicit instruction, use `checkout(action="resolve_meny_order",
+confirmation_id=..., order_id=..., expected_checkout_digest=...,
+retirement_review_digest=..., meny_order_relation=..., owner_authorization=...)`.
+Copy both IDs and digests from the review. Record the instruction with
+`source="explicit_owner_instruction"`, its message `reference` and the exact
+`instruction`. The service rereads the evidence and verifies the journal.
+
+* `this_purchase` closes the local attempt and keeps duplicate protection
+  for the same delivery day and the original bound menu. A retained
+  checkout confirmation allows only this relation.
+* `another_order` sets aside just the reviewed receipt while its facts
+  match. A replacement on the same day still needs a fresh confirmation
+  and separate explicit approval of the duplicate risk with
+  `meny_retry_authorized=true`. New evidence can block it.
+
+Both decisions preserve the old request keys and leave payment unknown.
+Neither sends a payment, authorizes a new checkout or marks a menu bought.
 
 | Observation | Journal and next step |
 |---|---|
@@ -2509,6 +2544,9 @@ goods, only an order ID previously bound by the Oda checkout response or
 an exact reconciliation qualifies. An operator-supplied ID, a retry page
 or a later match by window alone is insufficient. A normal Vipps dispatch
 may have no prior order ID. Preserve that attempt if its goods differ.
+Include signed credits in the review, even when net quantities match.
+Each credit must reconcile to an original purchase by product, name,
+quantity and amount. A credit line alone cannot establish a refund.
 
 Only after explicit instruction to close that exact local attempt, use
 `checkout(action="retire_attempt", confirmation_id=..., order_id=...,
@@ -2524,6 +2562,21 @@ bound submit keys replay that disposition. The order ID stays excluded from
 future recovery. No payment, provider write or purchase follow-up is performed,
 and charge, authorization release and refund remain unknown. This is an exact
 owner-directed local disposition, never an automatic stale-payment rule.
+After the original window closes, status can recommend the read-only
+review. The clock cannot close the attempt. For a menu-bound checkout,
+retirement blocks new checkout of the same menu ID, including revisions
+and automatic runs. Status points to the receipt. Saving an explicit
+replacement creates a separate menu ID and keeps the retired history.
+
+For new menus and cart-only purchases, the original and delivered baskets
+are compared by product and quantity, even if prices or dates changed.
+Menu purchases also check unfulfilled recurring items for the same period,
+including substitutions. If `summary.retired_order_ids` is present, show
+those orders and the new goods, total and delivery. Only after explicit
+approval to buy again, confirm the exact new `confirmation_id` with
+`repeat_purchase_approved=true`. Standing and scheduled authorization
+cannot approve a repeat. Only a confirmed purchase clears the corresponding
+warnings. An unrelated cart-only request still needs its own authorization.
 
 Oda and Mathem bind checkout accounts and original order receipts through the
 same reader with separate origins and receipt labels. Existing-order review and

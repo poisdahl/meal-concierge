@@ -19,6 +19,8 @@ import unicodedata
 from zoneinfo import ZoneInfo
 import delivery_choices
 import checkout_retirement
+import meny_order_review
+from core import require_managed_recovery_reader
 import manual_delivery
 from oda_browser import (ODA_CHECKOUT_AMOUNT_KEYS, OdaCheckoutMismatchError, OdaCheckoutQuoteMismatchError,
                          RecoveryClickNotDispatchedError,
@@ -73,11 +75,11 @@ ODA_VIPPS_ORDER_BINDING_SOURCES = frozenset({
 from payment_attempts import (
     can_discard_expired_review, confirmation_deadline_expired, current_review as checkout_review,
     attempt_approved, meny_retry_decision, oda_page_bound_before_retry, oda_tracking_conflict,
-    payment_approval_recorded, retained_payment_attempts, review_method,
+    oda_retirement_review, payment_approval_recorded, retained_payment_attempts, review_method,
 )
 
 class OrderOperations:
-    managed_delivery_selection = True
+    managed_recovery = True
 
     @staticmethod
     def _addition_payment_summary(pending, attempt):
@@ -690,7 +692,7 @@ class OrderOperations:
             normalized_call = [validate_delivery_slot(slot) for slot in raw_slots]
             # A full reservation is evidence only when verifying a selection.
             # Never offer it in calendars or use it to initiate a booking.
-            held_supported = self.provider == "mathem" or self.provider == "oda" and self.managed_delivery_selection
+            held_supported = self.provider == "mathem" or self.provider == "oda" and self.managed_recovery
             if held_supported and require_selected and result.get("current_selected") is not None:
                 held = validate_delivery_slot(result["current_selected"])
                 if (not held["selected"] or not held["slot_ref"].startswith(self.provider + ":")
@@ -1451,7 +1453,7 @@ class OrderOperations:
 
     def _delivery(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action", "list")
-        if self.managed_delivery_selection and action in {"reconcile", "accept_current"}:
+        if self.managed_recovery and action in {"reconcile", "accept_current"}:
             deadline = request.get("_deadline") or time.monotonic() + MENY_ORDER_TIMEOUT
             with self._browser_operation(deadline, allow_pending_delivery=True):
                 return manual_delivery.reconcile(self, request, deadline)
@@ -1612,7 +1614,7 @@ class OrderOperations:
                 "display": display,
             }
         if action == "select":
-            managed = self.managed_delivery_selection and not request.get("_defer_record")
+            managed = self.managed_recovery and not request.get("_defer_record")
             if managed and any(request.get(key) is not None for key in ("current_digest", "current_delivery_date")):
                 raise HouseholdError("Do not use delivery recovery arguments for a new selection")
             slot_ref = request.get("slot_ref")
@@ -2678,12 +2680,35 @@ class OrderOperations:
             attribution = self._checkout_menu_attribution(review.get("menu"), review.get("cart_plan"))
         return attribution == "menu_bound"
 
+    @staticmethod
+    def _guard_retired_menu(state, review=None):
+        if review is not None and not review.get("order_change"):
+            summary = review.get("summary") or {}
+            repeats = checkout_retirement.matching_retired_orders(state, summary, review.get("cart_plan"))
+            if repeats != summary.get("retired_order_ids", []):
+                raise HouseholdError("The retired Oda orders changed. Prepare a new checkout review.")
+        if review is not None and (review.get("cart_only") or review.get("order_change")):
+            return
+        menu = state.get("menu") if review is None else review.get("menu_ref") or review.get("menu")
+        if checkout_retirement.retired_menu_order_id(state, menu):
+            if state["provider"] == "meny":
+                raise HouseholdError(
+                    "The owner linked this menu to an existing MENY order. Payment remains unknown. "
+                    "Review the order and use a new menu for a new purchase."
+                )
+            raise HouseholdError(
+                "This menu has a locally retired Oda checkout. Check the delivered receipt before shopping again. "
+                "Payment settlement remains unknown. Use a new menu for a new purchase."
+            )
+
     def _weekly_checkout_problem(self, state=None, *, review=None):
         if state is None:
             state = self.store.read()
         pending = state.get('pending_checkout') or {}
         if review is None and (state.get('order_change') or (pending and pending.get('status') != 'awaiting_confirmation')):
             return None  # Existing dispatches must reconcile before any new planning.
+        if review is None:
+            self._guard_retired_menu(state)
         menu, plan = state.get('menu'), state.get('cart_plan') or {}
         if ((review is not None and not self._review_buys_menu(review))
                 or self._checkout_menu_attribution(menu, plan) != 'menu_bound'
@@ -2739,14 +2764,21 @@ class OrderOperations:
 
     def _checkout_operation(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action", "prepare")
+        if "repeat_purchase_approved" in request and (
+                request["repeat_purchase_approved"] is not True or action != "confirm"
+                or self.provider != "oda" or request.get("scheduler") or not request.get("confirmation_id")):
+            raise HouseholdError("Repeat purchase approval requires the exact interactive Oda confirmation")
         if "meny_retry_authorized" in request and (
                 type(request["meny_retry_authorized"]) is not bool or action not in {"reconcile", "confirm"}
                 or self.provider != "meny" or not isinstance(request.get("confirmation_id"), str)
                 or not request["confirmation_id"] or request.get("scheduler") or request.get("occurrence")
                 or any(request.get(field) for field in ("vipps_approval_completed", "vipps_request_not_received", "owner_payment_completed"))):
             raise HouseholdError("MENY retry requires one exact interactive confirmation or reconciliation")
-        if any(key in request for key in ("expected_checkout_digest", "retirement_review_digest", "owner_authorization")) and action != "retire_attempt":
-            raise HouseholdError("Local retirement evidence is available only for retire_attempt")
+        if "meny_order_relation" in request and action != "resolve_meny_order":
+            raise HouseholdError("MENY order relation requires resolve_meny_order")
+        if (any(key in request for key in ("expected_checkout_digest", "retirement_review_digest", "owner_authorization"))
+                and action not in {"retire_attempt", "resolve_meny_order"}):
+            raise HouseholdError("Owner evidence is available only for a reviewed local resolution")
         if "first_meal_date" in request and action != "prepare":
             raise HouseholdError("first_meal_date is a checkout preparation choice")
         if request.get("weekly") is not None and type(request["weekly"]) is not bool:
@@ -2828,7 +2860,7 @@ class OrderOperations:
             )
         if "order_id" in request and not (
                 action == "prepare"
-                or action in {"abandon_unpaid", "review_retirement", "retire_attempt"}):
+                or action in {"abandon_unpaid", "review_retirement", "retire_attempt", "review_meny_order", "resolve_meny_order"}):
             state = self.store.read()
             legacy_result = None
             if action == "confirm":
@@ -2844,6 +2876,8 @@ class OrderOperations:
                 raise HouseholdError("order_id is available only for exact-order recovery preparation")
         if action in {"review_retirement", "retire_attempt"}:
             return self._checkout_retire_attempt(deadline, request)
+        if action in {"review_meny_order", "resolve_meny_order"}:
+            return meny_order_review.handle(self, deadline, request)
         if action == "switch_payment":
             return self._checkout_switch_payment(deadline, request.get("confirmation_id"), request.get("checkout_payment"))
         if action == "discard_review":
@@ -2993,6 +3027,7 @@ class OrderOperations:
                 if existing is None:
                     if not isinstance(current_pending, Mapping) or current_pending.get("confirmation_id") != prepared["confirmation_id"]:
                         raise HouseholdError("checkout state changed before binding its idempotency key")
+                    self._guard_retired_menu(state, current_pending)
                     self._bind_protected_request(state, "checkout", idempotency_key, prepared["confirmation_id"])
                 elif existing.get("confirmation_id") != prepared["confirmation_id"]:
                     raise HouseholdError("checkout idempotency_key is bound to another attempt")
@@ -3090,6 +3125,7 @@ class OrderOperations:
                     if started_at is not None and started_at.tzinfo is not None and self._now() < started_at + SCHEDULE_OCCURRENCE_LEASE:
                         raise HouseholdError("this scheduled occurrence is already running")
                 self._require_menu_provider(state.get("menu"))
+                self._guard_retired_menu(state)
                 pending = state.get("pending_checkout")
                 # Only an interactive prepare can replace a manual review with an unknown deadline.
                 if pending and pending.get("status") == "awaiting_confirmation" and (
@@ -3319,6 +3355,8 @@ class OrderOperations:
             if baseline and baseline.get("status") in UNRESOLVED_CHECKOUT_STATUSES:
                 raise HouseholdError("reconcile the pending checkout before preparing another")
             order_change = deepcopy(state.get("order_change"))
+            if not order_change and not cart_only:
+                self._guard_retired_menu(state)
             if cart_only and (order_change or occurrence or automatic_checkout or scheduler_context or cart_ready_continuation):
                 raise HouseholdError("cart_only applies only to an interactive new order of the current cart")
             if cart_only and (problem := self._cart_only_checkout_problem(state)):
@@ -3719,6 +3757,10 @@ class OrderOperations:
                 self._guard_scheduled_context(state, scheduler_context)
                 if state["checkout_payment"] != payment_preference:
                     raise HouseholdError("payment preference changed while preparing checkout; prepare a new summary")
+                repeats = (checkout_retirement.matching_retired_orders(state, summary, cart_plan_baseline)
+                           if not order_change else [])
+                if repeats:
+                    summary["retired_order_ids"] = repeats
                 state["pending_checkout"] = {
                     **({"renewed_from": renew_confirmation_id} if renew_confirmation_id else {}),
                     **({"independent_cart": True} if independent_cart else {}),
@@ -3753,13 +3795,15 @@ class OrderOperations:
         return {
             "confirmation_id": confirmation_id,
             "confirmation_policy": self.confirmation_policy,
-            "confirmation_required": price_review["confirmation_required"] if price_review else self.confirmation_policy == "fresh",
+            "confirmation_required": (price_review["confirmation_required"] if price_review else
+                                      bool(repeats) or self.confirmation_policy == "fresh"),
             "summary": {
                 **deepcopy(summary),
                 **({"payment": payment_display} if self.provider in {"oda", "mathem"} else {}),
             },
             "order_change": {"order_id": order_change["order_id"], "kind": order_change.get("kind")} if order_change else None,
             "next": (
+                checkout_retirement.REPEAT_REVIEW if repeats else
                 "Show the exact window, original/new full totals, difference and payable amount. Ask once to approve this higher total, then confirm this exact confirmation_id with delivery_price_approved=true."
                 if price_review and price_review["confirmation_required"] else
                 "The requested window and applicable price limit authorize this unchanged-goods delivery change. Show the fresh original/new totals and payable amount, then confirm this confirmation_id without another price question. Provider/device approval still applies."
@@ -3792,7 +3836,7 @@ class OrderOperations:
             if not reviewing and not reviewed:
                 raise HouseholdError("Use review_retirement and include its retirement_review_digest")
             pending = state.get("pending_checkout")
-            if (self.provider != "oda" or self.browser is None
+            if (self.provider != "oda" or not self.managed_recovery or self.browser is None
                     or not isinstance(pending, Mapping)
                     or pending.get("status") not in {"clicking", "uncertain", "awaiting_user_payment"}
                     or any(pending.get(key) for key in ("order_change", "occurrence", "automatic_checkout", "scheduler_context"))
@@ -3887,6 +3931,7 @@ class OrderOperations:
                 check_current(state)
                 if self._order_was_abandoned(state, order_id) or checkout_retirement.disposed(state, order_id):
                     raise HouseholdError("The order was closed during local retirement inspection")
+                require_managed_recovery_reader(state)
                 for attempt in attempts:
                     self._store_protected_result(state, attempt["confirmation_id"], "checkout", terminal,
                                                  target_id=order_id, intent_signature=checkout_intent_signature(summary))
@@ -5203,6 +5248,8 @@ class OrderOperations:
     def _checkout_confirm(self, deadline: float | None = None, confirmation_id: str = "", *, request=None) -> dict[str, Any]:
         with self.store.locked() as state:
             review = state.get("pending_checkout") or {}
+            if review.get("status") == "awaiting_confirmation" and review.get("confirmation_id") == confirmation_id:
+                self._guard_retired_menu(state, review)
             if ((request or {}).get("weekly") and review.get("status") == "awaiting_confirmation"
                     and review.get("confirmation_id") == confirmation_id and not review.get("recovery")
                     and (not request.get("occurrence") or request["occurrence"] == review.get("occurrence"))
@@ -5215,6 +5262,10 @@ class OrderOperations:
             current_payment = deepcopy(state["checkout_payment"])
         if recovered:
             return recovered
+        if (request or {}).get("repeat_purchase_approved") and (
+                not pending or pending.get("recovery") or pending.get("order_change")
+                or not pending.get("summary", {}).get("retired_order_ids")):
+            raise HouseholdError("This checkout does not have a reviewed repeat purchase")
         if pending and pending.get("recovery"):
             if confirmation_id == pending["recovery"]["confirmation_id"]:
                 return self._checkout_recovery_confirm(pending, deadline, request)
@@ -5250,6 +5301,9 @@ class OrderOperations:
                         state["pending_checkout"] = None
             scope = " with cart_only=true" if pending.get("cart_only") else " with weekly=true" if weekly else ""
             raise HouseholdError(f"checkout confirmation expired; prepare a fresh review{scope} before confirming")
+        if pending["summary"].get("retired_order_ids") and not (request or {}).get("repeat_purchase_approved"):
+            return {"confirmed": False, "confirmation_required": True, "confirmation_id": confirmation_id,
+                    "summary": deepcopy(pending["summary"]), "next": checkout_retirement.REPEAT_REVIEW}
         price_review = self._delivery_price_review(pending["summary"], pending.get("order_change"))
         if price_review is not None:
             if price_review != pending["summary"].get("delivery_change"):
@@ -5308,6 +5362,7 @@ class OrderOperations:
                         raise HouseholdError("reconcile_change before checkout")
                     if not current_pending or current_pending.get("status") != "awaiting_confirmation" or canonical(current_pending) != canonical(pending):
                         raise HouseholdError("no fresh checkout confirmation is pending")
+                    self._guard_retired_menu(state, pending)
                     if canonical(state.get("order_change")) != canonical(pending.get("order_change")):
                         raise HouseholdError("order change changed; show a new summary")
                     if (pending.get("cart_plan") is not None or pending.get("independent_cart")) and canonical(state.get("cart_plan")) != canonical(pending.get("cart_plan")):
@@ -5386,6 +5441,7 @@ class OrderOperations:
                         if pending.get('dietary_assessment') and digest({'diet': state['profile']['diet'], 'equipment': state['profile']['meals'].get('equipment', [])}) != pending['dietary_assessment']['profile_digest']:
                             raise CheckoutPreconditionError('dietary rules changed before dispatch; prepare a new summary')
                         try:
+                            self._guard_retired_menu(state, pending)
                             self._pending_scheduler_guard(state, pending)
                         except HouseholdError as exc:
                             raise CheckoutPreconditionError(str(exc)) from exc
@@ -5834,9 +5890,15 @@ class OrderOperations:
         """Commit shared attribution and terminal journals after transport proof."""
         state["pending_checkout"] = None
         self._record_order_snapshot(state, pending, order_id)
+        # A confirmed recurring occurrence releases its own fulfillment key.
+        # Only an approved full-basket match can clear the basket warning.
+        reviewed = pending["summary"].get("retired_order_ids", [])
+        exact_repeats = [prior for prior in checkout_retirement.matching_retired_orders(state, pending["summary"])
+                         if prior in reviewed] if reviewed else []
         terminal = {
             "confirmed": True, "order_id": order_id, "tracking_status": tracking_status,
             "recipe_delivery": self._purchase_delivery(state, order_id),
+            **({"repeat_of_retired_order_ids": exact_repeats} if exact_repeats else {}),
             "retry_allowed": False, "confirmation_id": (pending["recovery"] if recovery_dispatched else pending)["confirmation_id"],
             **({"original_confirmation_id": pending["confirmation_id"]} if recovery_dispatched else {}),
             "payment": self._payment_evidence(tracking_status),
@@ -5884,6 +5946,9 @@ class OrderOperations:
         result = self._meny_released_result(token)
         attempt = {
             "decision": decision, "dispatch_started_at": pending.get("dispatch_started_at"),
+            "interactive": self.managed_recovery and not any(pending.get(key) for key in
+                ("occurrence", "automatic_checkout", "scheduler_context", "order_change", "recovery")),
+            "menu_ref": deepcopy(pending.get("menu_ref")) if summary.get("menu_attribution") == "menu_bound" else None,
             "payment_expires_at": pending.get("payment_expires_at"),
             "before_ids": sorted(self._meny_order_ids(pending["orders_before"])),
             "summary": {key: deepcopy(summary.get(key)) for key in ("order_lines", "count", "total", "payment")},
@@ -5907,6 +5972,8 @@ class OrderOperations:
         with self.store.locked() as state:
             if canonical(state.get("pending_checkout")) != canonical(pending):
                 raise HouseholdError("MENY checkout changed while checking possible orders")
+            if order_ids and self.managed_recovery:
+                require_managed_recovery_reader(state)
             state["pending_checkout"] = updated
         return updated
 
@@ -5922,25 +5989,38 @@ class OrderOperations:
             if attempt.get("replacement_id") == pending["confirmation_id"]:
                 del attempt["replacement_id"]
 
-    def _meny_retain_late_candidates(self, token, attempt, ids):
+    def _meny_retain_late_candidates(self, token, attempt, ids, *, receipt=None):
         # Navigation can hide the receipt or open order even if the next
         # history or detail read fails. Retain new IDs before leaving the page.
         checking = attempt.get("checking_order_ids", [])
-        candidates = sorted(ids.union(checking).difference(attempt["before_ids"]))
-        if candidates == checking:
+        candidates = sorted(ids.union(checking).difference(attempt["before_ids"], attempt.get("possible_order_ids", [])))
+        updated = dict(attempt)
+        if candidates != checking:
+            updated["checking_order_ids"] = candidates
+        if receipt and receipt not in attempt["before_ids"]:
+            # A checkout confirmation is stronger evidence than a history
+            # entry. Preserve it even when the order is already on hold.
+            updated.setdefault("meny_confirmation_order_id", receipt)
+        if updated == attempt:
             return attempt
         with self.store.locked() as state:
             record = state["protected_results"][token]
             if record["meny_attempt"] != attempt:
                 raise HouseholdError("The previous MENY attempt changed during review")
-            record["meny_attempt"]["checking_order_ids"] = candidates
-        return {**attempt, "checking_order_ids": candidates}
+            if self.managed_recovery:
+                require_managed_recovery_reader(state)
+            record["meny_attempt"] = updated
+        return updated
 
     def _meny_matching_late_orders(self, token, attempt, deadline, prepared_history=None):
-        if attempt.get("matching_order_ids") or attempt.get("possible_order_ids"):
-            return (attempt.get("matching_order_ids", []),
-                    attempt.get("possible_order_ids", []) + attempt.get("checking_order_ids", []))
+        if attempt.get("matching_order_ids"):
+            return attempt["matching_order_ids"], attempt.get("possible_order_ids", []) + attempt.get("checking_order_ids", [])
         receipt = self.browser.checkout_confirmation_order_id(deadline=deadline)
+        if receipt:
+            receipt = safe_order_id(receipt)
+            attempt = self._meny_retain_late_candidates(token, attempt, {receipt}, receipt=receipt)
+        if attempt.get("possible_order_ids"):
+            return [], attempt["possible_order_ids"] + attempt.get("checking_order_ids", [])
         hint_reader = getattr(self.browser, "checkout_order_detail_hint", None)
         detail_hint = hint_reader(deadline=deadline) if not receipt and callable(hint_reader) else None
         ids = self._meny_order_ids(prepared_history) if prepared_history is not None else set()
@@ -5963,6 +6043,11 @@ class OrderOperations:
                 continue
             order = self.provider_client.call("get_order", {"order_number": order_id}, deadline=deadline)
             require_provider_identity(order, order_id)
+            resolution = attempt.get("owner_resolution")
+            if (resolution and resolution["relation"] == "another_order"
+                    and attempt.get("meny_confirmation_order_id") != order_id
+                    and order == resolution["observation"]["order"]):
+                continue
             if order_id == detail_hint and self._meny_order_created_during_checkout(order, attempt) is False:
                 continue
             if meny_order_matches_checkout(order, summary):
@@ -5985,13 +6070,15 @@ class OrderOperations:
                 record["meny_attempt"]["matching_order_ids"] = matches
             if possible:
                 record["meny_attempt"]["possible_order_ids"] = possible
+            if attempt.get("owner_resolution"):
+                return matches, possible + checking
             result = self._meny_released_result(token)
             if matches:
                 result.update(matching_order_ids=matches, fresh_review_required=False,
                     next="A matching MENY order appeared. Check its receipt and payment before further action. Do not reorder.")
             if possible or checking:
                 result.update(possible_order_ids=possible + checking, fresh_review_required=False,
-                    next="A possible MENY order appeared. Check its receipt and payment before further action. Do not reorder.")
+                    next="A possible MENY order appeared. Check its receipt and payment. Use review_meny_order with this confirmation_id and exact order_id after expiry. Do not reorder.")
             record["result"] = result
             for bound in state["protected_requests"].values():
                 if bound.get("kind") == "checkout" and bound.get("confirmation_id") == token:
@@ -6000,6 +6087,8 @@ class OrderOperations:
 
     def _meny_recheck_released(self, token, attempt, recovered, deadline):
         # Matching goods alone cannot attribute a later order to this payment.
+        if attempt.get("owner_resolution"):
+            return recovered
         if attempt.get("replacement_id"):
             return {**recovered, "replacement_confirmation_id": attempt["replacement_id"],
                     "next": "Reconcile the replacement confirmation. Never resend this attempt."}
@@ -6035,7 +6124,7 @@ class OrderOperations:
                 raise HouseholdError("A possible MENY order appeared. Check its receipt and payment before ordering again")
             if matches and (same or attempt["summary"]["order_lines"] == pending["summary"].get("order_lines")):
                 raise HouseholdError("A matching MENY order appeared. Check its receipt and payment before ordering again")
-            if not same and not (pending.get("meny_changed_terms_review_for") == token
+            if (not same or attempt.get("owner_resolution")) and not (pending.get("meny_changed_terms_review_for") == token
                                  and (request or {}).get("meny_retry_authorized") is True):
                 with self.store.locked() as state:
                     if canonical(state.get("pending_checkout")) != canonical(pending):
@@ -6879,6 +6968,11 @@ class OrderOperations:
                             "order_id": safe_order_id(candidate_id),
                             "reason": "vipps_request_expired",
                         }
+        retirement_review = None
+        if (self.managed_recovery and self.provider == "oda" and self.browser is not None
+                and not confirmed and not undispatched_retryable and not authentication
+                and not recovery_target_matches):
+            retirement_review = oda_retirement_review(pending, self._now(), delivered=tracking_status == "delivered")
         return {
             **(terminal if confirmed else {}),
             "confirmed": confirmed,
@@ -6888,7 +6982,7 @@ class OrderOperations:
             "retry_allowed": released_for_review or undispatched_retryable,
             **({"confirmation_id": pending["confirmation_id"], "payment_outcome": "unknown",
                 "possible_order_ids": meny_warnings,
-                "next": "A possible MENY order appeared. Check the original receipt and payment, then reconcile this confirmation. Do not reorder."}
+                "next": "A possible MENY order appeared. Check the original receipt and payment, then reconcile this confirmation. For a changed receipt after expiry use review_meny_order with the confirmation_id and order_id. Do not reorder."}
                if meny_warnings else {}),
             **({"confirmation_id": pending["confirmation_id"], "payment_outcome": "unknown",
                 "fresh_review_required": True,
@@ -6963,6 +7057,9 @@ class OrderOperations:
                          if approval_recorded else
                          "The existing Vipps request is active. Reconcile this attempt before replacing it.")}
                if not confirmed and replacement_blocked else {}),
+            **({"next_action": retirement_review, "next": retirement_review["reason"],
+                "retry_allowed": False, "recovery_preparation_available": False}
+               if retirement_review else {}),
         }
 
     def _order_change_reconcile(self, pending: Mapping[str, Any], deadline: float | None = None) -> dict[str, Any]:

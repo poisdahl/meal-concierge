@@ -12,7 +12,7 @@ def validate_request(request):
     if (not isinstance(confirmation, str) or not confirmation or request.get("scheduler")
             or request.get("occurrence") or request.get("idempotency_key")):
         raise HouseholdError("Local retirement needs an exact interactive checkout confirmation")
-    if request["action"] == "review_retirement":
+    if request["action"] in {"review_retirement", "review_meny_order"}:
         return
     authorization = request.get("owner_authorization")
     digest = request.get("expected_checkout_digest")
@@ -126,6 +126,61 @@ def _goods(items, source):
     return result
 
 
+def _receipt_goods(order):
+    """Keep signed Oda credits visible even if the net goods equal the checkout."""
+    items = order.get("products")
+    if not isinstance(items, list):
+        raise HouseholdError("Retirement requires a complete list of goods")
+    signed = any(isinstance(row, Mapping) and str(row.get(key)).lstrip().startswith("-")
+                 for row in items for key in ("quantity", "totalGrossAmount", "price"))
+    if not signed:
+        for item in items:
+            if isinstance(item, Mapping) and any(
+                key in item and (type(item[key]) is not int or item[key] != item.get("quantity"))
+                for key in ("uncreditedQuantity", "uncredited_quantity")
+            ):
+                raise HouseholdError("An Oda quantity adjustment requires matching signed credit rows")
+        return _goods(items, order), {}
+
+    # Use the same strict signed product and amount contract as the hosted
+    # Oda order reader. This never changes what a cart or checkout accepts.
+    from hosted_oda import order_ledger, product_line
+
+    try:
+        ledger = order_ledger([product_line(item, signed=True) for item in items])
+        if not ledger.credits:
+            raise ValueError("No signed Oda credit")
+    except ValueError as exc:
+        raise HouseholdError("Retirement requires exact Oda purchases and matching signed credits") from exc
+    for item in items:
+        pid = item["product"]["id"]
+        for source in (item, item["product"]):
+            for key in ("product_id", "productId"):
+                if key in source and (type(source[key]) not in (str, int) or str(source[key]) != str(pid)):
+                    raise HouseholdError("Retirement requires unique merchant product identities")
+        for key in ("uncreditedQuantity", "uncredited_quantity"):
+            if key in item and (item["quantity"] < 0 or type(item[key]) is not int
+                                or item[key] != ledger.goods[pid]["quantity"]):
+                raise HouseholdError("The Oda effective quantity conflicts with the signed receipt")
+    units = sum(line["quantity"] for line in ledger.goods.values())
+    for key in ("productQuantityCount", "count"):
+        if key in order and (type(order[key]) is not int or order[key] != units):
+            raise HouseholdError("The Oda order count conflicts with the signed receipt")
+    after = _goods([item for item in items if item["quantity"] > 0], {})
+    credited = {}
+    for pid, _, count, amount in ledger.credits:
+        net = ledger.goods[pid]
+        balance = net["amount_ore"]
+        details = credited.setdefault(str(pid), {"purchased": ledger.purchases[pid], "credits": [],
+                                                  "net_amount_ore": balance, "quantity_scope": "signed_receipt"})
+        details["credits"].append({"quantity": -count, "amount_ore": -amount})
+        if net["quantity"]:
+            after[str(pid)].update(quantity=net["quantity"], price=f"{balance // 100}.{balance % 100:02d}")
+        else:
+            after.pop(str(pid), None)
+    return after, credited
+
+
 def compare(summary, order, binding):
     original = money_cents(summary.get("total"))
     observed = money_cents(order.get("grossAmount"))
@@ -145,13 +200,16 @@ def compare(summary, order, binding):
     for key in ("deliverySlotId", "delivery_slot_id"):
         if key in order and str(order[key]) != str(summary["delivery"]["slot"]["provider_slot_id"]):
             raise HouseholdError("The retirement order slot differs from the checkout")
-    before, after = _goods(summary.get("items"), summary), _goods(order.get("products"), order)
+    before = _goods(summary.get("items"), summary)
+    after, credited = _receipt_goods(order)
     changes = []
     prices = []
-    for key in sorted(before.keys() | after.keys()):
+    for key in sorted(before.keys() | after.keys() | credited.keys()):
         old, new = before.get(key), after.get(key)
-        if not old or not new or old["quantity"] != new["quantity"] or old["name"] != new["name"]:
-            changes.append({"product_id": key, "original": old, "delivered": new})
+        # Every credit requires a previously verified order, including a
+        # fully offset extra purchase that no longer appears in the net goods.
+        if key in credited or not old or not new or old["quantity"] != new["quantity"] or old["name"] != new["name"]:
+            changes.append({"product_id": key, "original": old, "delivered": new, **credited.get(key, {})})
         elif old["price"] != new["price"]:
             prices.append({"product_id": key, "original": old["price"], "delivered": new["price"]})
     return {"original_total_ore": original, "observed_total_ore": observed,
@@ -164,3 +222,101 @@ def review_digest(journal_digest, order, binding, comparison, receipts):
     scope = {"journal": journal_digest, "provider": "oda", "tracking": "delivered",
              "order": order, "binding": binding, "comparison": comparison, "receipts": receipts}
     return hashlib.sha256(canonical(scope).encode()).hexdigest()
+
+
+def retired_menu_order_id(state, menu):
+    """Find the receipt linked to a locally closed menu without asserting payment."""
+    menu_id = menu.get("menu_id") if isinstance(menu, Mapping) else None
+    if not menu_id or state.get("provider") not in {"oda", "meny"}:
+        return None
+    for record in state.get("protected_results", {}).values():
+        if not isinstance(record, Mapping) or record.get("kind") != "checkout":
+            continue
+        result = record.get("result")
+        if state["provider"] == "meny":
+            attempt = record.get("meny_attempt") or {}
+            if ((attempt.get("owner_resolution") or {}).get("relation") == "this_purchase"
+                    and (attempt.get("menu_ref") or {}).get("menu_id") == menu_id
+                    and isinstance(result, Mapping) and result.get("resolved_locally") is True):
+                return result.get("order_id")
+            continue
+        attempt = record.get("retired_attempt")
+        if (not isinstance(result, Mapping) or result.get("retired_locally") is not True
+                or not isinstance(attempt, Mapping) or attempt.get("cart_only") or attempt.get("order_change")):
+            continue
+        # A new week gets a new menu ID. Editing the draft or binding its
+        # calendar changes its revision without changing the purchase intent.
+        source = attempt.get("menu_ref") or attempt.get("menu")
+        if not isinstance(source, Mapping) or source.get("menu_id") != menu_id:
+            continue
+        attribution = (attempt.get("summary") or {}).get("menu_attribution")
+        if attribution is None:
+            # Legacy reviews may contain a saved menu alongside unrelated
+            # extras. Require the same frozen cart-plan evidence as checkout.
+            plan = attempt.get("cart_plan") or {}
+            ref = {key: source.get(key) for key in ("menu_id", "revision", "digest")}
+            if not (plan.get("provider") == "oda" and plan.get("menu_ref") == ref
+                    and plan.get("required_quantities")):
+                continue
+        elif attribution != "menu_bound":
+            continue
+        return result.get("order_id") or record.get("target_id")
+    return None
+
+
+REPEAT_REVIEW = (
+    "The basket or a recurring item for the same period matches an earlier delivered order "
+    "whose local payment attempt was retired. "
+    "Show the prior order IDs, new basket, total and delivery. Only after explicit approval to purchase "
+    "again, confirm this exact confirmation_id with repeat_purchase_approved=true."
+)
+
+
+def matching_retired_orders(state, summary, cart_plan=None):
+    """Match the whole basket and, for menu plans, the same recurring occurrence."""
+    if state.get("provider") != "oda":
+        return []
+
+    def quantities(basket):
+        result = {}
+        for row in basket.get("items") or []:
+            product, quantity = row.get("product_id"), row.get("quantity")
+            if not product or type(quantity) is not int or quantity < 1:
+                return {}
+            result[str(product)] = result.get(str(product), 0) + quantity
+        return result
+
+    def recurring_keys(plan, basket):
+        # The frozen occurrence follows substitutions. Merely sharing a
+        # product ID with a past menu does not make a new period a repeat.
+        return {item["fulfillment_key"] for item in (plan or {}).get("recurring_items", [])
+                if isinstance(item.get("fulfillment_key"), str) and item["fulfillment_key"]
+                and str(item.get("product_id")) in basket
+                and item["fulfillment_key"] not in state.get("recurring_fulfilled", {})}
+
+    proposed = quantities(summary)
+    due = recurring_keys(cart_plan, proposed)
+    matches, approved, recurring = set(), set(), set()
+    for record in state.get("protected_results", {}).values():
+        if not isinstance(record, Mapping) or record.get("kind") != "checkout":
+            continue
+        result = record.get("result") or {}
+        if result.get("confirmed") is True:
+            approved.update(result.get("repeat_of_retired_order_ids", []))
+        if not result.get("retired_locally") or not result.get("order_id"):
+            continue
+        retired = record.get("retired_attempt") or {}
+        original = quantities(retired.get("summary") or {})
+        if not original:
+            continue  # Only the parent is guaranteed to have the full basket.
+        delivered = original.copy()
+        for change in result.get("goods_changes", []):
+            if change.get("delivered"):
+                delivered[change["product_id"]] = change["delivered"]["quantity"]
+            else:
+                delivered.pop(change["product_id"], None)
+        if proposed and proposed in (original, delivered):
+            matches.add(result["order_id"])
+        if due and due.intersection(recurring_keys(retired.get("cart_plan"), original)):
+            recurring.add(result["order_id"])
+    return sorted((matches - approved) | recurring)

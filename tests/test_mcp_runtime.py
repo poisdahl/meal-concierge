@@ -303,6 +303,9 @@ async def sdk_checks(root, process):
         assert "retire_attempt" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
         assert "review_retirement" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
         assert "retirement_review_digest" in schemas["meal_concierge_checkout"]["properties"]
+        assert "repeat_purchase_approved" in schemas["meal_concierge_checkout"]["properties"]
+        assert {"review_meny_order", "resolve_meny_order"} <= set(schemas["meal_concierge_checkout"]["properties"]["action"]["enum"])
+        assert "meny_order_relation" in schemas["meal_concierge_checkout"]["properties"]
         assert "review_findings" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
         assert {"review_cursor", "meny_retry_authorized"} <= schemas["meal_concierge_checkout"]["properties"].keys()
         assert {"expected_checkout_digest", "owner_authorization"} <= schemas["meal_concierge_checkout"]["properties"].keys()
