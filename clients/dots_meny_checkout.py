@@ -44,6 +44,8 @@ def validate(request):
             fields.add("owner_confirmed_vipps_unapproved")
     timeout_modes = {"retained_transition_trace", "recorded_timeout"} & request.keys()
     allowed = fields | {"observation_tab_id", "retained_transition_trace", "recorded_timeout"} if action in RECOVERY_ACTIONS else fields
+    if action == "submit_native":
+        allowed = allowed | {"dietary_review_digest"}
     dots.object_fields(request, allowed, fields)
     if (len(timeout_modes) > 1 or any(request[key] is not True for key in timeout_modes)
             or timeout_modes and "observation_tab_id" not in request):
@@ -126,6 +128,9 @@ def handle(host, store, request, command_id):
             return reviewed
         tab = host.config["browser_binding"]["tab_id"]
         quote = reviewed["quote"]
+        check = payment.dietary_check(state, quote)
+        if check:
+            quote["dietary_check"] = check
         expires = min(reviewed["observed_at"] + timedelta(minutes=5), dots.timestamp(reviewed["hold_expires_at"]))
         prepared = {"status": "checkout_review", "checkout_id": command_id, "account": context, "tab": tab,
                     "quote": quote, "expires_at": expires.isoformat(), "hold_expires_at": reviewed["hold_expires_at"],
@@ -189,6 +194,8 @@ def inspect_pending(host, record, request):
 
 
 def submit(host, store, record, request):
+    from dietary_assessment import require_native_dietary_review
+
     now = datetime.now(timezone.utc)
     expires = dots.timestamp(record["expires_at"])
     quote = record["quote"]
@@ -196,8 +203,13 @@ def submit(host, store, record, request):
             or quote["reservation_ore"] != request["approved_reservation_ore"] or now >= expires
             or record["tab"] != host.config["browser_binding"]["tab_id"]):
         raise HouseholdError("the exact MENY checkout approval expired, changed or was used")
+    require_native_dietary_review(quote.get("dietary_check"), request)
     original_orders = history(host)
     reviewed = handoff.checkout(host, native=True)
+    if "quote" in reviewed:
+        check = payment.dietary_check(store.read(), reviewed["quote"])
+        if check:
+            reviewed["quote"]["dietary_check"] = check
     if reviewed.get("quote") != quote:
         raise HouseholdError("the MENY checkout changed; prepare a new exact review")
     hold = min(dots.timestamp(record.get("hold_expires_at", record["expires_at"])), dots.timestamp(reviewed["hold_expires_at"]))

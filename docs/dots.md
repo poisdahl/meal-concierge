@@ -776,6 +776,15 @@ the actual rendered payable page:
   visible masked suffix). `submit_control` contains the exact payable
   `label`, `enabled` and `count`. Keep payment details private.
 
+Check `checkout_review.dietary_check` on Oda card and Vipps reviews, including
+additions. A verified planning home supplies the current restrictions.
+Product names can reveal a conflict but cannot establish ingredient safety.
+Check package labels with the owner for every `review_product_ids` entry.
+Only after that review, pass `assessment_digest` as `dietary_review_digest`
+on the approval. A conflict with a saved exclusion requires changing the
+basket. For `no_verified_profile`, tell the owner that dietary rules were
+unchecked and obtain explicit approval for that basket.
+
 Present the merchant, complete basket, saved-card choice, delivery and full
 payable total. Use `approve_saved_card_checkout` with the exact `review_digest`
 and `approved_total_ore` only after that purchase has the owner's approval.
@@ -3016,7 +3025,12 @@ takeover, use its private handoff on the original verified tab.
    submit permit expires within 45 seconds of that final observation, by the
    owner approval deadline, and at least 45 seconds before the original
    merchant hold ends. This leaves time to reach the original Vipps form.
-2. Show the owner the exact goods, delivery window, fees and reserve. On
+2. Check `quote.dietary_check` for both a new checkout and an item addition.
+   A known exclusion requires changing the basket. Check the labels with
+   the owner for all `review_product_ids` and pass `assessment_digest` as
+   `dietary_review_digest` on submission or edit approval only after that
+   review. Repeat the review if the basket or household rules change.
+   Show the owner the exact goods, delivery window, fees and reserve. On
    approval, call `checkout.submit_native` with the `checkout_id`,
    `review_digest`, and exact `approved_reservation_ore`. The history
    frame `read_meny_checkout_history` requests the complete first rendered

@@ -23,6 +23,25 @@ def guard_for(attempt_id):
     return {"status": "uncertain", "provider": "meny", PAYMENT_STATE: attempt_id}
 
 
+def dietary_check(state, quote):
+    """Check both package identities and ordinary cart names in this MENY household."""
+    from dietary_assessment import native_checkout_check
+
+    cart_names = {row["product_id"]: row["name"] for row in quote.get("cart_items", [])}
+    lines = quote["items"]
+    products = [{"product_id": row["product_id"], "quantity": row["quantity"], "name": row["identity"],
+                 "description": cart_names.get(row["product_id"], "")}
+                for row in (lines.values() if isinstance(lines, dict) else lines)]
+    return native_checkout_check(state["profile"], sorted(products, key=lambda row: row["product_id"]), provider="meny")
+
+
+def require_current_dietary_check(state, record):
+    if "checkout_id" in record or "addition" in record:
+        quote = record["quote"]
+        if dietary_check(state, quote) != quote.get("dietary_check"):
+            raise HouseholdError("the MENY dietary rules changed. Prepare a fresh review before submitting.")
+
+
 def guard_present(state):
     return PAYMENT_STATE in (state.get("pending_checkout") or {})
 
@@ -81,6 +100,8 @@ def replace(store, key, before, after, *, release=None, order_fences=None, archi
         if (state.get(key) != before or (release and state.get("pending_checkout") != guard_for(release))
                 or (order_fences is not None and state.get("order_change") != order_fences[0])):
             raise HouseholdError("the original MENY payment or order changed")
+        if after["status"] == "edit_owner_pending" and before.get("status") != "edit_owner_pending":
+            require_current_dietary_check(state, after)
         if archive_attempt is not None:
             if (not release or archive_attempt != release or after.get("checkout_id", after.get("edit_id")) != release
                     or after["status"] not in {"edit_archived_unknown", "checkout_archived_unknown"}):

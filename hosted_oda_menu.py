@@ -30,7 +30,7 @@ def registered_source(binding, previous=None):
     with ExitStack() as locks:
         state = None
 
-        def read(home, selected_requirement_ids, expected_binding):
+        def read(home):
             nonlocal state
             if not isinstance(binding, dict) or binding.get("home") != home:
                 raise ValueError("use the exact store-free planning home enrolled in the original Library file")
@@ -42,9 +42,9 @@ def registered_source(binding, previous=None):
                     verify_planning_lineage(meta, candidate, previous)
                     locks.enter_context(checking.pop_all())
                     state = candidate
-            return menu_source(state, home, selected_requirement_ids, expected_binding)
+            return state
 
-        token = _registered_reader.set(read)
+        token = _registered_reader.set((binding, read))
         try:
             yield
         finally:
@@ -294,12 +294,28 @@ def restored_planning_source(binding, checkpoint, home, save_id, read_id):
 
 @contextmanager
 def source(home, workspace, selected_requirement_ids=None, expected_binding=None):
-    read = _registered_reader.get()
-    if read is not None:
-        yield read(home, selected_requirement_ids, expected_binding)
+    registered = _registered_reader.get()
+    if registered is not None:
+        _, read = registered
+        yield menu_source(read(home), home, selected_requirement_ids, expected_binding)
         return
     with planning_household(home, workspace) as (_, _, state):
         yield menu_source(state, home, selected_requirement_ids, expected_binding)
+
+
+def checkout_profile():
+    """Only a registered planning household can supply rules for an Oda checkout."""
+    from core import validate_profile
+
+    registered = _registered_reader.get()
+    if registered is None or registered[0] is None:
+        return None
+    binding, read = registered
+    profile = read(binding["home"]).get("profile")
+    if not isinstance(profile, dict):
+        raise ValueError("restore the original planning household profile before checkout")
+    validate_profile(profile)
+    return profile
 
 
 def read_private_json(path, maximum):

@@ -171,6 +171,35 @@ def products(cart):
     return result
 
 
+def dietary_check(items, rows=()):
+    from dietary_assessment import native_checkout_check
+    from hosted_oda_menu import checkout_profile
+
+    profile = checkout_profile()
+    if profile is None:
+        return {"scope": "no_verified_profile", "review_product_ids": [],
+                "guidance": ("No verified planning profile is bound. Dietary rules were not checked. "
+                             "Obtain the owner's explicit approval for this unchecked basket before proceeding.")}
+    # A row with a matching ID can have a different title in the browser.
+    # Without an ID the existing one-to-one match already requires the same text.
+    browser = [{"product_id": row["product_id"], "name": row["title"], "description": row["subtitle"]}
+               for row in rows if row["product_id"]]
+    return native_checkout_check(profile, items + browser, provider="oda")
+
+
+def bind_dietary_check(review):
+    check = dietary_check(review["products"], review["checkout_rows"])
+    if check:
+        review["dietary_check"] = check
+
+
+def verify_original_names(review, original, lines):
+    if (review.get("dietary_check", {}).get("scope") == "product_names_only"
+            and {str(line["product"]["id"]): line["product"]["name"] for line in lines}
+            != {row["product_id"]: row["name"] for row in original}):
+        raise ValueError("the original Oda product names changed after the dietary review")
+
+
 def recent_orders(value, after, before):
     checked = hosted_oda.response_time(value["orders_observed_at"])
     if not after <= checked <= before:
@@ -344,6 +373,12 @@ def observe_addition(record, value, key):
                 "products": list(combined.values()), "checkout_rows": observed["rows"], "amounts": amounts,
                 "order_id": order_id, "payable_ore": amounts["due"], "revised_total_ore": amounts["revised"],
                 "maximum_payable_ore": delivery["maximum_payable_ore"], **payment}
+    bind_dietary_check(snapshot)
+    verify_original_names(snapshot, base_products, order["products"])
+    # Merging a second package by ID must not erase conflicting title evidence.
+    if (item in base_quantities and snapshot.get("dietary_check", {}).get("scope") == "product_names_only"
+            and {**added[0], "quantity": base_quantities[item]} not in base_products):
+        raise ValueError("the added Oda package differs from the original product with the same ID")
     digest = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "account": record["account"], "review": snapshot})
     if not ready:
         delivery.update(review_expires_at=min(checked + timedelta(minutes=10), cutoff).isoformat(), review_digest=digest,
@@ -419,6 +454,7 @@ def observe_review(record, value, baseline, reservation, context, address, slot_
                 "payable_ore": total, **payment}
     if method == "vipps":
         snapshot["maximum_payable_ore"] = delivery["maximum_payable_ore"]
+    bind_dietary_check(snapshot)
     digest = hosted_oda.arguments_digest({"operation_id": record["operation_id"], "account": record["account"], "review": snapshot})
     slot_cutoff = hosted_oda.response_time(window["cutoff_at"])
     hold_end = hosted_oda.response_time(reservation["expires_at"]) if reservation["expires_at"] else slot_cutoff
@@ -444,6 +480,10 @@ def observe_review(record, value, baseline, reservation, context, address, slot_
 
 
 def issue_native_submit(record, checked, expires, existing_orders):
+    from hosted_oda_cart import now
+
+    if expires <= now():
+        raise ValueError("the exact Oda checkout authorization expired before submission")
     delivery = record["delivery"]
     checkout = delivery["checkout"]
     review = checkout["review"]
@@ -681,6 +721,16 @@ def observe_vipps_retry(record, value, key, observed, tracking, items_match, tot
     if nonzero_checkout_amounts(amounts) != nonzero_checkout_amounts(review["amounts"]):
         raise ValueError("the Oda retry goods or fee summary changed")
     payment = reviewed_payment(retry["payment"], retry["submit_control"], "vipps", total)
+    # A fresh merchant submission needs the same approved dietary scope.
+    # Ordinary receipt reads must remain possible without the planning home.
+    check = dietary_check(review["products"], review["checkout_rows"])
+    if check != review.get("dietary_check") and not (
+            "dietary_check" not in review and check and check["scope"] == "no_verified_profile"):
+        raise ValueError("the original Oda dietary review changed before payment recovery")
+    verify_original_names(review, review["products"], value["order"]["products"])
+    if (check and check["scope"] == "product_names_only" and retry["rows"] is not None
+            and retry["rows"] != review["checkout_rows"]):
+        raise ValueError("the original Oda checkout rows changed after the dietary review")
     attempt_id = str(uuid.uuid4())
     current_review = {**review, **payment, "order_id": order_id, "url": retry["url"]}
     record["delivery"]["checkout"] = {

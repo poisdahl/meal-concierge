@@ -256,12 +256,17 @@ def observe(record, value, key):
                 raise ValueError("Oda reservation readback differs from the reviewed goods, prices or window")
             record["status"] = "delivery_reserved" if delivery.get("acknowledged") else "delivery_observed"
         elif payment is not None:
+            check = checkout.dietary_check(checkout.products(value["cart"]))
+            if check and check["review_product_ids"] and delivery.get("owner_handoff"):
+                raise ValueError("review affected items in native Oda checkout before any purchase handoff")
             record["status"] = "checkout_handoff"
             delivery["handoff"] = {"url": view["cart_url"], "requested_payment_method": payment,
                                    "approval": "complete_in_shop" if delivery.get("owner_handoff") else "review_only",
                                    "checkout_path": "journaled_owner_handoff" if delivery.get("owner_handoff") else "cart_link_only",
                                    "payment_status": "unverified",
                                    "amount_scope": "attached_app_cart_only", "browser_checkout_review": "required"}
+            if check:
+                delivery["handoff"]["dietary_check"] = check
             if delivery.get("owner_handoff"):
                 checkout.protect_owner_handoff(record, value, baseline, reservation, context, address, slot_time)
                 return False
@@ -368,11 +373,14 @@ def advance(record, value, key):
     if action == "approve_delivery" and status == "delivery_review" and value["review_digest"] == record["delivery"]["review_digest"]:
         record["status"] = "delivery_preflight"
     elif action in checkout.NATIVE_APPROVE and status == "checkout_review":
+        from dietary_assessment import require_native_dietary_review
+
         delivery = record["delivery"]
         if (checkout.NATIVE_APPROVE[action] != checkout.native_method(delivery)
                 or value["review_digest"] != delivery["review_digest"] or type(value["approved_total_ore"]) is not int
                 or value["approved_total_ore"] != delivery["checkout"]["review"]["payable_ore"]):
             raise ValueError("obtain owner approval for the exact Oda payment review and total")
+        require_native_dietary_review(delivery["checkout"]["review"].get("dietary_check"), value)
         record["status"] = "checkout_preflight"
     elif action == "acknowledge_delivery" and status == "delivery_dispatched":
         acknowledge(record, value)

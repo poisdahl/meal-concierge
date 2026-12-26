@@ -897,7 +897,7 @@ def status_view(record):
             result["checkout_review_amount_scope"] = "attached_app_cart_only" if delivery.get("owner_handoff") else "shop_payable"
             result["checkout_review"] = {field: review[field] for field in (
                 "url", "delivery", "products", "amounts", "payable_ore", "payment_method", "masked_card", "control",
-                "maximum_payable_ore", "order_id", "revised_total_ore") if field in review}
+                "maximum_payable_ore", "order_id", "revised_total_ore", "dietary_check") if field in review}
             if (review.get("payment_method") == "vipps" and "addition" not in delivery
                     and "vipps_retry" not in record.get("frame", {})
                     and record["status"] in {"checkout_dispatched", "checkout_owner_pending", "checkout_readback"}):
@@ -1283,7 +1283,8 @@ def run(state, directory, operation_id, value, plugin, build, *, library_transac
     elif action == "approve_delivery":
         require_fields(value, ("action", "review_digest"))
     elif action in checkout.NATIVE_APPROVE:
-        require_fields(value, ("action", "review_digest", "approved_total_ore"))
+        fields = ("action", "review_digest", "approved_total_ore")
+        require_fields(value, fields + (("dietary_review_digest",) if "dietary_review_digest" in value else ()))
     elif new_order_change:
         new_order_change.begin(value, None)
     elif any(action in protocol.ACTIONS for protocol in ORDER_CHANGES.values()):
@@ -1418,6 +1419,13 @@ def run(state, directory, operation_id, value, plugin, build, *, library_transac
                                  "Ask once for any missing or changed terms. Earlier independent orders are a "
                                  "readback baseline. Reconcile any unresolved original checkout first."),
             }
+            check = result["checkout_review"].get("dietary_check")
+            if check and check["scope"] == "no_verified_profile":
+                result["purchase_approval"]["instructions"] = check["guidance"] + (
+                    " Confirm the exact Oda basket, delivery, payment choice and amount. "
+                    "Reconcile any unresolved original checkout first.")
+            elif check and check["review_product_ids"]:
+                result["purchase_approval"]["instructions"] = check["guidance"] + " " + result["purchase_approval"]["instructions"]
         if owner_handoff_ready:
             result["handoff"]["owner_completion_current"] = True
             result["owner_handoff_ready"] = True

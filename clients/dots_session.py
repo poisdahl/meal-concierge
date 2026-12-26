@@ -770,6 +770,8 @@ class NativeHost:
                     or state.get("pending_checkout") != (guard if stage == "phone" else None)
                     or state.get("native_config_sha256") != dots.digest(dots.encoded(self.config))):
                 raise HouseholdError("the original MENY review changed; reconcile without replay")
+            if stage == "merchant":
+                dots_meny_payment.require_current_dietary_check(state, record)
             state[key] = pending
             state["pending_checkout"] = guard
         if time.monotonic() >= deadline or datetime.now(timezone.utc) >= dots.timestamp(frame["expires_at"]):

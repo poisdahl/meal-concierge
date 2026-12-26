@@ -123,6 +123,9 @@ def original_stop(root, config, state, record, original_request_id, checkout_id,
     seal = output.pop("native_library_ending", {})
     request = {"operation": "checkout", "action": "submit_native", "checkout_id": checkout_id,
                "review_digest": stopped["review_digest"], "approved_reservation_ore": stopped["quote"]["reservation_ore"]}
+    check = stopped["quote"].get("dietary_check")
+    if check and check["review_product_ids"]:
+        request["dietary_review_digest"] = check["assessment_digest"]
     if (_json(intent) != {"input": {"request_id": original_request_id, "request": request}, "config_sha256": dots.digest(config_data)}
             or output != {"ok": True, "result": checkout.view(stopped)}
             or set(seal) != {"registration", "publication", "request_id", "result_sha256", "snapshot"}
