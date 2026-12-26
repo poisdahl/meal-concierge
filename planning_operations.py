@@ -19,7 +19,7 @@ import re
 import secrets
 import time
 from typing import Any, Mapping
-from core import HouseholdError, cart_contents, cart_summary
+from core import HouseholdError, cart_contents, cart_summary, remove_empty_cart_entries
 from retail_mcp import RetailPreDispatchError
 from meny import MAX_CART_CLICKS, MENY_CART_TIMEOUT, MenyBrowserError, MenyCartStoppedError, MenyClient
 from recipes import RecipeError, normalize_recipe, prepare_recipe_input, validate_recipe_image, recipe_key, scale_recipe, validate_week
@@ -6289,6 +6289,7 @@ class PlanningOperations:
             plan["approved_cart_digest"] = self._cart_digest(after) if approved else None
             plan["product_names"].update(names)
             plan["updated_at"] = self._now().isoformat()
+        remove_empty_cart_entries(plan)
         state.pop("product_plan_completion", None)
 
     @staticmethod

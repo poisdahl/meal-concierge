@@ -9704,6 +9704,31 @@ class CartPlanTests(unittest.TestCase):
                 self.assertEqual(sum(tool == "manipulate_cart" for tool, _arguments in provider.calls), calls)
                 self.assertEqual(reopened_store.read()["cart_plan"]["added_quantities"][product_id], 1)
 
+    def test_removing_untracked_product_keeps_cart_readable_across_restart(self):
+        for provider_name in ("oda", "meny"):
+            with self.subTest(provider=provider_name), tempfile.TemporaryDirectory() as directory:
+                store, provider, _, app, key = self.app(directory, provider_name)
+                app.handle({"operation": "cart", "action": "change",
+                            "operations": [{"product_id": key, "quantity": -1}]})
+                plan = store.read()["cart_plan"]
+                self.assertNotIn(key, plan["baseline_quantities"])
+                self.assertNotIn(key, plan["added_quantities"])
+                reopened = StateStore(Path(directory), store.config)
+                self.assertEqual(reopened.read()["cart_plan"], plan)
+                self.assertEqual(sum(tool == "manipulate_cart" for tool, _ in provider.calls), 1)
+
+                # Recover the exact shape persisted by older releases.
+                with store.locked() as state:
+                    state["cart_plan"]["baseline_quantities"][key] = 0
+                    state["cart_plan"]["added_quantities"][key] = 0
+                self.assertEqual(StateStore(Path(directory), store.config).read()["cart_plan"], plan)
+                for invalid in (False, 1):
+                    with store.locked() as state:
+                        state["cart_plan"]["baseline_quantities"][key] = invalid
+                        state["cart_plan"]["added_quantities"][key] = 0
+                    with self.assertRaisesRegex(HouseholdError, "product name"):
+                        StateStore(Path(directory), store.config)
+
     def test_explicit_start_is_extra_uses_baseline_plus_requirement_for_same_sku(self):
         with tempfile.TemporaryDirectory() as directory:
             store, provider, _browser, application, product_id = self.app(directory, "oda")

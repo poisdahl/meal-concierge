@@ -1143,6 +1143,10 @@ def _migrate_state(
         if not all(isinstance(value, dict) for value in mappings):
             raise HouseholdError("household cart plan quantities are invalid")
         names, *quantity_maps = mappings
+        # Earlier complete removals could leave an unnamed pair of zeroes.
+        # Only that inert pair is repairable. Never infer a name or ownership
+        # for a live, required or explicitly allocated product.
+        remove_empty_cart_entries(cart_plan)
         for product_id in set().union(*(value.keys() for value in mappings)):
             if item_key({"product_id": product_id}) != product_id:
                 raise HouseholdError("household cart plan product identity is invalid")
@@ -1159,6 +1163,22 @@ def _migrate_state(
             digest = cart_plan.get(key)
             if digest is not None and (not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None):
                 raise HouseholdError("household cart plan digest is invalid")
+
+
+def remove_empty_cart_entries(plan: dict[str, Any]) -> None:
+    baseline = plan["baseline_quantities"]
+    added = plan["added_quantities"]
+    if not isinstance(plan.get("supplemental_quantities", {}), dict) or not isinstance(plan.get("start_as_extra_product_ids"), list):
+        return
+    for key in (baseline.keys() & added.keys()) - plan["product_names"].keys():
+        if (type(baseline[key]) is int and baseline[key] == 0
+                and type(added[key]) is int and added[key] == 0
+                and key not in plan["required_quantities"]
+                and key not in plan.get("supplemental_quantities", {})
+                and key not in plan["last_synced_quantities"]
+                and key not in plan.get("start_as_extra_product_ids", [])
+                and item_key({"product_id": key}) == key):
+            del baseline[key], added[key]
 
 
 class StateStore:
