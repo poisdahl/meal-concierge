@@ -430,20 +430,22 @@ Change a managed service's confirmation policy in its private config and restart
 
 ## General and retailer-tailored shopping lists
 
-`meal_concierge_shopping_list` exposes `get`, `update`, `refresh` and `match`.
+`meal_concierge_shopping_list` exposes `get`, `update`, `refresh`, `record_stock` and `match`.
 `get` is a local read, including in `provider=none` mode. It derives the current
 menu's requirements using the same portion/batch and recorded-pantry calculation
 as product preparation. It preserves unresolved ingredients, without guessing
 quantities. Pages contain at most 20 rows (`offset`, `limit`) and printable text.
 
-Mutations and matching require the current `list_ref`. `extra_items` replaces
+Updates, refresh and matching require the current `list_ref`. `extra_items` replaces
 personal additions with `{id, item, quantity?, unit?}` records; use the returned
 `extra_id` as the input `id` when preserving an addition. `checked_items` maps
 returned row `id`s to booleans. `refresh` acknowledges menu changes without
 removing extras. Checks persist across restarts and explicit replanning, reopen
 when required quantities change, and reset for a new independent menu. They do
 not subtract stock, modify product plans or change carts. Record pantry facts
-with `products.record_ingredients`.
+with `record_stock` using the current `stock_ref` and `stock_answers`, or with
+`products.record_ingredients` using the exact menu and source positions.
+Both paths check the combined limit of 512 decisions before saving.
 
 Explicit `match` uses the existing guarded `products.prepare` with the saved
 menu and `include_recurring=false`. It returns bounded `product_result`; read
@@ -2524,8 +2526,10 @@ for quantity handling, whole-menu allocation and replanning.
 
 Product preparation subtracts compatible quantified request stock once before
 package rounding. Unknown amounts or incompatible units leave purchase needs
-unchanged. Later `ingredient_decisions` replace that ingredient's request stock
-for the entire menu; do not pass the same stock as another independent amount.
+unchanged. Each later `ingredient_decisions` entry applies to its source
+position. The remaining compatible stock can cover unanswered positions
+once, after deducting any allocated pantry amount. Edits carry forward the
+balance after recorded cooking. Review uncertain consumption before shopping.
 No inventory, cart or cooked-history mutation accompanies planning.
 
 Weekly shop continuity, equipment, compact dietary review and one-plan batch

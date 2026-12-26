@@ -338,7 +338,7 @@ def planning_inputs(state, home):
             and (minimums.get("complete_menu") or menu.get("weekly_plan_complete") is True)):
         raise ValueError("the saved weekly menu must satisfy its dietary minimums")
     stock = current["stock_check"]
-    shopping = mp.shopping_menu(menu)
+    shopping = mp.shopping_menu(menu, state=state)
     binding = {"home": home, "menu_ref": current["menu_ref"], "list_ref": current["list_ref"],
                "stock_ref": stock["stock_ref"], "context_sha256": mp.digest({"shopping": shopping, "profile": profile})}
     return {"binding": binding, "menu": shopping, "profile": profile, "stock": stock,

@@ -7,7 +7,7 @@ import json
 from typing import Any, Mapping
 
 from core import HouseholdError
-from product_planner import menu_requirements
+from product_planner import menu_requirements, stock_after_preparations
 
 MAX_PLANNING_MENUS = 2000
 
@@ -219,8 +219,31 @@ def slot_outcome(state, menu, slot):
     return None
 
 
-def shopping_menu(menu, historical_ids=None):
+def with_current_stock(menu, state):
+    """Apply explicit total corrections, then review stock affected by changed history."""
+    if not state or not menu.get("available_ingredients") or not menu.get("menu_id"):
+        return menu
+    saved = state.get("menu_ingredient_decisions") or {}
+    if "available_ingredients" in saved and saved.get("menu_ref") == menu_ref(menu):
+        menu = {**menu, "available_ingredients": saved["available_ingredients"]}
+    if not menu.get("historical_slot_ids"):
+        return menu
+    # A successor gets its own menu ID, so older corrections cannot invalidate
+    # an explicit fresh pantry assertion. The immutable menu stays unchanged.
+    outcomes = state.get("menu_planning", {}).get("outcomes", {})
+    corrected = {key: None for key in menu["historical_slot_ids"]
+                 if outcomes.get(key, {}).get("recorded_in_menu_id") == menu["menu_id"]}
+    if not corrected:
+        return menu
+    full = deepcopy(menu)
+    bind_preparations(full)
+    stock = stock_after_preparations(full, corrected, [])
+    return {**menu, "available_ingredients": stock}
+
+
+def shopping_menu(menu, historical_ids=None, *, state=None):
     import batch_planning
+    menu = with_current_stock(menu, state)
     if not menu.get("slots"):
         return batch_planning.shopping(menu)
     result = deepcopy(menu)
@@ -243,6 +266,31 @@ def shopping_menu(menu, historical_ids=None):
                 batch_planning.scale_preparation(recipe, batch)
             result[collection].append(recipe)
     return result
+
+
+def carry_shopping_stock(state, current, successor):
+    """Ordinary edits inherit remaining request stock. Replans supply a fresh assertion."""
+    historical = set(successor["historical_slot_ids"])
+    historical.update(current.get("historical_slot_ids", []))
+    successor["historical_slot_ids"] = sorted(historical)
+    before = deepcopy(with_current_stock(current, state))
+    newly_historical = historical.difference(current.get("historical_slot_ids", []))
+    if newly_historical and current.get("available_ingredients"):
+        bind_preparations(before)
+        outcomes = {}
+        for slot in preparation_slots(current):
+            key = slot["slot_id"]
+            if key in newly_historical:
+                actual = state.get("batch_outcomes", {}).get("sources", {}).get(key)
+                outcome = slot_outcome(state, current, slot)
+                outcomes[key] = None if actual and outcome == "cooked" and not actual["matches_plan"] else outcome
+        saved = state.get("menu_ingredient_decisions") or {}
+        decisions = saved.get("decisions", []) if saved.get("menu_ref") == menu_ref(current) else []
+        before["available_ingredients"] = stock_after_preparations(shopping_menu(before), outcomes, decisions)
+    before["historical_slot_ids"] = successor["historical_slot_ids"]
+    if "available_ingredients" in before:
+        successor["available_ingredients"] = deepcopy(before["available_ingredients"])
+    return before
 
 
 def shopping_comparison(before, after):

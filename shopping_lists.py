@@ -31,6 +31,33 @@ def effective_ingredient_decisions(state, menu, supplied=None, *, reference=_AUT
     return list(merged.values()), mp.digest(saved['decisions'])
 
 
+def save_ingredient_decisions(app, state, decisions, *, stock=None):
+    """Merge answers within the caller's locked transaction and validate the entire saved set."""
+    if state.get('pending_checkout') or state.get('order_change'):
+        raise HouseholdError('finish the existing checkout before changing menu shopping requirements')
+    menu = state['menu']
+    reference = mp.menu_ref(menu)
+    shopping = mp.shopping_menu(menu)
+    # Validate before deduplication so repeated or invalid source positions cannot disappear.
+    menu_requirements(shopping, ingredient_decisions=decisions)
+    previous = state.get('menu_ingredient_decisions') or {}
+    prior = previous.get('decisions', []) if previous.get('menu_ref') == reference else []
+    merged = {canonical(d['source']): d for d in prior}
+    merged.update({canonical(d['source']): deepcopy(d) for d in decisions})
+    answers = list(merged.values())
+    menu_requirements(shopping, ingredient_decisions=answers)
+    updated = {'menu_ref': reference, 'decisions': answers}
+    if stock is None and previous.get('menu_ref') == reference:
+        stock = previous.get('available_ingredients')
+    if stock and stock != menu.get('available_ingredients'):
+        updated['available_ingredients'] = stock
+    if updated != previous:
+        state['menu_ingredient_decisions'] = updated
+        state.pop('product_plan_completion', None)
+        app._clear_persisted_product_plan(state.get('cart_plan'))
+    return answers
+
+
 def _list_scope(state, menu, annotations):
     """Checks belong to a shopping task; explicit replans continue that task."""
     saved = annotations.get('menu_ref') or {}
@@ -95,7 +122,7 @@ def build_list(state):
     rows = []
     if menu:
         decisions, _ = effective_ingredient_decisions(state, menu)
-        requirements, unresolved = menu_requirements(mp.shopping_menu(menu), ingredient_decisions=decisions)
+        requirements, unresolved = menu_requirements(mp.shopping_menu(menu, state=state), ingredient_decisions=decisions)
         for requirement in requirements:
             rows.append({'id': requirement['requirement_id'], 'kind': 'ingredient',
                          **{key: deepcopy(requirement[key]) for key in
@@ -192,19 +219,8 @@ def handle_shopping_list(app, request):
         return _page(current, request)
     if action == 'record_stock':
         with app.product_plan_lock, app.store.locked() as state:
-            if state.get('pending_checkout') or state.get('order_change'):
-                raise HouseholdError('finish the existing checkout before changing menu shopping requirements')
-            decisions = stock_answer_decisions(state, request.get('stock_ref'), request.get('stock_answers'))
-            reference = mp.menu_ref(state['menu'])
-            previous = state.get('menu_ingredient_decisions') or {}
-            merged = {canonical(d['source']): d for d in previous.get('decisions', [])} if previous.get('menu_ref') == reference else {}
-            merged.update({canonical(d['source']): deepcopy(d) for d in decisions})
-            menu_requirements(mp.shopping_menu(state['menu']), ingredient_decisions=list(merged.values()))
-            updated = {'menu_ref': reference, 'decisions': list(merged.values())}
-            if updated != previous:
-                state['menu_ingredient_decisions'] = updated
-                state.pop('product_plan_completion', None)
-                app._clear_persisted_product_plan(state.get('cart_plan'))
+            decisions, stock = stock_answer_decisions(state, request.get('stock_ref'), request.get('stock_answers'))
+            save_ingredient_decisions(app, state, decisions, stock=stock)
             result = _page(build_list(state), request)
         return {**result, 'recorded': True, 'recorded_sources': len(decisions), 'cart_changed': False}
     if request.get('list_ref') != current['list_ref']:
