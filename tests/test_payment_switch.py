@@ -650,12 +650,20 @@ class NewOrderPaymentSwitchTests(unittest.TestCase):
             cancels.append(True)
             return {'status': 'closed', 'terminal_status': 'REJECTED', 'source_digest': 'a' * 64}
         flow.browser.close_vipps_request = close
+        blocked = flow.call('switch_payment', confirmation_id=source['confirmation_id'],
+                            checkout_payment={'method': 'saved_card'})
+        self.assertTrue(blocked['payment_replacement_blocked'])
+        flow.browser.checkout_vipps_request_state = lambda *args, **kwargs: {'status': 'unknown'}
         prepared = flow.call('switch_payment', confirmation_id=source['confirmation_id'],
                              checkout_payment={'method': 'saved_card'})
         self.assertEqual(prepared['order_id'], 'order-1')
         self.assertNotEqual(prepared['confirmation_id'], source['confirmation_id'])
         self.assertEqual(flow.browser.clicks, 1)
         flow.browser.submit_payment_recovery = original_submit
+        flow.browser.checkout_vipps_request_state = lambda *args, **kwargs: {'status': 'sent'}
+        with self.assertRaisesRegex(HouseholdError, 'Vipps request active'):
+            flow.call('confirm', confirmation_id=prepared['confirmation_id'])
+        flow.browser.checkout_vipps_request_state = lambda *args, **kwargs: {'status': 'unknown'}
         self.assertTrue(flow.call('confirm', confirmation_id=prepared['confirmation_id'])['confirmed'])
         self.assertEqual(flow.browser.clicks, 2)
         self.assertEqual(cancels, [])
@@ -677,6 +685,9 @@ class NewOrderPaymentSwitchTests(unittest.TestCase):
             cancels.append(True)
             return {'status': 'closed', 'terminal_status': 'REJECTED', 'source_digest': 'b' * 64}
         flow.browser.close_vipps_request = close
+        blocked = flow.call('switch_payment', confirmation_id='original', checkout_payment={'method': 'saved_card'})
+        self.assertTrue(blocked['payment_replacement_blocked'])
+        flow.browser.vipps_request_state = 'unknown'
         prepared = flow.call('switch_payment', confirmation_id='original', checkout_payment={'method': 'saved_card'})
         self.assertTrue(prepared['recovery'])
         self.assertEqual(prepared['order_id'], 'order-1')

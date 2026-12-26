@@ -9,6 +9,7 @@ import json
 import re
 import unicodedata
 from payment_attempts import current_review, review_method, review_expired
+from service_common import UNRESOLVED_CHECKOUT_STATUSES, independent_cancellation_review
 
 
 def _text(value):
@@ -184,7 +185,12 @@ def workflow_status(state, *, now=None):
             next_action["on_explicit_cancellation"] = {
                 "operation": "checkout", "action": "abort_payment",
                 "confirmation_id": attempt["confirmation_id"]}
-        if cancellation:
+        if (cancellation and pending.get("status") in UNRESOLVED_CHECKOUT_STATUSES
+                and independent_cancellation_review(state)):
+            next_action = {"operation": "checkout", "action": "reconcile",
+                           "confirmation_id": pending["confirmation_id"],
+                           "reason": "Reconcile the dispatched checkout. Its unused, unrelated cancellation review will be closed without cancelling an order."}
+        elif cancellation:
             next_action = {"operation": "orders", "action": "cancel_reconcile" if cancellation.get("status") in {"clicking", "uncertain"} else "cancel_confirm",
                            "confirmation_id": cancellation.get("confirmation_id"), "order_id": cancellation.get("order_id"),
                            "reason": "Finish the exact prepared order cancellation; do not start another payment."}

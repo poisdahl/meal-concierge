@@ -13,6 +13,24 @@ def review_method(pending, attempt):
     return choice.get('method')
 
 
+def prior_payment_attempts(pending):
+    """A preview has no payment of its own. Keep its dispatched source visible."""
+    child = pending.get('recovery')
+    if child and child.get('status') == 'awaiting_confirmation':
+        child = child.get('restore_recovery')
+    return (child, pending) if child else (pending,)
+
+
+def payment_approval_recorded(pending):
+    """Approval blocks replacement. Only merchant evidence can confirm an order."""
+    return bool(pending.get('vipps_accepted_confirmation_id') or pending.get('owner_payment_report_id') or any(
+        attempt.get('owner_vipps_approval_completed_at')
+        or any(((attempt.get(action) or {}).get('closure') or {}).get('status') == 'paid'
+               for action in ('payment_switch', 'payment_abort'))
+        for attempt in prior_payment_attempts(pending)
+    ))
+
+
 def _confirmation_deadline(attempt):
     try:
         expiry = datetime.fromisoformat(attempt.get('expires_at'))

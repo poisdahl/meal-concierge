@@ -40,6 +40,7 @@ from service_common import (
     delivery_matches,
     email_job_provider,
     expired_awaiting_confirmation,
+    independent_cancellation_review,
     meny_order_matches_checkout,
     money_cents,
     oda_order_address_identity,
@@ -67,7 +68,7 @@ ODA_VIPPS_ORDER_BINDING_SOURCES = frozenset({
 
 from payment_attempts import (
     can_discard_expired_review, confirmation_deadline_expired, current_review as checkout_review,
-    meny_retry_decision, review_method,
+    meny_retry_decision, payment_approval_recorded, prior_payment_attempts, review_method,
 )
 
 class OrderOperations:
@@ -169,6 +170,8 @@ class OrderOperations:
 
     @staticmethod
     def _checkout_payment_closed(pending):
+        if payment_approval_recorded(pending):
+            return False
         child = pending.get("recovery")
         attempt = checkout_review(pending)
         closure = (attempt.get("payment_abort") or {}).get("closure") or {}
@@ -2085,7 +2088,7 @@ class OrderOperations:
                         "consequence": deepcopy((pending.get("browser") or {}).get("consequence")),
                     }
                 else:
-                    return self._cancel_reconcile(cancellation_deadline, bound_confirmation)
+                    return self._cancel_reconcile(cancellation_deadline, bound_confirmation, order_id=order_id)
             else:
                 prepared = self._orders({"action": "cancel_prepare", "order_id": order_id, "_deadline": cancellation_deadline})
             if prepared.get("available") is not True:
@@ -2107,7 +2110,8 @@ class OrderOperations:
             )
             return {**result, "confirmation_id": prepared.get("confirmation_id"), "authorized_summary": {"order": prepared.get("order"), "tracking": prepared.get("tracking"), "consequence": prepared.get("consequence")}}
         if action == "cancel_reconcile":
-            return self._cancel(action, cancellation_deadline, confirmation_id=str(request.get("confirmation_id") or ""))
+            return self._cancel(action, cancellation_deadline, order_id=order_id,
+                                confirmation_id=str(request.get("confirmation_id") or ""))
         raise HouseholdError("unknown order action")
 
     def _cancellation_order_unchanged(self, current, before):
@@ -2128,6 +2132,28 @@ class OrderOperations:
         self._store_protected_result(state, pending["confirmation_id"], "cancellation", terminal,
                                      target_id=pending["order_id"])
 
+    def _cancellation_replay(self, state, confirmation_id, order_id):
+        result = self._read_protected_result(state, confirmation_id, "cancellation")
+        if result and order_id:
+            target = state["protected_results"][confirmation_id].get("target_id")
+            # Older receipts can have the order only inside the result.
+            if ((target or result.get("order_id")) != order_id
+                    or result.get("order_id", order_id) != order_id):
+                raise HouseholdError("cancellation confirmation does not match the prepared order")
+        return result
+
+    def _supersede_cancellation_review(self, state):
+        """Run under the browser and state locks for claim or legacy reconciliation."""
+        if not independent_cancellation_review(state):
+            raise HouseholdError("Finish or reconcile the pending cancellation before checkout")
+        review = state["pending_cancellation"]
+        self._store_protected_result(state, review["confirmation_id"], "cancellation", {
+            "status": "not_dispatched", "confirmation_id": review["confirmation_id"],
+            "order_id": review["order_id"], "cancelled": False, "retry_allowed": False,
+            "next": "Checkout superseded this unused cancellation review. Prepare a fresh cancellation if still requested.",
+        }, target_id=review["order_id"])
+        state["pending_cancellation"] = None
+
     def _cancel(
         self,
         action: str,
@@ -2137,10 +2163,10 @@ class OrderOperations:
         confirmation_id: str = "",
     ) -> dict[str, Any]:
         if action == "cancel_reconcile":
-            return self._cancel_reconcile(deadline, confirmation_id)
+            return self._cancel_reconcile(deadline, confirmation_id, order_id=order_id)
         with self.store.locked() as state:
             pending = deepcopy(state.get("pending_cancellation"))
-            recovered = self._read_protected_result(state, confirmation_id, "cancellation")
+            recovered = self._cancellation_replay(state, confirmation_id, order_id)
         if recovered:
             return recovered
         if not pending:
@@ -2342,17 +2368,20 @@ class OrderOperations:
             snapshot["phase"] = "cancelled"
         OrderOperations._prune_order_snapshots(state)
 
-    def _cancel_reconcile(self, deadline: float | None = None, confirmation_id: str = "") -> dict[str, Any]:
+    def _cancel_reconcile(self, deadline: float | None = None, confirmation_id: str = "", *,
+                          order_id: str = "") -> dict[str, Any]:
         with self._browser_operation(deadline):
             with self.store.locked() as state:
                 pending = deepcopy(state.get("pending_cancellation"))
-                recovered = self._read_protected_result(state, confirmation_id, "cancellation") if confirmation_id else None
+                recovered = self._cancellation_replay(state, confirmation_id, order_id) if confirmation_id else None
             if recovered:
                 return recovered
             if confirmation_id and isinstance(pending, Mapping) and pending.get("confirmation_id") != confirmation_id:
                 raise HouseholdError("cancellation reconciliation does not match the pending attempt")
             if not pending:
                 raise HouseholdError("no order cancellation is pending")
+            if order_id and order_id != pending.get("order_id"):
+                raise HouseholdError("cancellation reconciliation does not match the pending order")
             if pending.get("status") not in {"clicking", "uncertain"}:
                 raise HouseholdError("cancellation has not reached reconciliation")
             order_id = pending["order_id"]
@@ -2656,6 +2685,27 @@ class OrderOperations:
     def _checkout_operation_timeout(self):
         return MENY_CHECKOUT_OPERATION_TIMEOUT if self.provider == "meny" else 240
 
+    @staticmethod
+    def _check_checkout_occurrence(state, occurrence, token, result):
+        if not occurrence:
+            return
+        if isinstance(result, Mapping):
+            if not result.get("confirmed"):
+                return
+            # Completion binds the original confirmation even after recovery.
+            record = state.get("occurrences", {}).get(occurrence) if isinstance(occurrence, str) else None
+            if (isinstance(record, Mapping) and record.get("status") == "completed"
+                    and record.get("confirmation_id") == (result.get("original_confirmation_id") or token)
+                    and record.get("order_id") == result.get("order_id")):
+                return
+        else:
+            pending = state.get("pending_checkout") or {}
+            if token and token not in (pending.get("confirmation_id"), (pending.get("recovery") or {}).get("confirmation_id")):
+                return  # The caller rejects stale confirmations separately.
+            if occurrence == pending.get("occurrence"):
+                return
+        raise HouseholdError("checkout confirmation belongs to a different purchase occurrence")
+
     def _cart_only_checkout_problem(self, state):
         plan = state.get("cart_plan") or {}
         if state.get("managed_product_apply_fence") or (
@@ -2865,6 +2915,9 @@ class OrderOperations:
             with self.store.locked() as state:
                 pending = deepcopy(state.get("pending_checkout"))
                 protected_request = deepcopy(self._protected_request(state, "checkout", idempotency_key))
+                if protected_request:
+                    self._check_checkout_occurrence(state, occurrence, protected_request.get("confirmation_id"),
+                                                    protected_request.get("result"))
             if self.confirmation_policy != "standing" and not ((pending or {}).get("order_change") or {}).get("requested_delivery"):
                 if protected_request and isinstance(protected_request.get("result"), Mapping):
                     return {**self._protected_result_view(protected_request["result"], "checkout"), "idempotent": True}
@@ -2881,8 +2934,6 @@ class OrderOperations:
                     if cart_only and not pending.get("cart_only"):
                         raise HouseholdError("checkout idempotency_key is bound to a menu-linked review; nothing was submitted. "
                                              "Use a new key for a cart_only review")
-                    if occurrence and occurrence != pending.get("occurrence"):
-                        raise HouseholdError("checkout idempotency_key is bound to a different purchase occurrence")
                     if request.get("weekly") and not self._review_buys_menu(pending):
                         raise HouseholdError("checkout idempotency_key is bound to a cart_only review; nothing was submitted. "
                                              "Use a new key for a weekly review")
@@ -2964,6 +3015,7 @@ class OrderOperations:
             return self._checkout_reconcile(
                 deadline,
                 str(request.get("confirmation_id") or ""),
+                occurrence=request.get("occurrence"),
                 vipps_approval_completed=request.get("vipps_approval_completed") is True,
                 vipps_request_not_received=request.get("vipps_request_not_received") is True,
                 owner_payment_completed=request.get("owner_payment_completed") is True,
@@ -3844,6 +3896,8 @@ class OrderOperations:
                 raise HouseholdError(
                     "Only an interactive exact Oda/Vipps unpaid order can be abandoned"
                 )
+            if payment_approval_recorded(pending):
+                raise HouseholdError("Payment approval recorded. Reconcile this order before abandonment.")
             child = pending.get("recovery")
             original_request_status = pending.get("vipps_request_status")
             original_request_context = pending.get("vipps_request_context")
@@ -3998,9 +4052,49 @@ class OrderOperations:
                     or isinstance(child, Mapping) and child.get("order_id") == pending["unpaid_order_id"])
         return self.provider in {"oda", "mathem"}
 
+    def _retain_payment_report(self, pending, attempt, field):
+        # The payment tab can disappear before Oda updates the order.
+        # Persist the observation before any navigation or error return.
+        with self.store.locked() as state:
+            if canonical(state.get("pending_checkout")) != canonical(pending):
+                raise HouseholdError("Checkout changed while recording payment evidence")
+            state["pending_checkout"][field] = attempt["confirmation_id"]
+        pending[field] = attempt["confirmation_id"]
+
+    def _observe_vipps_request(self, pending, attempt, deadline):
+        observed = self.browser.checkout_vipps_request_state(
+            attempt.get("vipps_request_context"), deadline=deadline)
+        if observed.get("terminal_status") == "ACCEPTED" and not pending.get("vipps_accepted_confirmation_id"):
+            self._retain_payment_report(pending, attempt, "vipps_accepted_confirmation_id")
+        return observed
+
+    def _retained_vipps_active(self, pending, deadline, *, exclude=None):
+        """Also observe the dispatched payment behind a still-unused recovery review."""
+        active = False
+        for attempt in prior_payment_attempts(pending):
+            if attempt is exclude or review_method(pending, attempt) != "vipps":
+                continue
+            if not attempt.get("vipps_request_context") or (
+                    attempt.get("vipps_request_status") == "expired" and self._vipps_expiry_proven(attempt)):
+                continue
+            observed = self._observe_vipps_request(pending, attempt, deadline)
+            active = active or observed.get("status") == "sent"
+        return active
+
+    def _guard_same_order_payment(self, pending, deadline):
+        """Read under the browser lock, outside the state lock and click callback."""
+        if self.provider != "oda" or pending.get("order_change"):
+            return
+        if payment_approval_recorded(pending):
+            raise HouseholdError("Payment approval recorded. Reconcile this order before any new payment.")
+        if self._retained_vipps_active(pending, deadline) or payment_approval_recorded(pending):
+            raise HouseholdError("Vipps request active or approved. Reconcile this order before any new payment.")
+
     def _recovery_old_request_allows_dispatch(self, pending, child):
         if self.provider != "oda":
             return True
+        if not pending.get("order_change") and payment_approval_recorded(pending):
+            return False
         if child.get("payment_action") == "same_order_payment":
             # A new-order retry pays the merchant's *same* identified order.
             # Its current payable page, exact order/account/amount review and
@@ -4317,6 +4411,7 @@ class OrderOperations:
                     raise HouseholdError("Payment switching must identify the current recovery review")
                 if (child.get("browser_review", {}).get("payment_choice") == payment
                         and not confirmation_deadline_expired(child, self._now())):
+                    self._guard_same_order_payment(pending, deadline)
                     return self._recovery_prepared_view(pending)
                 return self._checkout_recovery_prepare_unlocked(deadline, payment, _switch_payment=current_review)
             if pending.get("status") not in UNRESOLVED_CHECKOUT_STATUSES:
@@ -4336,6 +4431,8 @@ class OrderOperations:
             attempt = pending["recovery"] if source_child else pending
             change = pending.get("order_change") or {}
             if not change and self._same_order_payment_probe(pending):
+                if result.get("payment_replacement_blocked"):
+                    return result
                 # Switching the method on an existing new order uses its
                 # current merchant payment review. The old request remains in
                 # the journal; its locally unknown outcome cannot suppress a
@@ -4700,6 +4797,8 @@ class OrderOperations:
             and active_attempt.get("payment_requested_at") is None
         )
         same_order_probe = self._same_order_payment_probe(pending)
+        if same_order_probe or payment_approval_recorded(pending):
+            self._guard_same_order_payment(pending, deadline)
         if (self.provider == "oda" and (pending.get("checkout_payment") or {}).get("method") == "vipps"
                 and (active_attempt is pending or active_attempt.get("status") != "awaiting_confirmation")
                 and active_attempt.get("vipps_request_status") not in {"expired", "verifying", "not_sent"}
@@ -4997,6 +5096,7 @@ class OrderOperations:
                 self._recovery_dispatch_state_guard(
                     state, pending, child, request, request_digest, deadline, claim=False,
                 )
+            self._guard_same_order_payment(pending, deadline)
             try:
                 submit_result = self.browser.submit_payment_recovery(
                     pending["cart"], child["browser_review"], before_click,
@@ -5073,6 +5173,7 @@ class OrderOperations:
                 review["weekly"] = True
             pending = deepcopy(review)
             recovered = self._read_protected_result(state, confirmation_id, "checkout")
+            self._check_checkout_occurrence(state, (request or {}).get("occurrence"), confirmation_id, recovered)
             current_payment = deepcopy(state["checkout_payment"])
         if recovered:
             return recovered
@@ -5093,8 +5194,6 @@ class OrderOperations:
                 return {'confirmed': False, 'status': 'needs_input', 'reason': 'equipment_unavailable', 'issues': issues}
         if confirmation_id != pending.get("confirmation_id"):
             raise HouseholdError("checkout confirmation does not match the prepared summary")
-        if (request or {}).get("occurrence") and request["occurrence"] != pending.get("occurrence"):
-            raise HouseholdError("checkout confirmation belongs to a different purchase occurrence")
         weekly = bool(pending.get("weekly") or (request or {}).get("weekly"))
         if weekly and not self._review_buys_menu(pending):
             raise HouseholdError("This unsubmitted review is cart_only, not for the saved weekly menu; nothing was submitted. "
@@ -5171,8 +5270,6 @@ class OrderOperations:
                         raise HouseholdError("reconcile_change before checkout")
                     if not current_pending or current_pending.get("status") != "awaiting_confirmation" or canonical(current_pending) != canonical(pending):
                         raise HouseholdError("no fresh checkout confirmation is pending")
-                    if (state.get("pending_cancellation") or {}).get("status") in {"clicking", "uncertain"}:
-                        raise HouseholdError("reconcile the pending cancellation before checkout")
                     if canonical(state.get("order_change")) != canonical(pending.get("order_change")):
                         raise HouseholdError("order change changed; show a new summary")
                     if (pending.get("cart_plan") is not None or pending.get("independent_cart")) and canonical(state.get("cart_plan")) != canonical(pending.get("cart_plan")):
@@ -5181,6 +5278,8 @@ class OrderOperations:
                         raise HouseholdError("payment preference changed or was not bound; prepare a new summary")
                     self._pending_scheduler_guard(state, pending)
                     mp.require_calendar_eligible(state, pending.get("menu") or {})
+                    if state.get("pending_cancellation") is not None:
+                        self._supersede_cancellation_review(state)
                     state["pending_checkout"]["status"] = "clicking"
                     if self.provider == "meny":
                         if retry_of:
@@ -5843,6 +5942,7 @@ class OrderOperations:
         return retry_of
 
     def _checkout_reconcile(self, deadline: float | None = None, confirmation_id: str = "", *,
+                            occurrence: str | None = None,
                             meny_retry_authorized: bool = False,
                             vipps_approval_completed: bool = False,
                             vipps_request_not_received: bool = False,
@@ -5850,6 +5950,7 @@ class OrderOperations:
         with self._browser_operation(deadline):
             return self._checkout_reconcile_unlocked(
                 deadline, confirmation_id,
+                occurrence=occurrence,
                 meny_retry_authorized=meny_retry_authorized,
                 vipps_approval_completed=vipps_approval_completed,
                 vipps_request_not_received=vipps_request_not_received,
@@ -5901,6 +6002,7 @@ class OrderOperations:
         return observed, updated
 
     def _checkout_reconcile_unlocked(self, deadline: float | None = None, confirmation_id: str = "", *,
+                                     occurrence: str | None = None,
                                      meny_retry_authorized: bool = False,
                                      vipps_approval_completed: bool = False,
                                      vipps_request_not_received: bool = False,
@@ -5908,8 +6010,16 @@ class OrderOperations:
         with self.store.locked() as state:
             pending = deepcopy(state.get("pending_checkout"))
             recovered = self._read_protected_result(state, confirmation_id, "checkout") if confirmation_id else None
+            self._check_checkout_occurrence(state, occurrence, confirmation_id, recovered)
             released = deepcopy(state.get("protected_results", {}).get(confirmation_id, {}).get("meny_attempt"))
             cancellation = deepcopy(state.get("pending_cancellation"))
+            # Earlier builds could dispatch a checkout while retaining an
+            # unrelated cancellation preview, then block every reconciliation.
+            if (cancellation is not None and not recovered and pending
+                    and pending.get("status") in UNRESOLVED_CHECKOUT_STATUSES
+                    and (not confirmation_id or confirmation_id == pending.get("confirmation_id"))):
+                self._supersede_cancellation_review(state)
+                cancellation = None
         if recovered:
             if (released and self.provider == "meny" and not cancellation
                     and (not pending or pending.get("status") == "awaiting_confirmation" or released.get("replacement_id"))):
@@ -5976,7 +6086,7 @@ class OrderOperations:
             # Re-read that exact request before the old label can authorize
             # another payment. Unknown is not a terminal provider outcome.
             context = legacy_attempt.get("vipps_request_context")
-            observed = self.browser.checkout_vipps_request_state(context, deadline=deadline)
+            observed = self._observe_vipps_request(pending, legacy_attempt, deadline)
             with self.store.locked() as state:
                 if canonical(state.get("pending_checkout")) != canonical(pending):
                     raise HouseholdError("The payment changed while verifying its stored expiry")
@@ -6036,7 +6146,7 @@ class OrderOperations:
                 # Adoption discovers the existing session; it cannot erase a
                 # prior exact pre-Next observation. A fresh provider read must
                 # not contradict that observation or the renewed owner report.
-                observation = self.browser.checkout_vipps_request_state(context, deadline=deadline)
+                observation = self._observe_vipps_request(pending, reported_attempt, deadline)
                 adopted_unsent_report = observation.get("status") in {"unknown", "prepared"}
             if not (contextless_exact_recovery or recorded_owner_no_request or adopted_unsent_report):
                 raise HouseholdError(
@@ -6091,6 +6201,10 @@ class OrderOperations:
             or not (pending.get("browser_review") or {}).get("account_reference_digest")
         ):
             raise HouseholdError("Owner payment completion requires the current confirmation, exact Oda order and original account binding")
+        if owner_payment_completed:
+            if getattr(self.browser, "native_receipt_reconciliation", False):
+                raise HouseholdError("Muse native merchant receipt does not accept payment reports as proof")
+            self._retain_payment_report(pending, active_attempt, "owner_payment_report_id")
         active_payment = ((active_attempt.get("browser_review") or {}).get("payment_choice")
                           if active_attempt is not pending else pending.get("checkout_payment")) or {}
         oda_vipps_observation = None
@@ -6121,11 +6235,14 @@ class OrderOperations:
                         and active_attempt.get("order_id") == pending.get("unpaid_order_id")
                     )
                 )
+        retained_vipps_active = (
+            self.provider == "oda" and not owner_payment_completed
+            and self._retained_vipps_active(pending, deadline, exclude=active_attempt)
+        )
         if self.provider == "oda" and active_payment.get("method") == "vipps" and not owner_payment_completed:
             request_status = active_attempt.get("vipps_request_status")
             if request_status in {"prepared", "dispatching", "sent", "unknown"}:
-                context = active_attempt.get("vipps_request_context")
-                observed = self.browser.checkout_vipps_request_state(context, deadline=deadline)
+                observed = self._observe_vipps_request(pending, active_attempt, deadline)
                 oda_vipps_observation = str((observed or {}).get("status") or "unknown")
                 if oda_vipps_observation == "unknown" and request_status == "prepared":
                     oda_vipps_observation = "prepared"
@@ -6593,8 +6710,11 @@ class OrderOperations:
                 pending["summary"], provider=self.provider)
         )
         recovery_target_matches = unpaid_matches or exact_payment_started_matches or merchant_payable_matches
+        approval_recorded = self.provider == "oda" and payment_approval_recorded(pending)
+        replacement_blocked = approval_recorded or retained_vipps_active or oda_vipps_observation == "sent"
         same_order_payment_review = (
             not confirmed and recovery_target_matches
+            and not replacement_blocked
             and self.provider in {"oda", "mathem"}
             and not pending.get("order_change")
             and not pending.get("automatic_checkout")
@@ -6608,6 +6728,7 @@ class OrderOperations:
         # required by prepare and confirm; missing telemetry alone proves nothing.
         legacy_recovery_review = (
             self.provider == "oda" and not confirmed and unpaid_matches
+            and not replacement_blocked
             and not owner_payment_completed
             and not candidate_ambiguous and not candidate_evidence_unresolved
             and not pending.get("recovery") and not pending.get("order_change")
@@ -6708,7 +6829,7 @@ class OrderOperations:
                 "next": ("The exact Oda order page still says payment started although tracking reports paid. Inspect its supported same-order retry review with checkout prepare recovery=true; do not recreate the cart or resubmit the original confirmation. A new review does not send payment."
                          if exact_payment_started_matches else
                          "The original merchant order is unpaid. Inspect its supported retry review with checkout prepare recovery=true; do not recreate the cart or resubmit the original confirmation. A new review does not send payment.")}
-               if recovery_target_matches and oda_vipps_bound and not oda_vipps_active
+               if recovery_target_matches and oda_vipps_bound and not oda_vipps_active and not replacement_blocked
                and (not recovery_dispatched or recovery_failed) and not authentication else {}),
             **({"tracking_status": tracking_status,
                 "recovery_payment_unconfirmed": True,
@@ -6749,6 +6870,12 @@ class OrderOperations:
                 "next": "Inspect the merchant's current payment review for this exact unpaid order. The original payment outcome remains recorded. A fresh review does not submit payment; confirm only its returned confirmation after checking the account, goods, delivery, amount and selected method."}
                if same_order_payment_review and not legacy_recovery_review and not authentication else {}),
             **authentication,
+            **({"payment_replacement_blocked": True,
+                "awaiting_user_payment": not approval_recorded,
+                "next": ("Payment approval recorded. Reconcile this order without sending another payment."
+                         if approval_recorded else
+                         "The existing Vipps request is active. Reconcile this attempt before replacing it.")}
+               if not confirmed and replacement_blocked else {}),
         }
 
     def _order_change_reconcile(self, pending: Mapping[str, Any], deadline: float | None = None) -> dict[str, Any]:

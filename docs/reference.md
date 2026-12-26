@@ -216,6 +216,17 @@ delivery; the browser independently checks the original account/address and fee
 rows. An unpaid tracking status alone does not prove a terminal payment failure.
 A missing or inconsistent merchant retry review stops preparation.
 
+For an Oda new order the service checks retained Vipps requests before
+preparing a replacement and again before entering payment submission. A
+currently active request, observed approval or exact owner completion report
+blocks both another Vipps request and a card replacement. Reconcile the
+original order when `payment_replacement_blocked=true`. Approval alone cannot
+confirm the order. A native acceptance or completion report survives loss of
+the payment tab and restart. A historical sent marker followed by an unknown
+observation can still lead to a fresh review of the same verified payable
+order. Unknown never proves that the previous payment failed.
+See the [checkout transition map](checkout-transitions.md).
+
 Oda's tracking result can temporarily conflict with its exact order page. When
 the owner identifies the exact order as `Betaling påbegynt`, pass that `order_id` only
 with `action="prepare", recovery=true`, the original `confirmation_id`, and
