@@ -9,7 +9,7 @@ import re
 import hosted_oda
 import install
 import menu_planning as mp
-from on_demand import MAX_MENU, _private_directory, _read_file, _json
+from on_demand import MAX_HOUSEHOLD_STATE, _private_directory, _read_file, _json
 from planner import saved_menu_minimum_evaluation
 from product_observations import _display_text, _oda_boil_in_bag_multipack, _oda_ore, parse_package
 from product_planner import MAX_REQUIREMENTS, build_product_plan, ingredient_search, menu_requirements, selected_measured_requirements
@@ -98,7 +98,7 @@ def planning_household(home, workspace):
             original_path(paths["state"] / "recipes.sqlite3")
         with install.data_ownership(meta):
             _private_directory(paths["state"])
-            state = read_private_json(paths["state"] / "state.json", MAX_MENU)
+            state = read_private_json(paths["state"] / "state.json", MAX_HOUSEHOLD_STATE)
             if state.get("provider") != "none" or workspace is None and state.get("household") != settings.get("household"):
                 raise ValueError("select the original store-free planning household")
             yield meta, settings, state

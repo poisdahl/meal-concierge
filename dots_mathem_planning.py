@@ -6,7 +6,7 @@ import sqlite3
 
 import install
 from core import first_store_state, initial_state
-from on_demand import _private_directory, _sync_directory
+from on_demand import MAX_HOUSEHOLD_STATE, _private_directory, _sync_directory
 
 
 def seed_planning_state(home, destination_state, settings):
@@ -34,7 +34,7 @@ def seed_planning_state(home, destination_state, settings):
     if any(destination.iterdir()):
         raise ValueError("Mathem planning can only be seeded into a new empty staging directory")
     with install.data_ownership(meta):
-        stored = install.bounded_json(source / "state.json", 64 * 1024 * 1024)
+        stored = install.bounded_json(source / "state.json", MAX_HOUSEHOLD_STATE)
         if stored.get("household") != settings["household"]:
             raise ValueError("the source planning household changed")
         planning = first_store_state(stored, "mathem")

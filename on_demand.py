@@ -19,6 +19,8 @@ MAX_INPUT = 2 * 1024 * 1024
 MAX_RECORD = 64 * 1024
 MAX_PDF = 32 * 1024 * 1024
 MAX_MENU = 8 * 1024 * 1024
+# State includes household history. Keep individual menu and receipt limits separate.
+MAX_HOUSEHOLD_STATE = 64 * 1024 * 1024
 MAX_COVERS = 24 * 1024 * 1024
 CHUNK = 128 * 1024
 GUIDANCE = "Offline export only; grocery actions, external sources and sending are unavailable."

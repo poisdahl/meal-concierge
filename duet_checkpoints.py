@@ -15,13 +15,13 @@ import tempfile
 import uuid
 import zipfile
 
-from on_demand import _json
+from on_demand import MAX_HOUSEHOLD_STATE, _json
 
 
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 MAX_RECORD = 16 * 1024
-MAX_STATE = 64 * 1024**2
+MAX_STATE = MAX_HOUSEHOLD_STATE
 MAX_BACKUP = 2 * 1024**3
 MAX_ENTRIES = 100_000
 

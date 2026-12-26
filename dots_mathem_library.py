@@ -144,7 +144,7 @@ def database_bytes(path):
 
 def capture(root, config):
     state = dots_mathem.checked_state(root, config)
-    saved = _json(_read_file(state / "state.json", dots_mathem.MAX_LINE))
+    saved = _json(_read_file(state / "state.json", dots_mathem.MAX_STATE))
     bank = database_bytes(state / "recipes.sqlite3")
     size = len(dots.encoded(saved)) + len(bank)
     result = {"config": config, "state": saved, "bank": b64(bank), "assets": {}, "calls": {}}

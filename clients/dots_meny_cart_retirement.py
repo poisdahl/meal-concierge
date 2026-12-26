@@ -7,7 +7,7 @@ from clients import dots, dots_meny_library as library
 from core import HouseholdError
 from menu_planning import digest
 from meny import normalize_product_ref
-from on_demand import _json, _read_file
+from on_demand import MAX_HOUSEHOLD_STATE, _json, _read_file
 
 
 ORIGINAL_ERROR = "native host reply deadline reached; never repeat an uncertain write"
@@ -48,7 +48,7 @@ def bound_checkpoint(root, config, state, record):
     config_sha = dots.digest(config_bytes)
     owner = dots.digest(dots.encoded([str(root), config_sha]))
     checkpoint = library.open_snapshot(record["checkpoint"])
-    local = _read_file(root / "state" / "state.json", 8 * 1024 * 1024)
+    local = _read_file(root / "state" / "state.json", MAX_HOUSEHOLD_STATE)
     if (any(marker.get(k) != record.get(k) for k in ("format", "file", "registration", "owner"))
             or record.get("owner") != owner or record.get("phase") not in {"ready", "command"}
             or not config.get("browser_binding") or native.configuration(_json(config_bytes)) != config

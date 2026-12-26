@@ -7,7 +7,7 @@ import time
 from clients import dots, dots_meny_checkout_retry as checkout_retry, dots_meny_library as journal, dots_session as native
 import hosted_oda_library as library
 import install
-from on_demand import _json, _read_file
+from on_demand import MAX_HOUSEHOLD_STATE, _json, _read_file
 from runtime_ownership import file_lock
 
 
@@ -311,7 +311,7 @@ def recovery_ending(root, record, command):
     directory = root / "calls" / record["request_id"]
     request = _json(_read_file(directory / "intent.json", native.MAX_LINE))["input"]["request"]
     check_recovery_request(record, request)
-    state = _json(_read_file(root / "state/state.json", 8 * 1024 * 1024))
+    state = _json(_read_file(root / "state/state.json", MAX_HOUSEHOLD_STATE))
     config = native.configuration(_json(_read_file(root / "config.json", native.MAX_LINE)))
     review = archived_singleton(state, proof)
     result = _json(_read_file(directory / "result.json", 8 * 1024 * 1024))["result"]
@@ -332,7 +332,7 @@ def interrupted_acceptance(root, record, request, before, current):
     if current["state_sha256"] == before["state_sha256"]:
         return current["transactions"] == before["transactions"]
     from clients.dots_meny_cart_retirement import archived_singleton
-    state = _json(_read_file(root / "state/state.json", 8 * 1024 * 1024))
+    state = _json(_read_file(root / "state/state.json", MAX_HOUSEHOLD_STATE))
     if not archived_singleton(state, proof) or state.get("pending_cart_change") is not None:
         return False
     receipt = state["cart_change_receipts"].pop(proof["operation_id"])
