@@ -666,6 +666,8 @@ def observed_delivery(app, provider, pending, requested_day):
         if day_slots["delivery_date"] != day:
             raise HouseholdError("Mathem delivery response belongs to another date")
         selected.extend(slot for slot in day_slots["slots"] if slot["selected"])
+        if day_slots.get("current_selected"):
+            selected.append(day_slots["current_selected"])
     cart = provider.call("get_cart", {})
     if "deliverySlot" not in cart:
         raise HouseholdError("Mathem cart omitted its current delivery selection")

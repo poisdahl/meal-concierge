@@ -10476,6 +10476,31 @@ class FlowTests(unittest.TestCase):
             reference = result["slots"][0]["slot_ref"]
             self.assertEqual(result["display"][reference], provider.delivery_displays[reference])
 
+    def test_manual_delivery_distinguishes_no_dispatch_from_lost_result_or_readback(self):
+        from retail_mcp import RetailPreDispatchError
+        original = self.oda.call
+        self.app._now = lambda: datetime(2026, 9, 4, 7, tzinfo=timezone.utc)
+        for failure in ("before", "reply", "readback"):
+            def select(tool, arguments, **kwargs):
+                if tool == "select_delivery_slot" and failure == "before":
+                    raise RetailPreDispatchError("selection never sent")
+                result = original(tool, arguments, **kwargs)
+                if tool == "select_delivery_slot" and failure == "reply":
+                    raise HouseholdError("selection reply lost")
+                if tool == "get_cart" and failure == "readback":
+                    raise RetailPreDispatchError("cart read unavailable")
+                return result
+
+            self.oda.calls.clear()
+            with self.subTest(failure=failure), mock.patch.object(self.oda, "call", side_effect=select):
+                with self.assertRaises(HouseholdError) as caught:
+                    self.app.handle({"operation": "delivery", "action": "select",
+                                     "slot_ref": "oda:2026-09-12:77"})
+                self.assertEqual(getattr(caught.exception, "outcome_unknown", False), failure != "before")
+                self.assertEqual(self.oda.cart["delivery"]["slot_id"], 70 if failure == "before" else 77)
+                self.assertEqual(sum(tool == "select_delivery_slot" for tool, _ in self.oda.calls),
+                                 int(failure != "before"))
+
     def test_one_off_oda_options_read_through_tomorrow_then_expand_only_as_needed(self):
         instant = datetime(2026, 9, 4, 7, tzinfo=timezone.utc)
         self.app.browser = None

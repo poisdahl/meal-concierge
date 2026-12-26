@@ -205,7 +205,8 @@ def normalize_retail_delivery_slot(value: Any, *, provider: str = "oda") -> dict
     })
 
 
-def normalize_retail_delivery_slots(value: Any, *, provider: str = "oda", include_cutoffs: bool = False) -> dict[str, Any]:
+def normalize_retail_delivery_slots(value: Any, *, provider: str = "oda", include_cutoffs: bool = False,
+                                    retain_selected: bool = False) -> dict[str, Any]:
     """Return selectable slots from the shared Oda/Mathem delivery-date response."""
 
     if not isinstance(value, Mapping) or set(value) != {"deliveryDate", "slots"}:
@@ -218,32 +219,42 @@ def normalize_retail_delivery_slots(value: Any, *, provider: str = "oda", includ
     if not isinstance(raw_slots, list):
         raise HouseholdError("Delivery slots changed")
     slots, cutoffs = [], {}
+    full_selection = None
     for raw in raw_slots:
         if not isinstance(raw, Mapping):
             raise HouseholdError("Delivery slot changed")
         if not all(isinstance(raw.get(field), bool) for field in ("isSelected", "isFull", "isUnavailable")):
             raise HouseholdError("Delivery slot availability changed")
-        if raw["isFull"] or raw["isUnavailable"]:
+        if (raw["isFull"] or raw["isUnavailable"]) and not (retain_selected and raw["isSelected"]):
             continue
         slot = normalize_retail_delivery_slot(raw, provider=provider)
         start = datetime.fromisoformat(slot["start_at"].replace("Z", "+00:00"))
         if start.astimezone(ZoneInfo("Europe/Stockholm" if provider == "mathem" else "Europe/Oslo")).date() != delivery_date:
             raise HouseholdError("Delivery slot date changed")
-        slots.append(slot)
+        if raw["isUnavailable"]:
+            raise HouseholdError("Selected delivery slot is unavailable. Recheck the reservation.")
         if include_cutoffs and raw.get("cutoffTime") is not None:
             ref, cutoff = slot["slot_ref"], raw["cutoffTime"]
             cutoffs[ref] = cutoff if cutoffs.get(ref, cutoff) == cutoff else False
+        if raw["isFull"]:
+            if full_selection is not None:
+                raise HouseholdError("Selected delivery slot is ambiguous")
+            full_selection = slot
+            continue
+        slots.append(slot)
     references: dict[str, dict[str, Any]] = {}
     for slot in slots:
         previous = references.get(slot["slot_ref"])
         if previous is not None and previous != slot:
             raise HouseholdError("Provider returned conflicting delivery slot ids")
         references[slot["slot_ref"]] = slot
-    if sum(slot["selected"] for slot in references.values()) > 1:
+    if (sum(slot["selected"] for slot in references.values()) + int(full_selection is not None) > 1
+            or full_selection and full_selection["slot_ref"] in references):
         raise HouseholdError("Selected delivery slot is ambiguous")
     return {
         "provider": provider,
         "delivery_date": delivery_date.isoformat(),
+        **({"current_selected": full_selection} if full_selection else {}),
         **({"booking_cutoffs": cutoffs} if include_cutoffs else {}),
         "availability": {"date": delivery_date.isoformat(), "total": len(raw_slots), "selectable": len(references),
                          "full": sum(row["isFull"] for row in raw_slots),
@@ -468,7 +479,9 @@ class RetailMcpClient:
                 raise HouseholdError("retailer cart result has inconsistent product quantities")
             return cart
         if tool == "get_delivery_slots":
-            return normalize_retail_delivery_slots(value, provider=self.provider, include_cutoffs=True)
+            # A held Mathem reservation can be full for new bookings.
+            return normalize_retail_delivery_slots(value, provider=self.provider, include_cutoffs=True,
+                                                   retain_selected=self.provider == "mathem")
         if tool == "product_search":
             queries = arguments.get("queries")
             requested_size = arguments.get("size", 5 if self.provider == "oda" else None)

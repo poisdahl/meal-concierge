@@ -5,6 +5,7 @@ Application owns shared state and locks; these methods run on that same instance
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 import menu_planning as mp
 from datetime import date, datetime, timedelta
@@ -23,7 +24,7 @@ from oda_browser import (ODA_CHECKOUT_AMOUNT_KEYS, OdaCheckoutMismatchError, Oda
                          delivery_signature as oda_delivery_signature,
                          require_order_binding)
 from core import CancellationPreconditionError, CheckoutPreconditionError, HouseholdError, cart_contents, cart_summary, checkout_payment_settings, cheapest_delivery_slot, delivery_candidate_digest, delivery_price_display, validate_delivery_slot
-from retail_mcp import _retail_timestamp, retail_cart_delivery_matches_slot, oda_cart_delivery_window, retail_delivery_slot_date
+from retail_mcp import RetailPreDispatchError, _retail_timestamp, retail_cart_delivery_matches_slot, oda_cart_delivery_window, retail_delivery_slot_date
 from meny import MENY_ORDER_TIMEOUT, MenyOrderChangeDispatchError, meny_checkout_reviews_match, meny_delivery_list_price_display
 from planning_assessment import assess_menu
 from service_common import (
@@ -420,7 +421,33 @@ class OrderOperations:
             row["status"] = status
         return True
 
-    def _scheduled_select(self, request, arguments, deadline):
+    @contextmanager
+    def _delivery_selection(self, request, deadline):
+        """Track uncertainty through the reply, readback and local recording."""
+        attempted = False
+
+        def select(arguments):
+            nonlocal attempted
+            self._claim_scheduled_selection(request)
+            attempted = True
+            try:
+                return self.provider_client.call("select_delivery_slot", arguments, deadline=deadline)
+            except RetailPreDispatchError:
+                attempted = False
+                self._record_scheduled_effect(request.get("_scheduler_context"), "not_dispatched")
+                raise
+            except Exception:
+                self._record_scheduled_effect(request.get("_scheduler_context"), "uncertain")
+                raise
+
+        try:
+            yield select
+        except HouseholdError as exc:
+            if attempted:
+                exc.outcome_unknown = True
+            raise
+
+    def _claim_scheduled_selection(self, request):
         context = request.get("_scheduler_context")
         with self.store.locked() as state:
             if self._unresolved_scheduled_effects(state):
@@ -431,12 +458,6 @@ class OrderOperations:
                     "attempt_id": context["attempt_id"], "provider": self.provider,
                     "slot_ref": request["slot_ref"], "state": "dispatching",
                 }
-        try:
-            return self.provider_client.call("select_delivery_slot", arguments, deadline=deadline)
-        except Exception:
-            if context is not None:
-                self._record_scheduled_effect(context, "uncertain")
-            raise
 
     def _record_scheduled_effect(self, context, outcome, selected=None):
         if context is None:
@@ -463,17 +484,20 @@ class OrderOperations:
                 row = state["occurrences"].get(occurrence)
                 effect = deepcopy(row.get("delivery_effect")) if isinstance(row, Mapping) else None
                 if ((state.get("pending_checkout") or {}).get("status") in UNRESOLVED_CHECKOUT_STATUSES
-                        and isinstance(effect, Mapping) and effect.get("state") != "resolved"):
+                        and isinstance(effect, Mapping) and effect.get("state") not in {"resolved", "not_dispatched"}):
                     raise HouseholdError("reconcile the protected checkout before reading delivery selection")
             if not isinstance(effect, Mapping) or effect.get("provider") != self.provider:
                 raise HouseholdError("no original delivery effect for this provider occurrence")
+            if effect.get("state") == "not_dispatched":
+                return {"resolved": True, "occurrence": occurrence, "dispatched": False, "retry_allowed": False}
             if effect.get("state") == "resolved":
                 return {"resolved": True, "occurrence": occurrence, "retry_allowed": False}
             dates = None
             reference = effect["slot_ref"]
             if self.provider in {"oda", "mathem"} and reference.startswith(f"{self.provider}:"):
                 dates = [retail_delivery_slot_date(reference, provider=self.provider)]
-            selected = [slot for slot in self._normalized_provider_slots(dates, deadline=deadline) if slot["selected"]]
+            selected = [slot for slot in self._normalized_provider_slots(
+                dates, deadline=deadline, require_selected=self.provider == "mathem") if slot["selected"]]
             if len(selected) != 1 or selected[0]["slot_ref"] != reference:
                 return {"resolved": False, "occurrence": occurrence, "retry_allowed": False}
             self._record_scheduled_effect({"occurrence": occurrence, "attempt_id": effect["attempt_id"]}, "resolved", selected[0])
@@ -646,6 +670,14 @@ class OrderOperations:
             if not isinstance(raw_slots, list):
                 raise HouseholdError(f"{self.provider.upper()} delivery slots are not normalized")
             normalized_call = [validate_delivery_slot(slot) for slot in raw_slots]
+            # A full reservation is evidence only when verifying a selection.
+            # Never offer it in calendars or use it to initiate a booking.
+            if self.provider == "mathem" and require_selected and result.get("current_selected") is not None:
+                held = validate_delivery_slot(result["current_selected"])
+                if (not held["selected"] or not held["slot_ref"].startswith("mathem:")
+                        or any(slot["selected"] or slot["slot_ref"] == held["slot_ref"] for slot in normalized_call)):
+                    raise HouseholdError("Selected delivery slot is ambiguous")
+                normalized_call.append(held)
             scoped = dates if batch_dates else [delivery_date]
             if for_booking:
                 # Some adapters only report a timestamp per slot. Always bind
@@ -774,9 +806,13 @@ class OrderOperations:
         elif self.provider == "oda" and isinstance(cart_delivery, Mapping):
             oda_today = self._now().astimezone(ZoneInfo("Europe/Oslo")).date()
             current_dates = [self._cart_delivery_window(cart_delivery, today=oda_today)["date"]]
+        # Preserve a verified hold when we intend to keep it. An automatic
+        # cheapest comparison still requires a complete bookable calendar.
+        keep_current = not applicable or observation.get("origin") == "explicit" or preference["strategy"] == "keep_selected"
         cutoffs = {}
         current_slots = self._normalized_provider_slots(
-            current_dates, deadline=deadline, for_booking=True, booking_cutoffs=cutoffs)
+            current_dates, deadline=deadline, require_selected=self.provider == "mathem" and keep_current,
+            for_booking=True, booking_cutoffs=cutoffs)
         selected = [slot for slot in current_slots if slot["selected"]]
         if len(selected) > 1:
             raise HouseholdError("provider-selected delivery is ambiguous")
@@ -790,8 +826,7 @@ class OrderOperations:
                     raise HouseholdError("Cart and selected delivery listing disagree")
             elif selected_slot is not None:
                 raise HouseholdError("Cart and selected delivery listing disagree")
-        if (selected_slot is not None and self._booking_closed(selected_slot, cutoffs, self._now())
-                and (not applicable or observation.get("origin") == "explicit" or preference["strategy"] == "keep_selected")):
+        if selected_slot is not None and keep_current and self._booking_closed(selected_slot, cutoffs, self._now()):
             return {"ready": False, "reason": "selected delivery booking cutoff has passed", "candidates": []}
         if selected_slot is not None and not applicable:
             return {
@@ -810,7 +845,7 @@ class OrderOperations:
                 )
             ):
                 raise HouseholdError("provider delivery and local selection provenance disagree")
-            if observation.get("origin") == "explicit" or preference["strategy"] == "keep_selected":
+            if keep_current:
                 self._record_delivery_selection(
                     selected_slot,
                     origin=str(observation["origin"]),
@@ -1234,7 +1269,7 @@ class OrderOperations:
             state = self.store.read()
             current = [
                 slot for slot in self._normalized_provider_slots(
-                    [self._delivery_slot_date(expected_slot)], deadline=deadline, require_selected=True,
+                    [self._delivery_slot_date(expected_slot)], deadline=deadline, require_selected=self.provider == "meny",
                 )
                 if slot["selected"]
             ]
@@ -1561,7 +1596,7 @@ class OrderOperations:
             deadline = request.get("_deadline")
             if deadline is None and self.provider == "meny":
                 deadline = time.monotonic() + MENY_ORDER_TIMEOUT
-            with self._browser_operation(deadline):
+            with self._browser_operation(deadline), self._delivery_selection(request, deadline) as select:
                 state = self.store.read()
                 if (state.get("pending_checkout") or {}).get("status") in UNRESOLVED_CHECKOUT_STATUSES:
                     raise HouseholdError("reconcile the pending checkout before changing delivery")
@@ -1598,11 +1633,12 @@ class OrderOperations:
                         arguments = native_arguments(candidate)
                     else:
                         arguments["delivery_slot_id"] = provider_slot_id
-                    self._scheduled_select(request, arguments, deadline)
+                    select(arguments)
                     selected_date = self._delivery_slot_date(candidate)
                     fresh = [
                         slot for slot in self._normalized_provider_slots(
-                            [selected_date], deadline=deadline, address_id=request.get("address_id"))
+                            [selected_date], deadline=deadline, address_id=request.get("address_id"),
+                            require_selected=True)
                         if slot["selected"]
                     ]
                     if (
@@ -1675,7 +1711,7 @@ class OrderOperations:
                         change.get("code") if change else None,
                         deadline=deadline,
                     )
-                    result = self._scheduled_select(request, arguments, deadline)
+                    result = select(arguments)
                     self.browser.verify_order_change(
                         change.get("order_id") if change else None,
                         change.get("code") if change else None,
