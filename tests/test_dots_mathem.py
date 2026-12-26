@@ -393,6 +393,59 @@ class MathemTransportTests(unittest.TestCase):
         self.assertEqual([f.get("tool", f.get("operation")) for f in self.host.frames].count("select_delivery_slot"), 1)
         self.assertNotIn("mathem_delivery_recovery", self.call({"operation":"status"})["result"])
 
+    def test_full_selected_reservation_is_evidence_only_and_requires_matching_cart(self):
+        self.connect()
+        identifier = str(uuid.uuid4())
+
+        def lose_reply(frame, reply):
+            if frame.get("tool") == "select_delivery_slot":
+                raise HouseholdError("lost acknowledgement")
+
+        self.host.reply_filter = lose_reply
+        self.assertFalse(self.call({"operation": "delivery", "action": "select",
+                                    "slot_ref": self.host.slot_ref}, identifier)["ok"])
+        guard = self.call({"operation": "status"})["result"]["mathem_delivery_recovery"]
+        reconcile = {"operation": "delivery", "action": "reconcile", "operation_id": identifier}
+
+        def reservation(frame, reply):
+            if frame.get("tool") == "get_delivery_slots":
+                slots = reply["structuredContent"]["slots"]
+                slots[0].update(isSelected=True, isFull=True, isUnavailable=unavailable)
+                if ambiguous:
+                    slots.append({**slots[0], "id": 9, "isFull": False})
+
+        self.host.reply_filter = reservation
+        with patch.object(native, "wall_now", return_value=native.dots.timestamp(guard["expires_at"])):
+            for cart_selected, unavailable, ambiguous in (
+                    (False, False, False), (True, True, False), (True, False, True)):
+                self.host.slot_selected = cart_selected
+                self.assertFalse(self.call(reconcile)["ok"])
+            self.host.slot_selected = True
+            unavailable = ambiguous = False
+            result = self.call(reconcile)["result"]
+            self.assertTrue(result["reconciled"])
+            self.assertTrue(result["target_observed"])
+        self.assertEqual(sum(f.get("tool") == "select_delivery_slot" for f in self.host.frames), 1)
+
+    def test_last_seat_is_verified_but_never_offered_again(self):
+        self.connect()
+
+        def last_seat(frame, reply):
+            if frame.get("tool") == "get_delivery_slots" and self.host.slot_selected:
+                reply["structuredContent"]["slots"][0]["isFull"] = True
+
+        self.host.reply_filter = last_seat
+        select = {"operation": "delivery", "action": "select", "slot_ref": self.host.slot_ref}
+        selected = self.call(select)
+        self.assertTrue(selected["ok"], selected)
+        dates = {"operation": "delivery", "dates": [self.host.delivery_day]}
+        self.assertEqual(self.call({**dates, "action": "list"})["result"]["slots"], [])
+        options = self.call({**dates, "action": "options"})["result"]
+        self.assertEqual(options["options"], [])
+        self.assertEqual(options["availability"][0]["selectable"], 0)
+        self.assertFalse(self.call(select)["ok"])
+        self.assertEqual(sum(f.get("tool") == "select_delivery_slot" for f in self.host.frames), 1)
+
     def test_definite_predispatch_delivery_stop_releases_guard_and_already_selected_keeps_slot(self):
         self.connect()
         request = {"operation": "delivery", "action": "select", "slot_ref": self.host.slot_ref}

@@ -4,7 +4,7 @@ import json
 
 from clients import dots, dots_meny_checkout as checkout, dots_meny_delivery as delivery, dots_meny_library as library
 from clients import dots_meny_cancellation as cancellation, dots_meny_edit as edit, dots_meny_payment as payment
-from on_demand import _json, _read_file
+from on_demand import MAX_HOUSEHOLD_STATE, _json, _read_file
 
 
 STAGE = "checkout_merchant_submission"
@@ -81,7 +81,7 @@ def original_stop(root, config, state, record, original_request_id, checkout_id,
     current = library.snapshot(root)
     marker = _json(_read_file(root / library.MARKER, 4096))
     config_data = _read_file(root / "config.json", 65536)
-    state_data = _read_file(root / "state" / "state.json", 8 * 1024 * 1024)
+    state_data = _read_file(root / "state" / "state.json", MAX_HOUSEHOLD_STATE)
     checkpoint = library.open_snapshot(record["checkpoint"])
     if (record["phase"] != "ready" or record.get("checkout_retry") or current["sha256"] != record["checkpoint"]["sha256"]
             or any(marker.get(k) != record.get(k) for k in ("format", "file", "registration", "owner"))
@@ -123,6 +123,9 @@ def original_stop(root, config, state, record, original_request_id, checkout_id,
     seal = output.pop("native_library_ending", {})
     request = {"operation": "checkout", "action": "submit_native", "checkout_id": checkout_id,
                "review_digest": stopped["review_digest"], "approved_reservation_ore": stopped["quote"]["reservation_ore"]}
+    check = stopped["quote"].get("dietary_check")
+    if check and check["review_product_ids"]:
+        request["dietary_review_digest"] = check["assessment_digest"]
     if (_json(intent) != {"input": {"request_id": original_request_id, "request": request}, "config_sha256": dots.digest(config_data)}
             or output != {"ok": True, "result": checkout.view(stopped)}
             or set(seal) != {"registration", "publication", "request_id", "result_sha256", "snapshot"}
@@ -143,7 +146,7 @@ def prepare(root, record, command, value):
     if command["request"] != {"operation": "checkout", "action": "prepare_native"} or command["request_id"] in ids.values():
         raise ValueError("request a new native MENY checkout review for the single stopped merchant stage")
     config = _json(_read_file(root / "config.json", 65536))
-    state = _json(_read_file(root / "state" / "state.json", 8 * 1024 * 1024))
+    state = _json(_read_file(root / "state" / "state.json", MAX_HOUSEHOLD_STATE))
     require_clear(state, record)
     existing = record.get("checkout_retry")
     source_review = {}

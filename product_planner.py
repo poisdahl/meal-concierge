@@ -23,7 +23,7 @@ MAX_CANDIDATES_PER_REQUIREMENT = 5
 MAX_PACKAGES_PER_REQUIREMENT = 100
 MAX_COMBINATIONS = 10_000
 
-from recipe_quantities import UNITS as _UNITS, read_quantity
+from recipe_quantities import UNITS as _UNITS, quantity_json, read_quantity
 
 
 def canonical(value: Any) -> str:
@@ -239,6 +239,85 @@ def _read_fraction(value: Any, *, positive: bool = False) -> Fraction:
     return Fraction(numerator, denominator)
 
 
+def _stock_pools(available):
+    """Group exact amounts by the same food identity and physical unit as requirements."""
+    stock = {}
+    review = set()
+    for item in available:
+        if not isinstance(item, Mapping):
+            continue
+        identity = _aggregation_identity(item.get("item"))
+        conversion = _UNITS.get(_normalized_unit(item.get("unit")))
+        if identity is None or conversion is None:
+            continue
+        key = identity, conversion[0]
+        if item.get("review_after_cooking"):
+            review.add(key)
+        elif (quantity := _positive_fraction(item.get("quantity"))) is not None:
+            stock[key] = stock.get(key, Fraction()) + quantity * conversion[1]
+    return stock, review
+
+
+def stock_after_preparations(shopping, outcomes, decisions):
+    """Debit newly historical preparations once, using the original shopping source positions."""
+    available = shopping["available_ingredients"]
+    stock, review = _stock_pools(available)
+    by_source = {canonical(d["source"]): d for d in decisions}
+    used = {}
+    for collection in ("dishes", "salads"):
+        for index, recipe in enumerate(shopping[collection]):
+            slot_id = recipe["preparation_slot_id"]
+            if slot_id not in outcomes or outcomes[slot_id] == "not_cooked":
+                continue
+            for line, raw in enumerate(recipe["shopping_requirements"]):
+                source = {"collection": collection, "recipe_index": index, "ingredient_index": line}
+                decision = by_source.get(canonical(source), {})
+                if decision.get("action") in {"omit", "include"}:
+                    continue
+                identity = _aggregation_identity(raw.get("item"))
+                conversion = _UNITS.get(_normalized_unit(raw.get("unit")))
+                if not conversion:
+                    review.update(key for key in stock if key[0] == identity)
+                    continue
+                key = identity, conversion[0]
+                if key not in stock:
+                    continue
+                quantity = _positive_fraction(raw.get("quantity"))
+                if (outcomes[slot_id] != "cooked" or not quantity or raw.get("unresolved_reason")
+                        or not (raw.get("scalable") is True or _legacy_scalable(recipe, line, raw))
+                        or raw.get("optional") and not decision):
+                    review.add(key)
+                    continue
+                amount = quantity * conversion[1]
+                if decision.get("action") == "have_quantity":
+                    factor = _UNITS[_normalized_unit(decision["unit"])][1]
+                    amount = min(amount, read_quantity(decision["quantity"], legacy_float=True) * factor)
+                used[key] = used.get(key, Fraction()) + amount
+
+    # Preserve original names, units and priority. Draw down aliases together,
+    # without rounding or counting the same amount against each alias.
+    result = []
+    for row in deepcopy(available):
+        conversion = _UNITS.get(_normalized_unit(row.get("unit")))
+        quantity = _positive_fraction(row.get("quantity"))
+        if conversion and quantity:
+            key = _aggregation_identity(row["item"]), conversion[0]
+            if key in review:
+                row.update(quantity=None, review_after_cooking=True)
+            elif used.get(key):
+                amount = quantity * conversion[1]
+                debit = min(amount, used[key])
+                used[key] -= debit
+                if debit == amount:
+                    continue
+                try:
+                    row["quantity"] = quantity_json((amount - debit) / conversion[1])
+                except ValueError:
+                    row.update(quantity=None, review_after_cooking=True)
+        result.append(row)
+    return result
+
+
 def menu_requirements(menu: Any, *, maximum: int | None = None, ingredient_decisions: Any = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Aggregate only exact compatible recipe requirements."""
 
@@ -246,25 +325,7 @@ def menu_requirements(menu: Any, *, maximum: int | None = None, ingredient_decis
         raise HouseholdError("product preparation needs one exact menu")
     aggregated: dict[tuple[str, str], dict[str, Any]] = {}
     unresolved = []
-    available = menu.get("available_ingredients") or []
-    stock: dict[str, dict[str, Any]] = {}
-    for available_item in available:
-        if not isinstance(available_item, Mapping):
-            continue
-        stock_identity = _aggregation_identity(available_item.get("item"))
-        stock_quantity = _positive_fraction(available_item.get("quantity"))
-        stock_conversion = _UNITS.get(_normalized_unit(available_item.get("unit")))
-        if stock_identity is None or stock_quantity is None or stock_conversion is None:
-            continue
-        stock_unit, stock_factor = stock_conversion
-        amount = stock_quantity * stock_factor
-        existing = stock.get(stock_identity)
-        if existing is not None and existing["unit"] != stock_unit:
-            raise HouseholdError("available ingredient aliases use incompatible units")
-        if existing is None:
-            stock[stock_identity] = {"quantity": _fraction_json(amount), "unit": stock_unit}
-        else:
-            existing["quantity"] = _fraction_json(_read_fraction(existing["quantity"]) + amount)
+    stock, review = _stock_pools(menu.get("available_ingredients") or [])
     decisions = ingredient_decisions or []
     if not isinstance(decisions, list) or len(decisions) > 512:
         raise HouseholdError("ingredient_decisions must be a bounded list")
@@ -327,6 +388,8 @@ def menu_requirements(menu: Any, *, maximum: int | None = None, ingredient_decis
                     reason = "ingredient_identity_unresolved"
                 elif quantity is None or conversion is None:
                     reason = "quantity_or_unit_unresolved"
+                elif decision is None and (_aggregation_identity(identity), conversion[0]) in review:
+                    reason = "stock_review_required_after_cooking"
                 if reason is not None:
                     unresolved.append({
                         **position, "item": str(item or "")[:300],
@@ -379,15 +442,12 @@ def menu_requirements(menu: Any, *, maximum: int | None = None, ingredient_decis
     for (aggregate_identity, unit), value in sorted(aggregated.items(), key=lambda pair: (pair[0][0].encode("utf-8"), pair[0][1])):
         # Source decisions bind only their positions. Count previously declared
         # stock once, against unanswered needs with the same physical unit.
-        supplied = stock.get(aggregate_identity)
+        supplied = stock.get((aggregate_identity, unit))
         if supplied:
-            amount = _positive_fraction(supplied.get("quantity"))
-            stock_unit = _UNITS.get(_normalized_unit(supplied.get("unit")))
-            if amount is not None and stock_unit is not None and stock_unit[0] == unit:
-                remaining_stock = max(Fraction(0), amount * stock_unit[1] - value["pantry_fraction"])
-                used_stock = min(value["unanswered_fraction"], remaining_stock)
-                value["quantity_fraction"] -= used_stock
-                value["pantry_fraction"] += used_stock
+            remaining_stock = max(Fraction(0), supplied - value["pantry_fraction"])
+            used_stock = min(value["unanswered_fraction"], remaining_stock)
+            value["quantity_fraction"] -= used_stock
+            value["pantry_fraction"] += used_stock
         if value["quantity_fraction"] == 0:
             continue
         requirement_id = "req:" + hashlib.sha256(canonical({"identity": aggregate_identity, "unit": unit}).encode()).hexdigest()[:24]

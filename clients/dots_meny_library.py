@@ -14,7 +14,7 @@ import uuid
 
 from clients import dots, dots_meny_cancellation, dots_meny_checkout, dots_meny_checkout_retry, dots_meny_delivery, dots_meny_edit
 import hosted_oda_library as library
-from on_demand import _json, _read_file
+from on_demand import MAX_HOUSEHOLD_STATE, _json, _read_file
 from runtime_ownership import file_lock
 
 
@@ -96,7 +96,7 @@ def saved_calls(root, config, original, omit_ending):
 def snapshot(root, *, omit_ending=None):
     state_dir = dots.existing_root(root / "state")
     config_bytes = _read_file(root / "config.json", 65536)
-    state_bytes = _read_file(state_dir / "state.json", 8 * 1024 * 1024)
+    state_bytes = _read_file(state_dir / "state.json", MAX_HOUSEHOLD_STATE)
     original = _json(state_bytes)
     attempts = {}
     dispatch = state_dir / "native-cart-dispatch"

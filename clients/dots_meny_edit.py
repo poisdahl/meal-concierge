@@ -110,6 +110,8 @@ def validate(request):
     if action == "change_request_vipps":
         fields |= {"approved_phone_amount_ore", "amount_scope"}
     optional = {"accept_observed_digest"} if action == "change_reconcile" else set()
+    if approval:
+        optional.add("dietary_review_digest")
     if action == "change_archive_unknown":
         fields.add("original_executor_stopped")
         approval_fields = {"archive_digest", "owner_accepted_unknown", "owner_confirmed_no_pending_payment"}
@@ -483,11 +485,18 @@ def handle(host, store, request, command_id):
             or datetime.now(timezone.utc) >= dots.timestamp(approved_until)):
         raise HouseholdError("the exact MENY quote approval expired or changed")
     if approval:
+        from dietary_assessment import require_native_dietary_review
+
+        require_native_dietary_review(record["quote"].get("dietary_check"), request)
         original = record["original"]
         observed = receipt(host, original["order_id"], phase="approval")
         if not same_original_receipt(original, observed, check_cutoff=True):
             raise HouseholdError("the committed original MENY order changed; do not submit its stale edit")
     reviewed, observed, deadline = quote(host, record)
+    if "addition" in record:
+        check = payment.dietary_check(store.read(), reviewed)
+        if check:
+            reviewed["dietary_check"] = check
     if datetime.now(timezone.utc) >= deadline:
         raise HouseholdError("the MENY edit cutoff or target delivery hold expired during review")
     if stopped and reviewed != record["quote"]:

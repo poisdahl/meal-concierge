@@ -437,6 +437,28 @@ class WeeklySchedulerTests(unittest.TestCase):
         self.assertIsNone(self.store.read().get('delivery_selection'))
         self.assertEqual(self.store.read()['occurrences']['2026-W36']['status'], 'started')
 
+    def test_proven_no_dispatch_does_not_require_observing_a_nonexistent_reservation(self):
+        from retail_mcp import RetailPreDispatchError
+
+        invocation = self.active()
+        self.unselected()
+        original = self.oda.call
+
+        def stop(tool, args, **kwargs):
+            if tool == 'select_delivery_slot':
+                raise RetailPreDispatchError('selection stopped locally')
+            return original(tool, args, **kwargs)
+
+        self.oda.call = stop
+        with self.assertRaises(RetailPreDispatchError) as caught:
+            self.auto(invocation)
+        self.assertFalse(getattr(caught.exception, 'outcome_unknown', False))
+        state = self.store.read()
+        self.assertFalse(self.app._unresolved_scheduled_effects(state))
+        self.assertEqual(state['occurrences']['2026-W36']['delivery_effect']['state'], 'not_dispatched')
+        self.assertFalse(self.call('reconcile', occurrence='2026-W36')['dispatched'])
+        self.assertFalse(any(tool == 'select_delivery_slot' for tool, _ in self.oda.calls))
+
     def test_lost_selection_blocks_retry_and_owner_until_original_read_reconciliation(self):
         invocation = self.active()
         self.unselected()

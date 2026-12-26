@@ -63,7 +63,7 @@ def selected_quote(app, request):
                    or type(row["candidate_refs"][0]) is not int or row["candidate_refs"][0] <= 0 for row in choices)
             or len({row["requirement_id"] for row in choices}) != len(choices)):
         raise HouseholdError("choose one observed Mathem product ID per reviewed ingredient using candidate_approvals")
-    menu = state["menu"]
+    menu = mp.with_current_stock(state["menu"], state)
     decisions, _ = effective_ingredient_decisions(state, menu)
     # Use the normal Swedish search, trusted recipe product hints, and bounded
     # provider scope. Quote-only reads need no persisted preparation or cart.

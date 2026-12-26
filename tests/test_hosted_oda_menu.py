@@ -130,6 +130,20 @@ class HostedOdaMenuTests(unittest.TestCase):
                 fields["catalog"] = [{"observed_at": observed, "response": reply} for _, reply in searches]
         return fields
 
+    def test_planning_state_can_exceed_a_single_menu_but_remains_bounded(self):
+        import on_demand
+        self.planning["history"] = "x" * on_demand.MAX_MENU
+        install.write_json(self.planning_file, self.planning)
+        with menu.planning_household(str(self.home), self.root) as (_, _, state):
+            self.assertEqual(state["menu"], self.planning["menu"])
+        with self.assertRaises(ValueError):
+            on_demand._read_file(self.planning_file, on_demand.MAX_MENU)
+        with self.planning_file.open("r+b") as stream:
+            stream.truncate(on_demand.MAX_HOUSEHOLD_STATE + 1)
+        with self.assertRaisesRegex(ValueError, "bounded"):
+            with menu.planning_household(str(self.home), self.root):
+                self.fail("oversized state was loaded")
+
     def test_fresh_root_search_keeps_the_saved_ingredient_and_original_query_receipts(self):
         labels = ("Finrevet fersk ingefær", "revet gulrot", "malt ingefær", "revet ost",
                   "fersk ingefær", "gulrøtter", "revne gulrøtter i lake")

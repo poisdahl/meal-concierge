@@ -28,7 +28,7 @@ from service_common import require_provider_identity
 
 ACTIONS = ("init", "call", "receipt")
 ORIGIN = "https://www.mathem.se"
-MAX_STATE = 64 * 1024 * 1024
+MAX_STATE = on_demand.MAX_HOUSEHOLD_STATE
 CART_URLS = {ORIGIN + "/se/cart/", ORIGIN + "/se/cart"}
 APP_WRITES = {"manipulate_cart", "select_delivery_slot"}
 RESTORE_LIBRARY_REGISTRATION = (
@@ -666,6 +666,8 @@ def observed_delivery(app, provider, pending, requested_day):
         if day_slots["delivery_date"] != day:
             raise HouseholdError("Mathem delivery response belongs to another date")
         selected.extend(slot for slot in day_slots["slots"] if slot["selected"])
+        if day_slots.get("current_selected"):
+            selected.append(day_slots["current_selected"])
     cart = provider.call("get_cart", {})
     if "deliverySlot" not in cart:
         raise HouseholdError("Mathem cart omitted its current delivery selection")

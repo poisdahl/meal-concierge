@@ -770,6 +770,8 @@ class NativeHost:
                     or state.get("pending_checkout") != (guard if stage == "phone" else None)
                     or state.get("native_config_sha256") != dots.digest(dots.encoded(self.config))):
                 raise HouseholdError("the original MENY review changed; reconcile without replay")
+            if stage == "merchant":
+                dots_meny_payment.require_current_dietary_check(state, record)
             state[key] = pending
             state["pending_checkout"] = guard
         if time.monotonic() >= deadline or datetime.now(timezone.utc) >= dots.timestamp(frame["expires_at"]):
@@ -1139,7 +1141,7 @@ class OrderObservationStore:
     def __init__(self, directory, config):
         self.directory = directory
         self.config = {"household": config["household"], "provider": "meny"}
-        state = on_demand._json(on_demand._read_file(directory / "state.json", on_demand.MAX_MENU))
+        state = on_demand._json(on_demand._read_file(directory / "state.json", on_demand.MAX_HOUSEHOLD_STATE))
         require_order_observation_version(state)
         if (state.get("native_config_sha256") != dots.digest(dots.encoded(config))
                 or any(state.get(key) != value for key, value in self.config.items())):
@@ -1268,7 +1270,7 @@ def load_bound_state(root, config_data, config, *, allow_reset_recovery=False):
     state = dots.existing_root(root / "state")
     regular(state / "state.json")
     regular(state / "recipes.sqlite3")
-    saved = on_demand._json(on_demand._read_file(state / "state.json", on_demand.MAX_MENU))
+    saved = on_demand._json(on_demand._read_file(state / "state.json", on_demand.MAX_HOUSEHOLD_STATE))
     active = config
     expected = dots.digest(config_data)
     intent_path = state / LEGACY_RESET_INTENT

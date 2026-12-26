@@ -212,6 +212,35 @@ def require_provider_identity(value: Any, expected_order_id: str, *, tracking: b
     for candidate in candidates:
         safe_order_id(candidate)
 
+
+def independent_cancellation_review(state: Mapping[str, Any]) -> bool:
+    """Only a plain, unsubmitted preview can yield to a new checkout.
+
+    Recognize the exact unbound journal written by cancel_prepare. In particular,
+    a checkout-bound cancellation, an unknown journal or a dispatch retains priority.
+    """
+    review = state.get("pending_cancellation")
+    checkout = state.get("pending_checkout")
+    if (not isinstance(review, Mapping) or review.get("status") != "awaiting_confirmation"
+            or set(review) != {"status", "order_id", "confirmation_id", "before", "browser", "expires_at"}
+            or not isinstance(checkout, Mapping) or not checkout.get("confirmation_id")
+            or checkout.get("order_change") or checkout.get("recovery") or state.get("order_change")):
+        return False
+    token, order_id = review["confirmation_id"], review["order_id"]
+    if (not isinstance(token, str) or not token or token == checkout["confirmation_id"]
+            or token in state.get("protected_results", {})
+            or order_id == checkout.get("unpaid_order_id")
+            or not isinstance(review["before"], Mapping)
+            or not isinstance(review["browser"], Mapping) or review["browser"].get("available") is not True):
+        return False
+    try:
+        require_provider_identity(review["before"].get("order"), order_id)
+        require_provider_identity(review["before"].get("tracking"), order_id, tracking=True)
+        return datetime.fromisoformat(review["expires_at"]).tzinfo is not None
+    except (HouseholdError, ValueError, TypeError):
+        return False
+
+
 def email_job_provider(value: Mapping[str, Any]) -> str | None:
     provider = value.get("provider")
     return provider if isinstance(provider, str) and provider in {"oda", "meny", "mathem"} else None

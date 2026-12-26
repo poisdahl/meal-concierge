@@ -22,12 +22,14 @@ def build_stock_check(state):
     menu = state.get('menu')
     if not menu:
         return None
-    shopping, sources = _source_rows(menu)
+    shopping, sources = _source_rows(mp.with_current_stock(menu, state))
     gross = {**shopping, 'available_ingredients': []}
     requirements, unknown = menu_requirements(gross)
     saved = state.get('menu_ingredient_decisions') or {}
     decisions = saved.get('decisions', []) if saved.get('menu_ref') == mp.menu_ref(menu) else []
-    remaining, _ = menu_requirements(shopping, ingredient_decisions=decisions)
+    remaining, issues = menu_requirements(shopping, ingredient_decisions=decisions)
+    uncertain = {mp.canonical({k: issue[k] for k in ('collection', 'recipe_index', 'ingredient_index')})
+                 for issue in issues if issue['reason'] == 'stock_review_required_after_cooking'}
     needs = {row['requirement_id']: row for row in remaining}
     by_source = {mp.canonical(row['source']): row for row in decisions}
     pantry = (state.get('profile') or {}).get('pantry') or {}
@@ -38,15 +40,17 @@ def build_stock_check(state):
         answers = [by_source.get(mp.canonical(position)) for position in positions]
         originals = [sources[mp.canonical(position)] for position in positions]
         need = needs.get(requirement['requirement_id'])
+        recheck = any(mp.canonical(position) in uncertain for position in positions)
         rows.append({
             'requirement_id': requirement['requirement_id'], 'item': requirement['item'],
             'quantity': deepcopy(requirement['gross_quantity']), 'unit': requirement['unit'],
-            'remaining_quantity': deepcopy(need['quantity']) if need else 0,
+            'remaining_quantity': None if recheck else deepcopy(need['quantity']) if need else 0,
+            **({'review_after_cooking': True} if recheck else {}),
             'sources': deepcopy(positions), 'pantry': any(raw.get('pantry') is True for raw in originals),
             'optional': all(raw.get('optional') is True for raw in originals),
             'accepted_pantry_assumption': pantry.get('assumptions_accepted') is True and _aggregation_identity(requirement['identity']) in assumed,
             'status': ('answered' if all(answers) else 'partial' if any(answers)
-                       else 'covered_by_available_ingredients' if need is None else 'unanswered'),
+                       else 'covered_by_available_ingredients' if need is None and not recheck else 'unanswered'),
             'answered_sources': sum(answer is not None for answer in answers),
         })
     for issue in unknown:
@@ -88,7 +92,8 @@ def stock_answer_decisions(state, stock_ref, answers):
         raise HouseholdError('stock check changed; read the current shopping list before answering')
     if not isinstance(answers, list) or not 1 <= len(answers) <= 64:
         raise HouseholdError('stock_answers requires one to 64 explicit answers')
-    shopping, sources = _source_rows(state['menu'])
+    shopping, sources = _source_rows(mp.with_current_stock(state['menu'], state))
+    stock = deepcopy(shopping.get('available_ingredients') or [])
     rows = {row['requirement_id']: row for row in check['items']}
     decisions, seen = [], set()
     for answer in answers:
@@ -104,9 +109,20 @@ def stock_answer_decisions(state, stock_ref, answers):
             if row.get('unresolved_reason') or conversion is None or conversion[0] != row['unit']:
                 raise HouseholdError('partial stock needs a known requirement and an exact compatible unit')
             try:
-                available = read_quantity(answer.get('quantity')) * conversion[1]
+                quantity = read_quantity(answer.get('quantity'))
+                available = quantity * conversion[1]
             except ValueError as exc:
                 raise HouseholdError(str(exc)) from exc
+            # A grouped answer replaces the total request stock, unlike a
+            # single-source decision. Collapse aliases for that dimension once.
+            matches = [item for item in stock
+                       if _aggregation_identity(item['item']) == _aggregation_identity(row['item'])
+                       and UNITS.get(normalized_unit(item.get('unit')), (None,))[0] == row['unit']]
+            if matches:
+                for duplicate in matches[1:]:
+                    stock.remove(duplicate)
+                matches[0].update(quantity=quantity_json(quantity), unit=normalized_unit(answer['unit']))
+                matches[0].pop('review_after_cooking', None)
         elif 'quantity' in answer or 'unit' in answer:
             raise HouseholdError('only have_quantity accepts stock quantity and unit')
         for source in row['sources']:
@@ -123,7 +139,7 @@ def stock_answer_decisions(state, stock_ref, answers):
     if len(decisions) > 512:
         raise HouseholdError('stock answers exceed the bounded source-decision limit')
     menu_requirements(shopping, ingredient_decisions=decisions)
-    return decisions
+    return decisions, stock
 
 
 def _exact_source_fingerprints(menu):

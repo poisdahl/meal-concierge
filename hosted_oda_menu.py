@@ -9,7 +9,7 @@ import re
 import hosted_oda
 import install
 import menu_planning as mp
-from on_demand import MAX_MENU, _private_directory, _read_file, _json
+from on_demand import MAX_HOUSEHOLD_STATE, _private_directory, _read_file, _json
 from planner import saved_menu_minimum_evaluation
 from product_observations import _display_text, _oda_boil_in_bag_multipack, _oda_ore, parse_package
 from product_planner import MAX_REQUIREMENTS, build_product_plan, ingredient_search, menu_requirements, selected_measured_requirements
@@ -30,7 +30,7 @@ def registered_source(binding, previous=None):
     with ExitStack() as locks:
         state = None
 
-        def read(home, selected_requirement_ids, expected_binding):
+        def read(home):
             nonlocal state
             if not isinstance(binding, dict) or binding.get("home") != home:
                 raise ValueError("use the exact store-free planning home enrolled in the original Library file")
@@ -42,9 +42,9 @@ def registered_source(binding, previous=None):
                     verify_planning_lineage(meta, candidate, previous)
                     locks.enter_context(checking.pop_all())
                     state = candidate
-            return menu_source(state, home, selected_requirement_ids, expected_binding)
+            return state
 
-        token = _registered_reader.set(read)
+        token = _registered_reader.set((binding, read))
         try:
             yield
         finally:
@@ -98,7 +98,7 @@ def planning_household(home, workspace):
             original_path(paths["state"] / "recipes.sqlite3")
         with install.data_ownership(meta):
             _private_directory(paths["state"])
-            state = read_private_json(paths["state"] / "state.json", MAX_MENU)
+            state = read_private_json(paths["state"] / "state.json", MAX_HOUSEHOLD_STATE)
             if state.get("provider") != "none" or workspace is None and state.get("household") != settings.get("household"):
                 raise ValueError("select the original store-free planning household")
             yield meta, settings, state
@@ -294,12 +294,28 @@ def restored_planning_source(binding, checkpoint, home, save_id, read_id):
 
 @contextmanager
 def source(home, workspace, selected_requirement_ids=None, expected_binding=None):
-    read = _registered_reader.get()
-    if read is not None:
-        yield read(home, selected_requirement_ids, expected_binding)
+    registered = _registered_reader.get()
+    if registered is not None:
+        _, read = registered
+        yield menu_source(read(home), home, selected_requirement_ids, expected_binding)
         return
     with planning_household(home, workspace) as (_, _, state):
         yield menu_source(state, home, selected_requirement_ids, expected_binding)
+
+
+def checkout_profile():
+    """Only a registered planning household can supply rules for an Oda checkout."""
+    from core import validate_profile
+
+    registered = _registered_reader.get()
+    if registered is None or registered[0] is None:
+        return None
+    binding, read = registered
+    profile = read(binding["home"]).get("profile")
+    if not isinstance(profile, dict):
+        raise ValueError("restore the original planning household profile before checkout")
+    validate_profile(profile)
+    return profile
 
 
 def read_private_json(path, maximum):
@@ -322,7 +338,7 @@ def planning_inputs(state, home):
             and (minimums.get("complete_menu") or menu.get("weekly_plan_complete") is True)):
         raise ValueError("the saved weekly menu must satisfy its dietary minimums")
     stock = current["stock_check"]
-    shopping = mp.shopping_menu(menu)
+    shopping = mp.shopping_menu(menu, state=state)
     binding = {"home": home, "menu_ref": current["menu_ref"], "list_ref": current["list_ref"],
                "stock_ref": stock["stock_ref"], "context_sha256": mp.digest({"shopping": shopping, "profile": profile})}
     return {"binding": binding, "menu": shopping, "profile": profile, "stock": stock,

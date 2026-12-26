@@ -76,7 +76,13 @@ def checkout(host, *, native=False):
                           "items": lines, "cart_items": sorted(cart["items"], key=lambda item: item["product_id"]),
                           "address_sha256": context["address_sha256"], "delivery": selected},
                 "hold_expires_at": hold_expires.isoformat(), "observed_at": observed}
+    from dietary_assessment import native_checkout_check
+
+    check = native_checkout_check(host.store.read()["profile"], cart["items"], provider="meny")
+    if check and check["review_product_ids"]:
+        raise HouseholdError("review affected items with checkout.prepare_native before a MENY checkout handoff")
     return {"status": "owner_checkout_ready", "dispatch": False, "payment_status": "unverified",
+            **({"dietary_check": check} if check else {}),
             "observed_at": observed.isoformat(),
             "currency": "NOK", "cart_total_ore": cart_total, "checkout_total_ore": total,
             "cart_to_checkout_difference_ore": total - cart_total, "reviewed_quantities": quantities,

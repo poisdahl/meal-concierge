@@ -1274,7 +1274,8 @@ class MathemShop(existing.FakeOda):
         if tool == 'recipe_search':
             return {'recipes': [{'id': '42', 'name': 'Soppa', 'url': 'https://www.mathem.se/se/recipes/42-soppa/'}]}
         if tool == 'get_delivery_slots':
-            return normalize_retail_delivery_slots(self.slots, provider='mathem')
+            return normalize_retail_delivery_slots(self.slots, provider='mathem', include_cutoffs=True,
+                                                   retain_selected=True)
         if tool == 'select_delivery_slot':
             assert type(arguments['delivery_slot_id']) is int
             assert arguments['delivery_slot_id'] == 77
@@ -1836,6 +1837,39 @@ class MathemGuardedCheckoutTests(unittest.TestCase):
         return {'orderNumber': '123456', 'currency': 'SEK', 'grossAmount': 121.95,
                 'deliveryDate': '2026-09-12', 'deliverySlotDisplay': 'Lör 12. sep 09:00 - 12:00',
                 'deliveryAddress': 'Exempelvägen 1', 'products': deepcopy(self.cart['items'])}
+
+    @mock.patch.object(Application, '_now', return_value=datetime(2026, 9, 10, 13, 5, tzinfo=timezone.utc))
+    def test_full_held_slot_rechecks_cart_and_cutoff_before_checkout(self, _clock):
+        slot = self.shop.slots['slots'][0]
+        slot.update(isFull=True, cutoffTime='2026-09-11T20:00:00Z')
+        prepared = self.app.handle({'operation': 'checkout', 'action': 'prepare'})
+        self.assertEqual(prepared['summary']['delivery']['slot']['provider_slot_id'], 77)
+        confirm = {'operation': 'checkout', 'action': 'confirm', 'confirmation_id': prepared['confirmation_id']}
+        self.shop.cart['deliverySlot']['id'] = 78
+        with self.assertRaisesRegex(HouseholdError, 'disagree'):
+            self.app.handle(confirm)
+        self.shop.cart['deliverySlot']['id'] = 77
+        slot['cutoffTime'] = '2026-09-10T13:05:00Z'
+        with self.assertRaisesRegex(HouseholdError, 'cutoff'):
+            self.app.handle(confirm)
+        self.assertEqual(self.browser.checkout_clicks, 0)
+        self.assertNotIn('select_delivery_slot', [tool for tool, _ in self.shop.calls])
+
+    @mock.patch.object(Application, '_now', return_value=datetime(2026, 9, 10, 13, 5, tzinfo=timezone.utc))
+    def test_full_hold_can_be_kept_but_cannot_trigger_automatic_replacement(self, _clock):
+        selected = normalize_retail_delivery_slots(self.shop.slots, provider='mathem')['slots'][0]
+        self.app._record_delivery_selection(selected, origin='cheapest', baseline=self.store.read(),
+                                            cart=self.shop.cart, candidate_digest='a' * 64, occurrence='2026-W37')
+        self.shop.slots['slots'][0]['isFull'] = True
+        self.shop.slots['slots'].append({**SLOTS['slots'][0], 'id': 78})
+        def scheduled(strategy):
+            schedule = self.store.read()['schedule']
+            schedule['delivery'].update(strategy=strategy, weekday='Saturday')
+            return self.app._scheduled_delivery_choice(schedule, occurrence='2026-W37', deadline=None)
+        self.assertEqual(scheduled('keep_selected')['selected'], selected)
+        with self.assertRaisesRegex(HouseholdError, 'disagree'):
+            scheduled('cheapest')
+        self.assertNotIn('select_delivery_slot', [tool for tool, _ in self.shop.calls])
 
     @mock.patch.object(Application, '_now', return_value=datetime(2026, 9, 4, 13, 5, tzinfo=timezone.utc))
     def test_supplemental_checkout_preserves_unassessed_menu_after_lost_response(self, _clock):
@@ -2636,7 +2670,10 @@ class MathemGuardedCheckoutTests(unittest.TestCase):
         ]
         for diet, kind, condition, blocked in cases:
             with self.subTest(kind=kind, condition=condition):
-                self.app.handle({'operation': 'profile', 'action': 'update', 'changes': {
+                previous = self.store.read()['profile']['diet']
+                self.app.handle({'operation': 'profile', 'action': 'update',
+                    'expected_diet_restrictions': {k: previous[k] for k in ('rules', 'allergies_or_sensitivities')},
+                    'changes': {
                     'diet': {'rules': [], 'allergies_or_sensitivities': [], 'uncertainty_permissions': [], **diet}}})
                 prepared = self.app.handle({'operation': 'checkout', 'action': 'prepare'})
                 finding, = prepared['summary']['dietary_assessment']['findings']
@@ -2768,7 +2805,10 @@ class MathemGuardedCheckoutTests(unittest.TestCase):
         blocked = self.app.handle({'operation': 'checkout', 'action': 'confirm',
             'confirmation_id': prepared['confirmation_id'], 'dietary_review': [finding['finding_id']]})
         self.assertTrue(blocked['dietary_review_required']); self.assertEqual(self.browser.checkout_clicks, 0)
-        self.app.handle({'operation': 'profile', 'action': 'update', 'changes': {'diet': {
+        self.app.handle({'operation': 'profile', 'action': 'update',
+            'expected_diet_restrictions': {'rules': [{'kind': 'never_buy', 'term': 'durumvete'}],
+                                           'allergies_or_sensitivities': []},
+            'changes': {'diet': {
             'rules': [{'kind': 'sensitivity', 'term': 'sugar'}], 'uncertainty_permissions': [
                 {'kind': 'sensitivity', 'term': 'sugar', 'product_ref': '4694', 'condition': 'unknown', 'accepted': True, 'notify': True}]}}})
         self.shop.product_dietary_evidence = lambda reference, **kw: {'unavailable': 'synthetic_detail_unavailable'}

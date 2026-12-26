@@ -19,7 +19,7 @@ import re
 import secrets
 import time
 from typing import Any, Mapping
-from core import HouseholdError, cart_contents, cart_summary
+from core import HouseholdError, cart_contents, cart_summary, remove_empty_cart_entries
 from retail_mcp import RetailPreDispatchError
 from meny import MAX_CART_CLICKS, MENY_CART_TIMEOUT, MenyBrowserError, MenyCartStoppedError, MenyClient
 from recipes import RecipeError, normalize_recipe, prepare_recipe_input, validate_recipe_image, recipe_key, scale_recipe, validate_week
@@ -909,7 +909,7 @@ class PlanningOperations:
                                         for s in current["slots"]}
             successor["historical_slot_ids"] = sorted(s["slot_id"] for s in current["slots"]
                 if mp.past(s, today) or mp.slot_outcome(snapshot, current, s) == "cooked")
-            for field in ("batches", "batch", "available_ingredients", "notes"):
+            for field in ("batches", "batch", "notes"):
                 if field in current:
                     successor[field] = deepcopy(current[field])
             if handoff := current.get("planner_selection") or current.get("replan_selection"):
@@ -920,8 +920,7 @@ class PlanningOperations:
         if raw["meal_type"] == "dinner":
             successor["planning_scope"]["days" if relative else "dates"] = sorted(set(planner_request_days(successor["planning_scope"])) | {day_value})
         successor["schedule"] = mp.schedule(successor)
-        before = deepcopy(current) if current else {"week": week, "dishes": [], "salads": []}
-        before["historical_slot_ids"] = successor["historical_slot_ids"]
+        before = mp.carry_shopping_stock(snapshot, current, successor) if current else {"week": week, "dishes": [], "salads": []}
         comparison = mp.shopping_comparison(before, successor)
         if len(canonical(successor).encode()) > MAX_MENU_BYTES or len(menu_email_html(successor).encode()) > MAX_EMAIL_HTML_BYTES:
             raise HouseholdError("menu addition exceeds the recipe delivery size limit")
@@ -932,7 +931,8 @@ class PlanningOperations:
             prior = self._usage_request(state, key, signature)
             if prior is not None:
                 return {**prior, "idempotent": True}
-            if self._household_today(state).isoformat() != today or self._replan_state_digest(state) != self._replan_state_digest(snapshot):
+            if (self._household_today(state).isoformat() != today or self._replan_state_digest(state) != self._replan_state_digest(snapshot)
+                    or state.get("menu_ingredient_decisions") != snapshot.get("menu_ingredient_decisions")):
                 raise HouseholdError("menu or household state changed; read the menu and try again")
             if state.get("pending_cart_change"):
                 raise HouseholdError("reconcile the pending cart change before adding a meal")
@@ -974,7 +974,8 @@ class PlanningOperations:
         successor.pop("order_id", None)
         successor["supersedes"] = mp.menu_ref(current)
         slots = successor["slots"]
-        historical = {s["slot_id"] for s in current["slots"] if mp.past(s, today) or mp.slot_outcome(snapshot, current, s) == "cooked"}
+        historical = set(current.get("historical_slot_ids", []))
+        historical.update(s["slot_id"] for s in current["slots"] if mp.past(s, today) or mp.slot_outcome(snapshot, current, s) == "cooked")
         locks = set(snapshot["menu_planning"]["locks"].get(mp.lock_key(current), []))
         created = {}
         storage_reviews = {}
@@ -1269,10 +1270,9 @@ class PlanningOperations:
         successor["planning_scope"]["days" if mp.relative(successor) else "dates"] = sorted(set(dinner_dates))
         expected = (snapshot.get("profile") or {}).get("meals", {}).get("dinner_days")
         successor["weekly_plan_complete"] = successor["planning_scope"].get("planning_mode") != "ad_hoc" and type(expected) is int and expected > 0 and len(dinner_dates) == expected
+        before = mp.carry_shopping_stock(snapshot, current, successor)
         if len(canonical(successor).encode()) > MAX_MENU_BYTES or len(menu_email_html(successor).encode()) > MAX_EMAIL_HTML_BYTES:
             raise HouseholdError("edited menu exceeds the recipe delivery size limit")
-        before = deepcopy(current)
-        before["historical_slot_ids"] = sorted(historical)
         comparison = mp.shopping_comparison(before, successor)
         response_probe = {"ok": True, "result": {"menu": successor, "shopping_comparison": comparison, "added_slots": added}}
         if len(json.dumps(response_probe, ensure_ascii=True).encode()) > MAX_REQUEST - 4096:
@@ -1282,7 +1282,8 @@ class PlanningOperations:
         with self._menu_save_commit(current) as state:
             if prior := self._usage_request(state, key, signature):
                 return {**prior, "idempotent": True}
-            if self._household_today(state).isoformat() != today or self._replan_state_digest(state) != self._replan_state_digest(snapshot):
+            if (self._household_today(state).isoformat() != today or self._replan_state_digest(state) != self._replan_state_digest(snapshot)
+                    or state.get("menu_ingredient_decisions") != snapshot.get("menu_ingredient_decisions")):
                 raise HouseholdError("menu or household state changed; read the menu and try again")
             if state.get("pending_cart_change"):
                 raise HouseholdError("reconcile the pending cart change before editing this menu")
@@ -3143,7 +3144,7 @@ class PlanningOperations:
             raise HouseholdError("record stock answers for this menu before refreshing products")
         decisions = {canonical(row["source"]): row for row in record.get("ingredient_decisions") or []}
         decisions.update({canonical(row["source"]): row for row in recorded["decisions"]})
-        current, _ = exact_menu_requirements(mp.shopping_menu(menu), ingredient_decisions=list(decisions.values()))
+        current, _ = exact_menu_requirements(mp.shopping_menu(menu, state=state), ingredient_decisions=list(decisions.values()))
         def scope(row):
             return [row.get(k) for k in ("item", "quantity", "unit", "sources")]
         old = {r["requirement_id"]: scope(r) for r in (record.get("snapshot") or {}).get("requirements", [])}
@@ -3806,6 +3807,7 @@ class PlanningOperations:
                 and canonical(snapshot["menu"].get("planner_selection")) == canonical(binding.get("planner_handoff"))):
             reference = self._cart_menu_ref(snapshot["menu"])
         from shopping_lists import effective_ingredient_decisions
+        menu = mp.with_current_stock(menu, snapshot)
         ingredient_decisions, decisions_digest = effective_ingredient_decisions(
             snapshot, menu, ingredient_decisions, reference=reference,
         )
@@ -4178,27 +4180,16 @@ class PlanningOperations:
         if request.get("planner_ref") is not None and request.get("planner_input") is not None:
             raise HouseholdError("planner_ref replaces planner_input for product preparation")
         if action == "record_ingredients":
-            binding, menu, reference = self._product_binding(menu_ref=request.get("menu_ref"))
+            from shopping_lists import save_ingredient_decisions
+            _, _, reference = self._product_binding(menu_ref=request.get("menu_ref"))
             decisions = request.get("ingredient_decisions")
             if not isinstance(decisions, list) or not decisions:
                 raise HouseholdError("record_ingredients requires the user's explicit ingredient decisions")
-            # Validate the exact source positions against this frozen menu, without
-            # requiring a provider connection or a complete shopping plan.
-            exact_menu_requirements(mp.shopping_menu(menu), ingredient_decisions=decisions)
             with self.store.locked() as state:
                 if self._cart_menu_ref(state.get("menu")) != reference:
                     raise HouseholdError("menu changed before recording ingredients")
-                if state.get("pending_checkout") or state.get("order_change"):
-                    raise HouseholdError("finish the existing checkout before changing menu shopping requirements")
-                previous = state.get("menu_ingredient_decisions") or {}
-                merged = {canonical(d["source"]): d for d in previous.get("decisions", [])} if previous.get("menu_ref") == reference else {}
-                merged.update({canonical(d["source"]): deepcopy(d) for d in decisions})
-                updated = {"menu_ref": deepcopy(reference), "decisions": list(merged.values())}
-                if updated != previous:
-                    state["menu_ingredient_decisions"] = updated
-                    state.pop("product_plan_completion", None)
-                    self._clear_persisted_product_plan(state.get("cart_plan"))
-            return {"recorded": True, "menu_ref": reference, "ingredient_decisions": list(merged.values()),
+                answers = save_ingredient_decisions(self, state, decisions)
+            return {"recorded": True, "menu_ref": reference, "ingredient_decisions": answers,
                     "cart_changed": False, "next": "Use these recorded ingredients for this menu; prepare/apply its updated products for an authorized shop."}
         timeout = (self.products_apply_budget_seconds if action == "apply" else
                    self.products_prepare_budget_seconds if action == "prepare" else PRODUCT_OPERATION_TIMEOUT)
@@ -6289,6 +6280,7 @@ class PlanningOperations:
             plan["approved_cart_digest"] = self._cart_digest(after) if approved else None
             plan["product_names"].update(names)
             plan["updated_at"] = self._now().isoformat()
+        remove_empty_cart_entries(plan)
         state.pop("product_plan_completion", None)
 
     @staticmethod

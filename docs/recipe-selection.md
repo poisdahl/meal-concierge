@@ -287,13 +287,20 @@ rounding. Unknown quantity, incompatible unit or a distinct ingredient name
 leaves the purchase unchanged. The returned requirements show gross quantity
 and confirmed pantry quantity; the plan retains the original stock assertions.
 
-Later source-position `ingredient_decisions` replace the request stock for that
-entire ingredient, including `include` as an explicit buy choice. They never
-add a second pool to the planning input. Allocate a newly confirmed total once
-across those positions. Repeated preparation is deterministic and has no stock
-side effects. Replanning takes the new request's stock assertion for its whole
+Later `ingredient_decisions` apply to their source positions. An explicit
+`include` buys that position. Pantry amounts allocated to answered positions
+reduce the same stock pool before it covers unanswered needs. Mass, volume
+and counts stay separate even when two names refer to the same ingredient.
+Repeated preparation has no stock side effects.
+
+Adding or editing slots carries the remaining stock into the next revision.
+For example, cooking the first 400 g dish leaves 100 g of the original 500 g
+for a second dish requiring 400 g. The list still needs 300 g. An elapsed
+preparation with no known outcome or a changed batch size can require a fresh
+stock answer. Replanning takes the new request's stock assertion for its whole
 remaining menu, including carried future meals; omission does not reuse old
 stock after possible cooking. The earlier menu/history stays unchanged.
+
 ## Supplemental web discovery
 
 The host can add at most eight assessed full-recipe discovery references using

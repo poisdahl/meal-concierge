@@ -1,0 +1,44 @@
+# Checkout and recovery decisions
+
+The managed service owns one household journal. The browser operation lock
+serializes work in the merchant session. The state lock protects a shorter
+read, comparison and durable write. An observation made while the state lock
+is released can be stale by the time it is used. Compare the current journal
+again before claiming a write. Keep merchant calls outside that state lock.
+
+## Managed checkout
+
+| Entry point in `order_operations.py` | Evidence and durable transition | What may happen next |
+| --- | --- | --- |
+| `_checkout_confirm` | Check the supplied occurrence and confirmation against the pending or completed purchase. Under the browser lock, compare the frozen review, cart plan, payment preference and applicable scheduler and calendar constraints under the state lock. Claim `clicking` before submission. | The provider rechecks the exact review. The callback checks current cart and delivery on Oda and Mathem. MENY verifies the checkout in its own browser session. |
+| `_supersede_cancellation_review` | During the claim, close only a verified independent cancellation preview as `not_dispatched` and retain its original target and result. Legacy reconciliation can do the same for an already dispatched checkout. | A bound cancellation, an attempted cancellation or an unrecognized record still requires resolution. A replay with a different target fails. |
+| Provider callbacks | Record payment or authentication context against the claimed attempt. Retain the Vipps gateway and record the request attempt before requesting the phone notification. | A failed read after dispatch leaves the journal available for reconciliation. A proven pre-dispatch stop can take the provider's existing release path. |
+| `_checkout_reconcile_unlocked` | Recheck the exact merchant identity, order contents and fulfillment evidence. Compare the journal under the state lock before finalizing. | A confirmed receipt closes the attempt and protects the result against replay. A stale payment page, ambiguous match or lost reply alone cannot establish success or failure. |
+| `_checkout_recovery_prepare_unlocked` | For an identified new order, inspect the same order, account, goods, delivery and amounts. Keep the preceding dispatch when replacing a review. | A new review requires its own confirmation. Discarding an unused recovery review restores the previous attempt. |
+| `_checkout_recovery_confirm` | Under the browser lock, check the review, diet, target and dispatch eligibility. Check retained Oda payment evidence before entering the provider submission. The provider callback repeats the local guard under the state lock and commits the dispatch claim. | Do not navigate to a payment tab inside the callback. The provider must retain the reviewed submission page through the click. |
+
+## Oda new-order replacement
+
+| Evidence | Decision |
+| --- | --- |
+| A retained Vipps request currently reads as sent | Block replacement by card or Vipps. Reconcile the retained attempt. |
+| Native acceptance, a paid closure or an exact owner completion report | Retain the evidence across restart. Check archived attempts tied to the original confirmation and the same order, including after an intervening failure. Block replacement even if the tab disappears. Verify the order separately. |
+| Historical sent marker, fresh observation unknown | Preserve the ambiguous attempt. Only the existing exact same-order merchant checks can permit a new review and an authorized confirmation. |
+| A local timer elapsed or an old journal says expired without matching provider evidence | Recheck the payment. Elapsed time cannot prove closure. |
+
+This table covers the managed new-order path. Additions, delivery changes,
+MENY retries, native host dispatch and manual checkout have distinct merchant
+evidence and recovery rules. Keep their dispatch mechanisms separate. Share
+decisions only where the inputs and consequences match.
+
+## Verification boundaries
+
+Exercise a successful transition, lost response, restart, replay and changed
+target. Assert the number of provider calls and the stored journal as well
+as the reply. Start with `tests/test_checkout_cancellation_boundaries.py`,
+`tests/test_payment_recovery.py` and `tests/test_payment_switch.py`.
+These synthetic tests model the adapters. They cannot establish the live
+merchant's settlement timing or eliminate a change after the last observation.
+
+For the incremental extraction plan see
+[checkout transition extraction](proposals/checkout-transition-extraction.md).

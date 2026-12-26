@@ -216,6 +216,17 @@ delivery; the browser independently checks the original account/address and fee
 rows. An unpaid tracking status alone does not prove a terminal payment failure.
 A missing or inconsistent merchant retry review stops preparation.
 
+For an Oda new order the service checks retained Vipps requests before
+preparing a replacement and again before entering payment submission. A
+currently active request, observed approval or exact owner completion report
+blocks both another Vipps request and a card replacement. Reconcile the
+original order when `payment_replacement_blocked=true`. Approval alone cannot
+confirm the order. A native acceptance or completion report survives loss of
+the payment tab and restart. A historical sent marker followed by an unknown
+observation can still lead to a fresh review of the same verified payable
+order. Unknown never proves that the previous payment failed.
+See the [checkout transition map](checkout-transitions.md).
+
 Oda's tracking result can temporarily conflict with its exact order page. When
 the owner identifies the exact order as `Betaling påbegynt`, pass that `order_id` only
 with `action="prepare", recovery=true`, the original `confirmation_id`, and
@@ -399,6 +410,14 @@ basics are not stock until accepted with `profile review_pantry`. That action
 records the answered review date. Product prepare/get surfaces the next review;
 a due check is a conversation prompt, never a purchase instruction.
 
+`profile.update` and `setup.apply` replace supplied dietary lists. Keep all
+existing restrictions when adding an item. To intentionally remove or change
+an allergy, sensitivity, ambiguous allergy or sensitivity, or never-buy rule,
+send `expected_diet_restrictions` alongside the changes. Copy both complete
+current lists into its `rules` and `allergies_or_sensitivities` fields. A
+stale expectation requires reading the current profile again. An explicit
+profile reset still requires explicit paths.
+
 Oda and MENY households start with the local bank and Oda/MENY switches enabled.
 Mathem households start with the local bank and Mathem enabled. Discovery uses
 only the selected store. A household without a store can use its local bank,
@@ -411,20 +430,22 @@ Change a managed service's confirmation policy in its private config and restart
 
 ## General and retailer-tailored shopping lists
 
-`meal_concierge_shopping_list` exposes `get`, `update`, `refresh` and `match`.
+`meal_concierge_shopping_list` exposes `get`, `update`, `refresh`, `record_stock` and `match`.
 `get` is a local read, including in `provider=none` mode. It derives the current
 menu's requirements using the same portion/batch and recorded-pantry calculation
 as product preparation. It preserves unresolved ingredients, without guessing
 quantities. Pages contain at most 20 rows (`offset`, `limit`) and printable text.
 
-Mutations and matching require the current `list_ref`. `extra_items` replaces
+Updates, refresh and matching require the current `list_ref`. `extra_items` replaces
 personal additions with `{id, item, quantity?, unit?}` records; use the returned
 `extra_id` as the input `id` when preserving an addition. `checked_items` maps
 returned row `id`s to booleans. `refresh` acknowledges menu changes without
 removing extras. Checks persist across restarts and explicit replanning, reopen
 when required quantities change, and reset for a new independent menu. They do
 not subtract stock, modify product plans or change carts. Record pantry facts
-with `products.record_ingredients`.
+with `record_stock` using the current `stock_ref` and `stock_answers`, or with
+`products.record_ingredients` using the exact menu and source positions.
+Both paths check the combined limit of 512 decisions before saving.
 
 Explicit `match` uses the existing guarded `products.prepare` with the saved
 menu and `include_recurring=false`. It returns bounded `product_result`; read
@@ -2505,8 +2526,10 @@ for quantity handling, whole-menu allocation and replanning.
 
 Product preparation subtracts compatible quantified request stock once before
 package rounding. Unknown amounts or incompatible units leave purchase needs
-unchanged. Later `ingredient_decisions` replace that ingredient's request stock
-for the entire menu; do not pass the same stock as another independent amount.
+unchanged. Each later `ingredient_decisions` entry applies to its source
+position. The remaining compatible stock can cover unanswered positions
+once, after deducting any allocated pantry amount. Edits carry forward the
+balance after recorded cooking. Review uncertain consumption before shopping.
 No inventory, cart or cooked-history mutation accompanies planning.
 
 Weekly shop continuity, equipment, compact dietary review and one-plan batch

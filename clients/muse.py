@@ -54,6 +54,8 @@ PROTECTED_ALLOWED = {**ALLOWED,
 NATIVE_BROWSER_GUIDANCE = ("Muse's protected Oda connection and opted-in native browser support manual new "
     "saved-card checkout and cancellation of this household's confirmed checkout orders. "
     "Native task receipts, fresh reviews and provider/device approval remain required. "
+    "Follow review_findings pages, then pass only reviewed dietary_review IDs or the final "
+    "dietary_review_digest with confirm. Replace items with known conflicts. "
     "Order edits, payment retry/switching, weekly checkout, email and scheduling are unavailable.")
 NATIVE_READ_GUIDANCE = ("Muse native browser read mode supports current catalog, cart, address and bounded order-history observations "
     "from the existing cloud profile, plus local recipes and menu planning. Missing page facts remain unknown. "
@@ -87,6 +89,10 @@ def guard_native_browser(request, state):
     if operation == "checkout":
         allowed = {"operation", "action", "checkout_payment", "identity_review"} if action == "prepare" else {
             "operation", "action", "confirmation_id"}
+        if action == "confirm":
+            allowed.update({"dietary_review", "dietary_review_digest"})
+        elif action == "review_findings":
+            allowed.update({"offset", "limit", "review_cursor"})
         if set(request) - (allowed | {"contract"}):
             raise HouseholdError("Muse native checkout requires a manual new-order request")
         if state.get("order_change"):
@@ -392,7 +398,7 @@ class ProtectedMuseApplication(MuseApplication):
             raise HouseholdError("Muse cart restoration requires a freshly reviewed products.apply request")
         operation, action = request.get("operation"), request.get("action")
         native = (self.browser is not None and (
-            operation == "checkout" and isinstance(action, str) and action in {"prepare", "confirm", "reconcile"}
+            operation == "checkout" and isinstance(action, str) and action in {"prepare", "review_findings", "confirm", "reconcile"}
             or operation == "orders" and isinstance(action, str) and action in {"cancel_prepare", "cancel_confirm", "cancel_reconcile"}))
         if (not isinstance(operation, str) or action is not None and not isinstance(action, str)
                 or not native and (operation not in PROTECTED_ALLOWED or action not in PROTECTED_ALLOWED[operation])):

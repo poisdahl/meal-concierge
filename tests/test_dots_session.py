@@ -3350,6 +3350,11 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         self.assertIsNone(self.state()["pending_checkout"])
         self.assertEqual((live["merchant_clicks"], live["phone_clicks"]), (1, 0))
 
+    @staticmethod
+    def checkout_timing_quote(reservation=6900):
+        return {"reservation_ore": reservation, "items": {
+            "Synthetic oats": {"product_id": PRODUCT, "identity": "Synthetic oats", "quantity": 1, "unit_price_ore": 2000}}}
+
     def test_native_meny_checkout_cannot_submit_from_an_old_observation(self):
         from unittest.mock import Mock, patch
 
@@ -3357,14 +3362,16 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         from core import HouseholdError
 
         now = datetime.now(timezone.utc)
-        quote = {"reservation_ore": 6900}
+        quote = self.checkout_timing_quote()
+        store = Mock()
+        store.read.return_value = self.state()
         record = {"status": "checkout_review", "checkout_id": "synthetic-checkout", "review_digest": "approved-digest",
                   "expires_at": (now + timedelta(minutes=5)).isoformat(), "tab": self.binding["tab_id"], "quote": quote}
         review = {"quote": quote, "hold_expires_at": record["expires_at"], "observed_at": now - timedelta(seconds=80)}
         host = Mock(config={"browser_binding": self.binding})
         with (patch.object(checkout, "history", return_value=[]), patch.object(checkout.handoff, "checkout", return_value=review),
               self.assertRaisesRegex(HouseholdError, "observation expired before submission")):
-            checkout.submit(host, None, record, {"review_digest": "approved-digest", "approved_reservation_ore": 6900})
+            checkout.submit(host, store, record, {"review_digest": "approved-digest", "approved_reservation_ore": 6900})
         host.dispatch_payment.assert_not_called()
 
     def test_native_checkout_cart_read_can_finish_after_a_minute_within_its_original_deadline(self):
@@ -3544,9 +3551,9 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         request = {"operation": "checkout", "action": "submit_native", "review_digest": "approved",
                    "approved_reservation_ore": 6900}
         record = {"status": "checkout_review", "checkout_id": "synthetic-checkout", "review_digest": "approved",
-                  "quote": {"reservation_ore": 6900}, "tab": self.binding["tab_id"], "hold_expires_at": hold.isoformat()}
+                  "quote": self.checkout_timing_quote(), "tab": self.binding["tab_id"], "hold_expires_at": hold.isoformat()}
         store = Mock()
-        store.read.return_value = {"native_config_sha256": session.dots.digest(session.dots.encoded(self.config))}
+        store.read.return_value = {**self.state(), "native_config_sha256": session.dots.digest(session.dots.encoded(self.config))}
         cases = ((200, 180, 7000, "checkout changed"), (65, 180, 6900, "lifetime changed"),
                  (200, 74, 6900, "observation expired before submission"), (200, 76, 6900, None))
         for remaining, approval_seconds, reservation, error in cases:
@@ -3555,7 +3562,7 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
                 frames = []
                 approval_expires = start + timedelta(seconds=approval_seconds)
                 record["expires_at"] = approval_expires.isoformat()
-                review = {"quote": {"reservation_ore": reservation}, "hold_expires_at": hold.isoformat(), "observed_at": observed}
+                review = {"quote": self.checkout_timing_quote(reservation), "hold_expires_at": hold.isoformat(), "observed_at": observed}
 
                 def reply(deadline):
                     nonlocal elapsed
@@ -3601,7 +3608,9 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
         from core import HouseholdError
 
         now = datetime.now(timezone.utc)
-        quote = {"reservation_ore": 6900}
+        quote = self.checkout_timing_quote()
+        store = Mock()
+        store.read.return_value = self.state()
         hold = now + timedelta(seconds=60)
         record = {"status": "checkout_review", "checkout_id": "synthetic-checkout", "review_digest": "approved-digest",
                   "expires_at": hold.isoformat(), "hold_expires_at": hold.isoformat(),
@@ -3613,10 +3622,10 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
                                               "checkout_id": record["checkout_id"]}
         with patch.object(checkout, "history", return_value=[]), patch.object(checkout.handoff, "checkout", return_value=review):
             with self.assertRaisesRegex(HouseholdError, "leaves too little time to start Vipps"):
-                checkout.submit(host, None, record, request)
+                checkout.submit(host, store, record, request)
             host.dispatch_payment.assert_not_called()
             review["hold_expires_at"] = (hold + timedelta(minutes=1)).isoformat()
-            checkout.submit(host, None, record, request)
+            checkout.submit(host, store, record, request)
         self.assertEqual(host.dispatch_payment.call_args.args[-1], hold - timedelta(seconds=45))
         self.assertEqual(host.dispatch_payment.call_args.kwargs["payment_expires"], hold)
 
@@ -3654,7 +3663,7 @@ runpy.run_path({str(SOURCE / 'clients/dots_session.py')!r}, run_name='__main__')
                     record.update(status="edit_review", edit_id=attempt, reduction={"quantity": 0})
                     order_fence = session.dots_meny_edit.order_fence(record)
                 else:
-                    record.update(status="checkout_review", checkout_id=attempt)
+                    record.update(status="checkout_review", checkout_id=attempt, quote=self.checkout_timing_quote())
                 if stage == "phone":
                     record.update(status=pending_status, merchant={"call_id": str(uuid.uuid4()), "ending": "dispatched"})
                     original_guard = pending_guard
