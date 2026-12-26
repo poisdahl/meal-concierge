@@ -294,7 +294,8 @@ def first_store_state(state: Mapping[str, Any], provider: str) -> dict[str, Any]
         raise HouseholdError("first store connection requires current no-store state")
     if any(state.get(key) for key in (
         "cart_plan", "pending_checkout", "pending_cart_change", "pending_cancellation", "order_change",
-        "delivery_selection", "order_snapshots", "order_snapshot_providers", "protected_results", "protected_requests",
+        "delivery_selection", "pending_delivery_selection", "last_delivery_receipt", "delivery_receipts",
+        "order_snapshots", "order_snapshot_providers", "protected_results", "protected_requests",
         "product_favorites", "recurring_items", "email_jobs",
     )):
         raise HouseholdError("no-store state contains store-bound history; first connection cannot reinterpret it")

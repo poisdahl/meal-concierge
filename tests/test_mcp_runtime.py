@@ -294,10 +294,15 @@ async def sdk_checks(root, process):
             else:
                 assert tool.output_schema["type"] == "object"
         schemas = {t.name: t.input_schema for t in discovered.tools}
+        delivery = schemas["meal_concierge_delivery"]["properties"]
+        assert {"reconcile", "accept_current"} <= set(delivery["action"]["enum"])
+        assert {"operation_id", "current_digest", "current_delivery_date"} <= delivery.keys()
         assert schemas["meal_concierge_checkout"]["properties"]["recovery"]["type"] == "boolean"
         assert "checkout_payment" in schemas["meal_concierge_checkout"]["properties"]
         assert "switch_payment" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
         assert "retire_attempt" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
+        assert "review_retirement" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
+        assert "retirement_review_digest" in schemas["meal_concierge_checkout"]["properties"]
         assert "review_findings" in schemas["meal_concierge_checkout"]["properties"]["action"]["enum"]
         assert {"review_cursor", "meny_retry_authorized"} <= schemas["meal_concierge_checkout"]["properties"].keys()
         assert {"expected_checkout_digest", "owner_authorization"} <= schemas["meal_concierge_checkout"]["properties"].keys()

@@ -64,6 +64,8 @@ ODA_FIXTURE_NOW = datetime(2026, 9, 3, 13, 5, tzinfo=timezone.utc)
 
 
 class FakeOda:
+    delivery_address = "Eksempelveien 1"
+
     def __init__(self):
         self.calls = []
         self.cart = {
@@ -105,6 +107,9 @@ class FakeOda:
         self.calls.append((tool, deepcopy(arguments)))
         if tool == "get_cart":
             return deepcopy(self.cart)
+        if tool == "get_delivery_addresses":
+            address = self.cart.get("deliveryAddress") or self.delivery_address
+            return {"result": [{"id": 7, "isSelected": True, "address": address}]}
         if tool == "manipulate_cart":
             return deepcopy(self.cart)
         if tool == "get_orders":
@@ -131,6 +136,8 @@ class FakeOda:
             for slot in self.delivery_slots["slots"]:
                 slot["selected"] = slot["provider_slot_id"] == wanted
             reference = selected[0]["slot_ref"]
+            if "is_unattended_delivery" in arguments:
+                self.cart["isUnattendedDelivery"] = arguments["is_unattended_delivery"]
             start = datetime.fromisoformat(selected[0]["start_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/Oslo"))
             end = datetime.fromisoformat(selected[0]["end_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/Oslo"))
             month = ("jan", "feb", "mar", "apr", "mai", "jun", "jul", "aug", "sep", "okt", "nov", "des")[start.month - 1]
@@ -164,7 +171,7 @@ class FakeBrowser:
         self.vipps_phone_number = "90000000"
 
     def read_order_binding(self, order_id, order, *, expected_binding=None, deadline=None):
-        binding = {"account_reference_digest": "a" * 64, "receipt_address": self.receipt_address}
+        binding = {"account_reference_digest": hashlib.sha256(b"7").hexdigest(), "receipt_address": self.receipt_address}
         if expected_binding is not None and binding != expected_binding:
             raise HouseholdError("original order account changed")
         return binding
@@ -10487,7 +10494,8 @@ class FlowTests(unittest.TestCase):
                 result = original(tool, arguments, **kwargs)
                 if tool == "select_delivery_slot" and failure == "reply":
                     raise HouseholdError("selection reply lost")
-                if tool == "get_cart" and failure == "readback":
+                if tool == "get_cart" and failure == "readback" and any(
+                        name == "select_delivery_slot" for name, _ in self.oda.calls):
                     raise RetailPreDispatchError("cart read unavailable")
                 return result
 
@@ -10495,11 +10503,18 @@ class FlowTests(unittest.TestCase):
             with self.subTest(failure=failure), mock.patch.object(self.oda, "call", side_effect=select):
                 with self.assertRaises(HouseholdError) as caught:
                     self.app.handle({"operation": "delivery", "action": "select",
-                                     "slot_ref": "oda:2026-09-12:77"})
+                                     "slot_ref": "oda:2026-09-12:77", "operation_id": failure})
                 self.assertEqual(getattr(caught.exception, "outcome_unknown", False), failure != "before")
                 self.assertEqual(self.oda.cart["delivery"]["slot_id"], 70 if failure == "before" else 77)
                 self.assertEqual(sum(tool == "select_delivery_slot" for tool, _ in self.oda.calls),
                                  int(failure != "before"))
+            pending = self.store.read().get("pending_delivery_selection")
+            self.assertEqual(bool(pending), failure != "before")
+            if pending:
+                result = self.app.handle({"operation": "delivery", "action": "reconcile",
+                                          "operation_id": pending["operation_id"]})
+                self.assertTrue(result["target_observed"])
+                self.assertEqual(sum(tool == "select_delivery_slot" for tool, _ in self.oda.calls), 1)
 
     def test_one_off_oda_options_read_through_tomorrow_then_expand_only_as_needed(self):
         instant = datetime(2026, 9, 4, 7, tzinfo=timezone.utc)
@@ -12002,6 +12017,7 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(oda_order_matches_addition(before, after, additions))
 
     def test_oda_delivery_change_is_staged_and_reconciled_on_the_same_order(self):
+        self.app._now = lambda: ODA_FIXTURE_NOW
         self.oda.orders = [{
             "orderNumber": "test-oda-order",
             "grossAmount": 100.0,
@@ -12015,7 +12031,7 @@ class FlowTests(unittest.TestCase):
         selected = self.app.handle({"operation": "delivery", "action": "select", "slot_ref": "oda:2026-09-12:77"})
         self.assertEqual(selected["staged_for_order"], "test-oda-order")
         self.assertIn(("get_delivery_slots", {"delivery_date": "2026-09-12"}), self.oda.calls)
-        self.assertIn(("select_delivery_slot", {"delivery_slot_id": 77}), self.oda.calls)
+        self.assertIn(("select_delivery_slot", {"delivery_slot_id": 77, "delivery_address_id": 7}), self.oda.calls)
         prepared = self.app.handle({"operation": "checkout", "action": "prepare"})
         self.assertEqual(prepared["order_change"], {"order_id": "test-oda-order", "kind": "delivery"})
         result = self.app.handle({"operation": "checkout", "action": "confirm", "confirmation_id": prepared["confirmation_id"]})
@@ -12027,6 +12043,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(len(self.oda.orders), 1)
 
     def test_oda_delivery_change_rejects_an_unexpected_post_submit_total(self):
+        self.app._now = lambda: ODA_FIXTURE_NOW
         self.oda.orders = [{
             "orderNumber": "test-oda-order", "grossAmount": 100.0, "deliveryDate": "2026-09-05",
             "deliverySlotDisplay": "Lør 5. sep 09:00 - 12:00",
@@ -12049,6 +12066,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.store.read()["pending_checkout"]["status"], "uncertain")
 
     def test_oda_delivery_change_rejects_concurrent_product_change(self):
+        self.app._now = lambda: ODA_FIXTURE_NOW
         self.oda.orders = [{
             "orderNumber": "test-oda-order", "grossAmount": 100.0, "deliveryDate": "2026-09-05",
             "deliverySlotDisplay": "Lør 5. sep 09:00 - 12:00",
@@ -12071,6 +12089,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.store.read()["pending_checkout"]["status"], "uncertain")
 
     def test_oda_delivery_change_rejects_wrong_provider_date(self):
+        self.app._now = lambda: ODA_FIXTURE_NOW
         self.oda.orders = [{
             "orderNumber": "test-oda-order", "grossAmount": 100.0, "deliveryDate": "2026-09-05",
             "deliverySlotDisplay": "Lør 5. sep 09:00 - 12:00", "deliveryAddressId": 7,
@@ -12092,6 +12111,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.store.read()["pending_checkout"]["status"], "uncertain")
 
     def test_oda_delivery_change_rejects_changed_address(self):
+        self.app._now = lambda: ODA_FIXTURE_NOW
         self.oda.orders = [{
             "orderNumber": "test-oda-order", "grossAmount": 100.0, "deliveryDate": "2026-09-05",
             "deliverySlotDisplay": "Lør 5. sep 09:00 - 12:00", "deliveryAddressId": 7,
@@ -12113,6 +12133,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.store.read()["pending_checkout"]["status"], "uncertain")
 
     def test_oda_delivery_confirmation_is_rejected_after_a_newer_slot_selection(self):
+        self.app._now = lambda: ODA_FIXTURE_NOW
         self.oda.orders = [{
             "orderNumber": "test-oda-order", "grossAmount": 100.0, "deliveryDate": "2026-09-05",
             "deliverySlotDisplay": "Lør 5. sep 09:00 - 12:00",
@@ -13630,6 +13651,7 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(self.store.read()["delivery_selection"])
 
     def test_explicit_selection_is_not_replaced_by_scheduled_cheapest(self):
+        self.app._now = lambda: ODA_FIXTURE_NOW
         self.app.handle({"operation": "delivery", "action": "select", "slot_ref": "oda:2026-09-05:70"})
         self.app.handle({"operation": "schedule", "action": "update", "changes": {
             "enabled": True, "maximum_total": 100.0, "auto_checkout": True,
@@ -13645,6 +13667,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(sum(tool == "select_delivery_slot" for tool, _arguments in self.oda.calls), calls_before)
 
     def test_explicit_oda_selection_rejects_same_id_with_different_cart_window(self):
+        self.app._now = lambda: ODA_FIXTURE_NOW
         original_call = self.oda.call
 
         def mismatched_cart_window(tool, arguments, **kwargs):
@@ -13878,6 +13901,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.browser.checkout_clicks, 0)
 
     def test_delivery_provenance_does_not_cross_cart_identity(self):
+        self.app._now = lambda: ODA_FIXTURE_NOW
         self.oda.cart["id"] = "cart-a"
         self.app.handle({"operation": "delivery", "action": "select", "slot_ref": "oda:2026-09-05:70"})
         self.assertEqual(self.store.read()["delivery_selection"]["scope"]["cart_id"], "cart-a")
@@ -14149,7 +14173,7 @@ class DeliveryPriceAuthorizationTests(unittest.TestCase):
             store = StateStore(Path(directory), {**CONFIG, 'provider': provider, 'confirmation_policy': policy,
                                                   **({'checkout_payment': {'method': payment_method}} if payment_method else {})})
             app = Application(store, shop, browser)
-            app._now = lambda: ODA_FIXTURE_NOW
+            app._now = lambda: ODA_FIXTURE_NOW.replace(hour=5)
             app.handle({'operation': 'setup', 'action': 'apply', 'keep_current': True})
             app.handle({'operation': 'orders', 'action': 'change_begin', 'order_id': order['orderNumber'], 'delivery_only': delivery_only})
             selection = {'operation': 'delivery', 'action': 'select', 'slot_ref': provider + ':2026-09-12:77'}

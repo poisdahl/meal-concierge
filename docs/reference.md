@@ -657,6 +657,36 @@ from date/start/end and a live click requires exactly one semantic match. This
 keeps the identity stable when price wording changes. Local selection provenance
 is only an observation and is checked against a fresh provider read.
 
+For a manual selection through the managed service, pass a unique
+`operation_id` with `delivery select`. Reuse it only for the identical
+selection. A completed request returns its historical receipt on replay.
+Older callers that omit the ID receive a generated one. An identical
+unkeyed retry returns the latest matching receipt only if no other manual
+selection has completed since. A deliberate renewal needs a new ID.
+
+The service records the intended window, price, cart and order context
+before calling the store. If dispatch is uncertain, the claim survives
+restart and blocks conflicting writes. Read the original ID from the
+status workflow and call `delivery reconcile` with that ID. This only reads
+the store. For Oda and Mathem, include `current_delivery_date` if the
+reservation moved to another date. An exact readback can stage the original
+change for review. Only the original window can retain a price limit.
+
+If the current reservation differs, is positively absent, or has passed
+its booking cutoff, show the current evidence to the owner. Only after
+explicit acceptance, call `delivery accept_current` with the same
+`operation_id`, `current_delivery_date` if used, and returned
+`current_digest`. This rereads the store and closes the local claim
+without changing a merchant order or authorizing a different price.
+Ambiguous evidence, a changed cart or an address mismatch leaves the claim
+pending. Scheduled selections and native clients use their own recovery.
+Managed Oda and Mathem pin the verified address ID before dispatch. A
+full selected window can serve as evidence of a hold, never as a fresh
+booking option. Managed MENY exposes the cart and pickup or delivery
+window without independent address or hold expiry evidence. It rejects
+address and unattended overrides. A missing or contradictory selection
+marker is insufficient to establish a successful reservation.
+
 `schedule.delivery.strategy` is `keep_selected` or `cheapest`. Hard
 weekday/date and latest-end limits are applied before price. Cheapest requires
 every eligible candidate to have an exact price, then ranks by price, end
@@ -778,6 +808,15 @@ merchant history. It compares the saved checkout again under the state lock
 before changing the journal. The selector in `payment_attempts.py` makes
 no provider calls. A matching receipt, ambiguous history or an unelapsed
 deadline prevents release.
+
+Managed MENY also checks for plausible duplicates before and after a
+release. A new order in the same window can have entirely substituted
+goods. A same-day order with overlapping goods can have a different price
+or window. These observations block a replacement even with an explicit
+retry request. `possible_order_ids` identifies warnings only. An incomplete
+detail read stays unresolved until that same order can be checked. A
+missing entry on a later page cannot erase the warning. Inspect the
+original receipt and payment before taking further action.
 
 | Observation | Journal and next step |
 |---|---|
@@ -2455,19 +2494,33 @@ candidate discovery so it cannot make a legitimate order ambiguous; ambiguity
 among non-abandoned entries remains blocking. Scheduled attempts, fulfillment
 states and any recorded dispatch remain ineligible.
 
-For an explicit owner instruction, an operator may use
+For the current interactive Oda new-order attempt, use
+`checkout(action="review_retirement", confirmation_id=...)` with the current
+confirmation, including the recovery confirmation if present. This reads
+merchant evidence without modifying the journal. Missing, conflicting or
+ambiguous evidence leaves the attempt open. Never replace an order on
+the basis of its absence. A review needs one new **delivered** receipt,
+the original account, address, date, window and NOK currency.
+
+Show the owner the identity evidence, total difference in øre, changed
+goods and reported line prices. Line prices can use different units.
+A unique matching candidate cannot prove which attempt paid. For changed
+goods, only an order ID previously bound by the Oda checkout response or
+an exact reconciliation qualifies. An operator-supplied ID, a retry page
+or a later match by window alone is insufficient. A normal Vipps dispatch
+may have no prior order ID. Preserve that attempt if its goods differ.
+
+Only after explicit instruction to close that exact local attempt, use
 `checkout(action="retire_attempt", confirmation_id=..., order_id=...,
-expected_checkout_digest=..., owner_authorization=...)` to retire only the
-current interactive Oda new-order attempt. The digest is SHA-256 of
-`service_common.canonical(pending_checkout)`; authorization records
-`source="explicit_owner_instruction"`, the message `reference`, and its
-`instruction`. Read-only inspection must bind one post-baseline **delivered**
-order to the original goods, quantities, currency, delivery and account/address.
-Any difference between the original and observed totals is retained as evidence;
-it does not establish payment or merchant cancellation. `retired_locally=true`
+expected_checkout_digest=..., retirement_review_digest=..., owner_authorization=...)`.
+Copy both digests from the review. Authorization records
+`source="explicit_owner_instruction"`, the message `reference` and its
+`instruction`. New dispositions require a fresh matching receipt and
+unchanged journal, even if the goods and total match. Old completed
+requests still replay with their original arguments. `retired_locally=true`
 archives the full sent-payment journal and clears the pending checkout while
 preserving the menu, cart and preferences. Original/recovery confirmations and
-bound submit keys replay that disposition; the order ID stays excluded from
+bound submit keys replay that disposition. The order ID stays excluded from
 future recovery. No payment, provider write or purchase follow-up is performed,
 and charge, authorization release and refund remain unknown. This is an exact
 owner-directed local disposition, never an automatic stale-payment rule.

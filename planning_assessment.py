@@ -93,7 +93,11 @@ def workflow_status(state, *, now=None):
     active_checkout_status = pending.get("status", "confirmed" if order_id else "not_started")
     jobs = [j for j in state.get("email_jobs", []) if j.get("order_id") == order_id and j.get("provider") == state["provider"]] if order_id else []
     next_action = {"operation": "menu", "action": "plan", "reason": "Prepare a menu."}
-    if state.get("pending_cart_change"):
+    if state.get("pending_delivery_selection"):
+        next_action = {"operation": "delivery", "action": "reconcile",
+                       "operation_id": state["pending_delivery_selection"]["operation_id"],
+                       "reason": "Check the current reservation without selecting again."}
+    elif state.get("pending_cart_change"):
         next_action = {"operation": "cart", "action": "reconcile_change", "reason": "Reconcile the original cart without resending it. If it still differs, use cart get. When the cart offers accept_current, show the contents and honor the household’s choice to use them."}
     elif pending:
         child = pending.get("recovery")
@@ -243,7 +247,8 @@ def workflow_status(state, *, now=None):
     continuation = _continuation(next_action, state, menu, bound_cart)
     return {**continuation, "menu": assessment, "cart_status": bound_cart.get("status", "not_prepared"),
             "product_plan": deepcopy(bound_cart.get("product_plan_summary")),
-            "delivery_status": "observed_requires_revalidation" if state.get("delivery_selection") else "not_observed",
+            "delivery_status": ("outcome_unknown" if state.get("pending_delivery_selection") else
+                                "observed_requires_revalidation" if state.get("delivery_selection") else "not_observed"),
             "checkout_status": active_checkout_status,
             "email_status": [j.get("status") for j in jobs], "next_action": next_action}
 
@@ -252,7 +257,7 @@ def _continuation(action, state, menu, cart):
     """Add executable argument shape without inventing input or authorization."""
     operation, name = action['operation'], action['action']
     arguments = {'action': name}
-    for key in ('confirmation_id', 'order_id', 'recovery', 'checkout_payment', 'cart_only', 'weekly', 'provider'):
+    for key in ('confirmation_id', 'order_id', 'operation_id', 'recovery', 'checkout_payment', 'cart_only', 'weekly', 'provider'):
         if action.get(key) is not None:
             arguments[key] = deepcopy(action[key])
     needs = []
@@ -290,7 +295,7 @@ def _continuation(action, state, menu, cart):
     resume = {}
     if menu:
         resume['menu_ref'] = {key: menu[key] for key in ('menu_id', 'revision', 'digest') if key in menu}
-    for key in ('confirmation_id', 'order_id'):
+    for key in ('confirmation_id', 'order_id', 'operation_id'):
         if action.get(key):
             resume[key] = action[key]
     return {'settled': {'menu_saved': bool(menu), 'order_confirmed': bool(menu.get('order_id'))},

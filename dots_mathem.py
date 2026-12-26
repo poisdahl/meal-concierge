@@ -381,6 +381,7 @@ def settings_for(config):
 
 
 class MathemApplication(Application):
+    managed_delivery_selection = False
     host_recipe_page_provider = "mathem"
     connection_guidance = ("Use this Dot's connected official Mathem app in ChatGPT. If authorization is required, "
                            "sign in to Mathem privately through the app using OAuth and enable it for this Dot. "

@@ -1291,6 +1291,7 @@ class MathemShop(existing.FakeOda):
                     self.cart['items'].append(previous)
                 previous['quantity'] += operation['quantity']
             self.cart['items'] = [p for p in self.cart['items'] if p['quantity']]
+            self.cart['count'] = sum(p['quantity'] for p in self.cart['items'])
             self.cart['subtotal'] = sum(p['price'] * p['quantity'] for p in self.cart['items'])
             if self.fail_after_write:
                 raise HouseholdError('Mathem response timed out after dispatch')
@@ -1351,6 +1352,7 @@ class MathemFlowTests(unittest.TestCase):
         self.app = Application(self.store, self.shop, None)
 
     def test_search_cart_delivery_and_manual_checkout(self):
+        self.app._now = lambda: existing.ODA_FIXTURE_NOW
         self.app.handle({'operation': 'setup', 'action': 'apply', 'keep_current': True})
         search = self.app.handle({'operation': 'catalog', 'action': 'products', 'query': 'ägg'})
         self.assertEqual(search['provider'], 'mathem')
@@ -2413,11 +2415,13 @@ class MathemGuardedCheckoutTests(unittest.TestCase):
         self.assertNotIn('select_delivery_slot', [name for name, _ in self.shop.calls])
 
     def test_mathem_delivery_change_lost_response_retains_exact_order_and_year(self):
+        self.app._now = lambda: existing.ODA_FIXTURE_NOW
+        self.shop.delivery_address = 'Exempelvägen 1'
         before = self.order()
         before.update(deliveryDate='2026-09-13', deliverySlotDisplay='Sön 13. sep 09:00 - 12:00')
         self.shop.orders.append(before)
         self.shop.cart = {'items': [], 'subtotal': 0, 'delivery': None}
-        binding = {'account_reference_digest': 'a' * 64, 'receipt_address': 'Exempelvägen 1'}
+        binding = {'account_reference_digest': existing.hashlib.sha256(b'7').hexdigest(), 'receipt_address': 'Exempelvägen 1'}
         self.browser.read_order_binding = mock.Mock(return_value=binding)
         provider_call = self.shop.call
         def relative_cart_label(tool, arguments, **kwargs):
@@ -2466,12 +2470,14 @@ class MathemGuardedCheckoutTests(unittest.TestCase):
         self.assertEqual([name for name, _ in self.shop.calls].count('select_delivery_slot'), 1)
 
     def test_mathem_delivery_selection_freezes_winter_slot_without_reading_today(self):
+        self.app._now = lambda: existing.ODA_FIXTURE_NOW
+        self.shop.delivery_address = 'Exempelvägen 1'
         self.shop.orders.append(self.order())
         self.shop.cart = {'items': [], 'subtotal': 0, 'delivery': None}
         self.shop.slots['deliveryDate'] = '2026-12-31'
         self.shop.slots['slots'][0].update(openDatetime='2026-12-31T06:00:00Z', closeDatetime='2026-12-31T08:00:00Z')
         self.browser.read_order_binding = mock.Mock(return_value={
-            'account_reference_digest': 'a' * 64, 'receipt_address': 'Exempelvägen 1'})
+            'account_reference_digest': existing.hashlib.sha256(b'7').hexdigest(), 'receipt_address': 'Exempelvägen 1'})
         self.app._orders({'action': 'change_begin', 'order_id': '123456', 'delivery_only': True})
         with mock.patch('order_operations.datetime', wraps=datetime) as clock:
             clock.now.side_effect = AssertionError('Frozen slot must not depend on the current date')
