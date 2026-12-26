@@ -68,7 +68,7 @@ ODA_VIPPS_ORDER_BINDING_SOURCES = frozenset({
 
 from payment_attempts import (
     can_discard_expired_review, confirmation_deadline_expired, current_review as checkout_review,
-    meny_retry_decision, payment_approval_recorded, prior_payment_attempts, review_method,
+    attempt_approved, meny_retry_decision, payment_approval_recorded, retained_payment_attempts, review_method,
 )
 
 class OrderOperations:
@@ -4069,10 +4069,17 @@ class OrderOperations:
         return observed
 
     def _retained_vipps_active(self, pending, deadline, *, exclude=None):
-        """Also observe the dispatched payment behind a still-unused recovery review."""
+        """Check prior dispatches even after an intervening review or failed submission."""
         active = False
-        for attempt in prior_payment_attempts(pending):
-            if attempt is exclude or review_method(pending, attempt) != "vipps":
+        records = self.store.read().get("protected_results", {}) if pending.get("unpaid_order_id") else {}
+        for attempt in retained_payment_attempts(pending, records):
+            if attempt is exclude:
+                continue
+            # Older builds could archive completion evidence before the
+            # merchant updated its order. Losing the tab cannot erase it.
+            if attempt_approved(attempt) and not payment_approval_recorded(pending):
+                self._retain_payment_report(pending, attempt, "prior_payment_approval_id")
+            if review_method(pending, attempt) != "vipps":
                 continue
             if not attempt.get("vipps_request_context") or (
                     attempt.get("vipps_request_status") == "expired" and self._vipps_expiry_proven(attempt)):

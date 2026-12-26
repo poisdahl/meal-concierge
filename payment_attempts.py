@@ -21,14 +21,40 @@ def prior_payment_attempts(pending):
     return (child, pending) if child else (pending,)
 
 
+def retained_payment_attempts(pending, records):
+    """An intervening review or failed submission can leave only an archived source."""
+    seen = set()
+    for attempt in prior_payment_attempts(pending):
+        seen.add(attempt.get('confirmation_id'))
+        yield attempt
+    order = pending.get('unpaid_order_id')
+    original = pending.get('confirmation_id')
+    if not order or not original:
+        return
+    for token, record in records.items():
+        if (token in seen or not isinstance(record, Mapping)
+                or record.get('kind') != 'checkout' or record.get('target_id') != order):
+            continue
+        result = record.get('result')
+        attempt = record.get('failed_attempt')
+        if (isinstance(result, Mapping) and isinstance(attempt, Mapping)
+                and result.get('original_confirmation_id') == original
+                and result.get('confirmation_id') == attempt.get('confirmation_id') == token
+                and result.get('order_id') == attempt.get('order_id') == order):
+            yield attempt
+
+
+def attempt_approved(attempt):
+    return bool(attempt.get('owner_vipps_approval_completed_at')
+                or any(((attempt.get(action) or {}).get('closure') or {}).get('status') == 'paid'
+                       for action in ('payment_switch', 'payment_abort')))
+
+
 def payment_approval_recorded(pending):
     """Approval blocks replacement. Only merchant evidence can confirm an order."""
-    return bool(pending.get('vipps_accepted_confirmation_id') or pending.get('owner_payment_report_id') or any(
-        attempt.get('owner_vipps_approval_completed_at')
-        or any(((attempt.get(action) or {}).get('closure') or {}).get('status') == 'paid'
-               for action in ('payment_switch', 'payment_abort'))
-        for attempt in prior_payment_attempts(pending)
-    ))
+    return bool(pending.get('vipps_accepted_confirmation_id') or pending.get('owner_payment_report_id')
+                or pending.get('prior_payment_approval_id')
+                or any(attempt_approved(attempt) for attempt in prior_payment_attempts(pending)))
 
 
 def _confirmation_deadline(attempt):

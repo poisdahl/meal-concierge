@@ -22,7 +22,7 @@ again before claiming a write. Keep merchant calls outside that state lock.
 | Evidence | Decision |
 | --- | --- |
 | A retained Vipps request currently reads as sent | Block replacement by card or Vipps. Reconcile the retained attempt. |
-| Native acceptance, a paid closure or an exact owner completion report | Retain the evidence across restart. Block replacement even if the tab disappears. Verify the order separately. |
+| Native acceptance, a paid closure or an exact owner completion report | Retain the evidence across restart. Check archived attempts tied to the original confirmation and the same order, including after an intervening failure. Block replacement even if the tab disappears. Verify the order separately. |
 | Historical sent marker, fresh observation unknown | Preserve the ambiguous attempt. Only the existing exact same-order merchant checks can permit a new review and an authorized confirmation. |
 | A local timer elapsed or an old journal says expired without matching provider evidence | Recheck the payment. Elapsed time cannot prove closure. |
 

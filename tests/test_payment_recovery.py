@@ -736,6 +736,55 @@ class RecoveryTests(unittest.TestCase):
             self.call("confirm", confirmation_id=replacement["confirmation_id"])
         self.assertEqual(self.browser.clicks, 1)
 
+    def test_vipps_acceptance_after_intermediate_card_stop_or_lost_reply_still_blocks(self):
+        for failure in ("precondition_failure", "lost_response"):
+            with self.subTest(failure=failure):
+                flow = RecoveryTests()
+                self.addCleanup(flow.doCleanups)
+                flow.setUp()
+                submit = flow.browser.submit_payment_recovery
+                prior = flow.prepare_saved_card_to_vipps_recovery()
+                flow.browser.submit_payment_recovery = submit
+                flow.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "unknown"}
+                review = flow.prepare()
+                setattr(flow.browser, failure, True)
+                with self.assertRaises(HouseholdError):
+                    flow.call("confirm", confirmation_id=review["confirmation_id"])
+                setattr(flow.browser, failure, False)
+                flow.app = Application(StateStore(flow.temp.name, flow.settings), flow.merchant, flow.browser)
+                flow.app._now = lambda: flow.now
+                flow.browser.checkout_vipps_request_state = lambda *a, **kw: {
+                    "status": "sent", "terminal_status": "ACCEPTED"}
+                with self.assertRaisesRegex(HouseholdError, "Vipps request active"):
+                    flow.prepare()
+                retained = flow.app.store.read()["pending_checkout"]
+                self.assertEqual(retained["vipps_accepted_confirmation_id"], prior["confirmation_id"])
+                self.assertEqual(flow.browser.clicks, 1 + int(failure == "lost_response"))
+
+    def test_archived_vipps_approval_requires_an_exact_original_checkout(self):
+        self.prepare_saved_card_to_vipps_recovery()
+        flow = self.app.store.read()["pending_checkout"]
+        with self.app.store.locked() as state:
+            attempt = state["pending_checkout"].pop("recovery")
+            token = attempt["confirmation_id"]
+            state["protected_results"][token] = {
+                "kind": "checkout", "target_id": flow["unpaid_order_id"], "failed_attempt": attempt,
+                "result": {"confirmation_id": token, "order_id": flow["unpaid_order_id"],
+                           "original_confirmation_id": "different-checkout"}}
+        self.browser.checkout_vipps_request_state = lambda *a, **kw: self.fail("unrelated payment read")
+        self.assertTrue(self.prepare()["recovery"])
+        with self.app.store.locked() as state:
+            record = state["protected_results"][token]
+            record["result"]["original_confirmation_id"] = flow["confirmation_id"]
+            record["failed_attempt"]["owner_vipps_approval_completed_at"] = self.now.isoformat()
+        self.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "unknown"}
+        result = self.call("reconcile", confirmation_id=flow["confirmation_id"])
+        self.assertTrue(result["payment_replacement_blocked"])
+        self.assertFalse(result["confirmed"])
+        with self.assertRaisesRegex(HouseholdError, "Payment approval recorded"):
+            self.prepare()
+        self.assertEqual(self.browser.clicks, 1)
+
     def test_owner_completion_report_blocks_replacement_while_merchant_lags(self):
         with self.app.store.locked() as state:
             state["pending_checkout"]["vipps_request_status"] = "sent"
