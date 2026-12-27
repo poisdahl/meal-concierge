@@ -3,19 +3,49 @@ from collections.abc import Mapping
 import hashlib
 
 from core import HouseholdError, money_cents
-from service_common import (order_delivery_matches_checkout, order_history_consistent, order_matches_checkout,
+from payment_attempts import (attempt_approved, payment_approval_recorded, retained_payment_attempts,
+                              unclosed_vipps_dispatch, unobserved_card_recovery)
+from service_common import (UNRESOLVED_CHECKOUT_STATUSES, order_delivery_matches_checkout,
+                            order_history_consistent, order_matches_checkout,
                             order_proven_unrelated, require_provider_identity, safe_order_id)
+
+
+PAGE_SIZE = 20
+
+
+def incomplete_history(value):
+    """A legacy full first page without an end marker may have omitted older orders."""
+    if not isinstance(value, Mapping) or not isinstance(value.get("orders"), list):
+        return False  # Structural errors are rejected by listed_ids.
+    if any(key in value and (type(value[key]) is not int or value[key] != expected)
+           for key, expected in (("page", 1), ("size", PAGE_SIZE))):
+        return True
+    markers = [value[key] for key in ("hasMore", "has_more", "hasNext") if key in value]
+    if "nextPage" in value:
+        markers.append(value["nextPage"] is not None)
+    return any(flag is not False for flag in markers) or not markers and len(value["orders"]) >= PAGE_SIZE
+
+
+def incomplete_baseline(pending, provider):
+    """An inferred unpaid ID cannot repair a truncated pre-dispatch list."""
+    if pending.get("order_change") or not incomplete_history(pending.get("orders_before")):
+        return False
+    if provider == "oda":
+        return not (pending.get("vipps_request_context") or {}).get("pay_response_order_id")
+    failure = pending.get("payment_failure") or {}
+    return provider == "mathem" and not (failure.get("payment_failed") is True and failure.get("order_id"))
 
 
 def listed_ids(value, *, require_complete=True):
     rows = value.get("orders") if isinstance(value, Mapping) else None
     if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
         raise HouseholdError("An exact merchant order list and retained baseline are required")
-    if require_complete and any(value.get(key) for key in ("hasMore", "has_more", "hasNext", "nextPage")):
+    if require_complete and incomplete_history(value):
         raise HouseholdError("Incomplete merchant history cannot prove a unique new order")
     ids = set()
     for row in rows:
-        raw = row.get("orderNumber") or row.get("order_number") or row.get("id")
+        # Internal IDs may belong to a different namespace from order numbers.
+        raw = row.get("orderNumber") or row.get("order_number")
         if type(raw) not in (str, int) or any(
                 type(row[name]) not in (str, int) for name in ("orderNumber", "order_number")
                 if row.get(name) is not None):
@@ -80,6 +110,66 @@ def conflicts(pending, order_id):
             or pay_order_id(pending) not in (None, order_id))
 
 
+def recovery_summary(state):
+    """Fixed vocabulary from the journal alone. Never report settlement or authorize a write."""
+    pending = state.get("pending_checkout") or {}
+    provider = state.get("provider")
+    if (provider not in {"oda", "mathem"} or pending.get("order_change")
+            or pending.get("status") not in UNRESOLVED_CHECKOUT_STATUSES):
+        return None
+    candidates = pending.get("retail_candidate_ids") or []
+    captured = (pending.get("vipps_request_context") or {}).get("pay_response_order_id")
+    retained = pending.get("unpaid_order_id")
+    failed = (pending.get("payment_failure") or {}).get("order_id")
+    targets = {identity for identity in (captured, retained, failed,
+                                        (pending.get("recovery") or {}).get("order_id"))
+               if isinstance(identity, str) and identity}
+    if incomplete_baseline(pending, provider):
+        evidence = "incomplete_baseline"
+    elif pending.get("candidate_binding_ambiguous"):
+        evidence = "historical_ambiguity"
+    elif len(targets) > 1 or targets and any(candidate not in targets for candidate in candidates):
+        evidence = "conflicting_orders"
+    elif len(candidates) > 1:
+        evidence = "multiple_candidates"
+    elif captured or failed:
+        evidence = "payment_order"
+    elif targets:
+        evidence = "retained_order"
+    elif candidates:
+        evidence = "possible_order"
+    else:
+        evidence = "no_candidate"
+    records = state.get("protected_results", {})
+    payment = "unknown"
+    if provider == "oda":
+        if payment_approval_recorded(pending) or any(
+                attempt_approved(attempt) for attempt in retained_payment_attempts(pending, records)):
+            payment = "approval_recorded"
+        elif unclosed_vipps_dispatch(pending, records):
+            payment = "mobile_request_unresolved"
+        elif unobserved_card_recovery(pending):
+            payment = "card_dispatch_unresolved"
+    return {"order_evidence": evidence, "candidate_count": len(candidates), "payment_evidence": payment}
+
+
+def conflicting_history(summary):
+    return summary and summary["order_evidence"] in {
+        "incomplete_baseline", "historical_ambiguity", "conflicting_orders", "multiple_candidates"}
+
+
+def hold_reason(summary):
+    if summary["order_evidence"] == "incomplete_baseline":
+        return ("The original order history was incomplete. An older purchase can look identical. "
+                "Preserve this checkout and reconcile for an independent payment order number. Do not pay again.")
+    if summary["order_evidence"] == "historical_ambiguity":
+        return ("Earlier order history was ambiguous. A shorter list cannot identify the purchase. "
+                "Preserve the original checkout and check the merchant receipt and payment. "
+                "Reconcile when independent evidence is available. Do not pay again.")
+    return ("Merchant receipts remain ambiguous. Check the original receipt and payment. "
+            "Reconcile this checkout after the order details are available. Do not pay again.")
+
+
 def inferred_identity(pending):
     """An earlier unpaid match constrains attribution but cannot exclude new competitors."""
     return (bool(pending.get("unpaid_order_id"))
@@ -138,15 +228,22 @@ def inspect_candidates(client, pending, provider, history, visible, remembered, 
     """Only positive evidence can clear a competitor, never a missing detail or list row."""
     matches = {}
     unresolved = remembered - visible
+    gaps = {"missing_from_history"} if unresolved else set()
     summary = pending["summary"]
     for identity in sorted(visible):
         try:
             request = {"order_number": identity}
             order = client.call("get_order", request, deadline=deadline)
             tracking = client.call("order_tracking", request, deadline=deadline)
+        except HouseholdError:
+            unresolved.add(identity)
+            gaps.add("read_failed")
+            continue
+        try:
             verify_pair(order, tracking, identity, pending, listed_order(history, identity))
         except HouseholdError:
             unresolved.add(identity)
+            gaps.add("inconsistent_details")
             continue
         addressed = order if "deliveryAddress" in order or "delivery_address" in order else {
             **order, "deliveryAddress": (summary.get("delivery") or {}).get("address")}
@@ -154,4 +251,5 @@ def inspect_candidates(client, pending, provider, history, visible, remembered, 
             matches[identity] = (order, tracking)
         elif not order_proven_unrelated(order, summary, provider=provider):
             unresolved.add(identity)
-    return matches, unresolved
+            gaps.add("checkout_mismatch")
+    return matches, unresolved, gaps

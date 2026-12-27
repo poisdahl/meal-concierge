@@ -38,6 +38,26 @@ Signed credits remain limited to the owner-reviewed retirement path.
 See [attribution tests](../tests/test_retail_checkout_attribution.py)
 and [first payment observations](../tests/test_oda_checkout_identity.py).
 
+The same state comparison protects candidate IDs from a rejected page.
+They are warnings only. An unreadable identity or candidate overflow
+records ambiguity before the error returns. Preparation and read-only
+retirement reviews never publish candidates. An independent order number
+from the original payment can resolve ambiguity when no bound target
+conflicts. Never clear it merely because one candidate remains.
+Older first pages can omit identical purchases. A continuation marker or
+a full page without an end marker requires independent payment evidence.
+The same hold applies to recovery, cancellation and retirement.
+
+The [recovery summary](../retail_order_evidence.py) uses the current
+checkout and its linked receipts. Both workflow guidance and reconciliation
+use the [payment decisions](../payment_attempts.py) for approval and
+outstanding dispatches. The browser reads and durable updates remain in
+`OrderOperations`. Only explicit reconciliation can look past a superseded
+receipt after a matching discard restored the original dispatch. A new
+observation on an archived request must match the saved checkout and
+protected receipt under the state lock before its expiry can be recorded.
+See [restart and replay tests](../tests/test_checkout_recovery_guidance.py).
+
 ## Oda new-order replacement
 
 The two tracking conflict checks in `payment_attempts.py` have different
@@ -51,6 +71,7 @@ See [the synthetic tracking cases](../tests/test_oda_paid_tracking.py).
 | A retained Vipps request currently reads as sent | Block replacement by card or Vipps. Reconcile the retained attempt. |
 | Native acceptance, a paid closure or an exact owner completion report | Retain the evidence across restart. Check archived attempts tied to the original confirmation and the same order, including after an intervening failure. Block replacement even if the tab disappears. Verify the order separately. |
 | Recorded mobile dispatch, fresh observation unknown | Preserve the request and suppress ordinary retry. Only an explicit switch to a saved card may proceed to a fresh review of that same payable order with a warning. Check again before dispatch. |
+| Native decline after an explicit card switch | A fresh explicit request for the same card can produce a warned review after verifying the declines and checking the original mobile requests. No unresolved card may remain. A separate confirmation rechecks the requests before dispatch. |
 | Legacy sent label without a dispatch timestamp | Preserve the ambiguous attempt. Require the existing exact same-order merchant checks for a new review. |
 | A local timer elapsed or an old journal says expired without matching provider evidence | Recheck the payment. Elapsed time cannot prove closure. |
 

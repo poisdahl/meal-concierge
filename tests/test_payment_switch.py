@@ -636,6 +636,103 @@ class NativeObservedAdoptionTests(unittest.TestCase):
 
 
 class NewOrderPaymentSwitchTests(unittest.TestCase):
+    card = {'method': 'saved_card', 'card_last4': '1234'}
+
+    def switched_card(self, *, archived=False, prior_card_failed=True):
+        flow = recovery_fixtures.RecoveryTests()
+        flow.setUp()
+        self.addCleanup(flow.doCleanups)
+        submit = flow.browser.submit_payment_recovery
+        with flow.app.store.locked() as state:
+            pending = state['pending_checkout']
+            if archived and prior_card_failed:
+                # The original card failed before the merchant offered Vipps.
+                pending.update(authentication_context={'tab_id': 'prior', 'payment_id': '100'},
+                               payment_failure={'payment_failed': True, 'order_id': 'order-1'})
+            elif not archived:
+                pending.pop('vipps_expiry_gateway_digest')
+                pending.update(vipps_request_status='sent', vipps_request_attempted_at=flow.now.isoformat())
+        source = flow.prepare_saved_card_to_vipps_recovery()['confirmation_id'] if archived else 'original'
+        flow.browser.checkout_vipps_request_state = lambda *a, **kw: {'status': 'unknown'}
+        review = flow.call('switch_payment', confirmation_id=source, checkout_payment=self.card)
+        self.assertTrue(review['summary']['payment_warning'])
+        flow.browser.submit_payment_recovery = submit
+        return flow, review
+
+    def decline(self, flow, review):
+        def submit(cart, browser_review, before_click, **kwargs):
+            self.assertEqual(browser_review['payment_choice'], self.card)
+            before_click()
+            flow.browser.clicks += 1
+            return {'authentication_context': {'tab_id': 'bank', 'payment_id': str(100 + flow.browser.clicks)}}
+
+        flow.browser.submit_payment_recovery = submit
+        flow.browser.checkout_payment_authentication = lambda *a, **kw: None
+        flow.browser.checkout_payment_failure = lambda *a, **kw: {'payment_failed': True, 'order_id': 'order-1'}
+        result = flow.call('confirm', confirmation_id=review['confirmation_id'])
+        self.assertTrue(result['payment_failed'])
+        self.assertFalse(result['confirmed'])
+
+    def test_declined_switch_needs_fresh_explicit_warned_review_each_time(self):
+        for archived in (False, True):
+            with self.subTest(archived=archived):
+                flow, review = self.switched_card(archived=archived)
+                submit = flow.browser.submit_payment_recovery
+                clicks = flow.browser.clicks
+                for _ in range(2):
+                    self.decline(flow, review)
+                    clicks += 1
+                    token = review['confirmation_id']
+                    with self.assertRaises(HouseholdError):
+                        flow.call('prepare', recovery=True, checkout_payment=self.card)
+                    with self.assertRaises(HouseholdError):
+                        flow.call('switch_payment', confirmation_id=token, checkout_payment={'method': 'vipps'})
+                    with self.assertRaises(HouseholdError):
+                        flow.call('switch_payment', confirmation_id=token,
+                                  checkout_payment={'method': 'saved_card', 'card_last4': '9999'})
+                    review = flow.call('switch_payment', confirmation_id=token, checkout_payment=self.card)
+                    self.assertNotEqual(review['confirmation_id'], token)
+                    self.assertEqual(review['order_id'], 'order-1')
+                    self.assertTrue(review['confirmation_required'])
+                    self.assertIn('Vipps', review['summary']['payment_warning'])
+                    with self.assertRaisesRegex(HouseholdError, 'same saved card'):
+                        flow.call('switch_payment', confirmation_id=review['confirmation_id'],
+                                  checkout_payment={'method': 'saved_card', 'card_last4': '9999'})
+                    self.assertTrue(flow.call('confirm', confirmation_id=token)['idempotent'])
+                    self.assertEqual(flow.browser.clicks, clicks)
+                flow.browser.submit_payment_recovery = submit
+                self.assertTrue(flow.call('confirm', confirmation_id=review['confirmation_id'])['confirmed'])
+                self.assertEqual(flow.browser.clicks, clicks + 1)
+
+    def test_lost_card_response_is_not_a_decline(self):
+        flow, review = self.switched_card()
+        flow.browser.lost_response = True
+        token = review['confirmation_id']
+        with self.assertRaises(HouseholdError):
+            flow.call('confirm', confirmation_id=token)
+        with self.assertRaises(HouseholdError):
+            flow.call('switch_payment', confirmation_id=token, checkout_payment=self.card)
+        self.assertEqual(flow.browser.clicks, 1)
+        self.assertEqual(flow.app.store.read()['pending_checkout']['recovery']['confirmation_id'], token)
+
+    def test_new_decline_cannot_clear_an_earlier_unknown_card(self):
+        flow, review = self.switched_card(archived=True, prior_card_failed=False)
+        self.decline(flow, review)
+        with self.assertRaises(HouseholdError):
+            flow.call('switch_payment', confirmation_id=review['confirmation_id'], checkout_payment=self.card)
+        self.assertEqual(flow.browser.clicks, 2)
+
+    def test_late_mobile_activity_blocks_declined_card_retry_at_dispatch(self):
+        for observation in ({'status': 'sent'}, {'status': 'sent', 'terminal_status': 'ACCEPTED'}):
+            with self.subTest(observation=observation):
+                flow, review = self.switched_card(archived=True)
+                self.decline(flow, review)
+                retry = flow.call('switch_payment', confirmation_id=review['confirmation_id'], checkout_payment=self.card)
+                flow.browser.checkout_vipps_request_state = lambda *a, **kw: observation
+                with self.assertRaisesRegex(HouseholdError, 'active or approved'):
+                    flow.call('confirm', confirmation_id=retry['confirmation_id'])
+                self.assertEqual(flow.browser.clicks, 2)
+
     def test_dispatched_new_order_recovery_switch_binds_its_known_order(self):
         flow = recovery_fixtures.RecoveryTests()
         flow.setUp()

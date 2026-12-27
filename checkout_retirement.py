@@ -4,7 +4,7 @@ import hashlib
 import re
 
 from core import HouseholdError, cart_contents, money_cents
-from service_common import canonical, order_delivery_matches_checkout, safe_order_id
+from service_common import UNRESOLVED_CHECKOUT_STATUSES, canonical, order_delivery_matches_checkout, safe_order_id
 
 
 def validate_request(request):
@@ -36,17 +36,39 @@ def prior_receipts(state, pending):
             and record["result"].get("original_confirmation_id") == pending["confirmation_id"]}
 
 
+def discarded_preview(token, receipt):
+    result = receipt["result"]
+    return (result.get("status") == "review_discarded" and result.get("confirmed") is False
+            and result.get("confirmation_id") == token and receipt.get("failed_attempt") is None
+            and receipt.get("target_id") is None and result.get("order_id") is None)
+
+
 def restored_dispatch(pending, token, receipts):
-    """Discard can restore the exact dispatched child archived by a replacement preview."""
-    child = pending.get("recovery")
-    archive = receipts.get(token, {}).get("failed_attempt")
-    if (not isinstance(archive, Mapping) or not isinstance(child, Mapping)
-            or child.get("confirmation_id") != token or child.get("status") == "awaiting_confirmation"
-            or child != {key: value for key, value in archive.items() if key != "restore_recovery"}):
+    """A discarded preview can restore an attempt with an older supersession receipt."""
+    child = pending.get("recovery") or {}
+    order_id = pending.get("unpaid_order_id")
+    if (not order_id or pending.get("order_change") or pending.get("automatic_checkout")
+            or pending.get("status") not in UNRESOLVED_CHECKOUT_STATUSES
+            or child.get("status") not in UNRESOLVED_CHECKOUT_STATUSES
+            or child.get("confirmation_id") != token or child.get("order_id") != order_id):
         return False
-    return any(receipt["result"].get("status") == "review_discarded"
-               and receipt["result"].get("active_confirmation_id") == token
-               for receipt in receipts.values())
+    record = receipts.get(token) or {}
+    result = record.get("result") or {}
+    archived = record.get("failed_attempt")
+    if (not isinstance(archived, Mapping) or result.get("confirmed") is not False
+            or result.get("confirmation_id") != token or result.get("order_id") != order_id
+            or record.get("target_id") != order_id):
+        return False
+    # A previous reconciliation may already have observed expiry or failure.
+    # The payment target, frozen review, and dispatch must still match.
+    observed = {"vipps_request_status", "vipps_expiry_gateway_digest", "payment_failure",
+                "owner_vipps_approval_completed_at", "authentication_unresolved"}
+    original = {k: v for k, v in archived.items() if k != "restore_recovery" and k not in observed}
+    return (original == {k: v for k, v in child.items() if k not in observed}
+            and retained_order(pending, order_id, receipts) == order_id
+            and any(discarded_preview(key, receipt)
+                    and receipt["result"].get("active_confirmation_id") == token
+                    for key, receipt in receipts.items()))
 
 
 def retained_order(pending, requested, receipts):
@@ -54,9 +76,7 @@ def retained_order(pending, requested, receipts):
     retained = [pending]
     for token, receipt in receipts.items():
         result, previous = receipt["result"], receipt.get("failed_attempt")
-        if (result.get("status") == "review_discarded" and result.get("confirmed") is False
-                and result.get("confirmation_id") == token and previous is None
-                and receipt.get("target_id") is None and result.get("order_id") is None):
+        if discarded_preview(token, receipt):
             continue
         if (not isinstance(previous, Mapping) or previous.get("confirmation_id") != token
                 or result.get("confirmation_id") != token or result.get("confirmed") is not False

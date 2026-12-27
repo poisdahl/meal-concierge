@@ -33,6 +33,7 @@ from product_planner import MAX_ALTERNATIVE_REQUIREMENTS, MAX_CANDIDATES_PER_REQ
 from product_observations import MAX_PRODUCTS
 import menu_planning as mp
 import planning_feedback as pf
+from payment_attempts import checkout_payment_closed
 from planning_assessment import assess_menu, feedback_targets
 from service_common import oda_order_quantities
 import batch_planning as bp
@@ -1899,7 +1900,7 @@ class PlanningOperations:
             raise HouseholdError("resolve the prepared recovery review through checkout before saving a menu")
         attempt = child if isinstance(child, Mapping) else pending
         if attempt.get("status") == "clicking" and not (
-                attempt.get("authentication_context") or self._checkout_payment_closed(pending)):
+                attempt.get("authentication_context") or checkout_payment_closed(pending)):
             raise HouseholdError("reconcile the active payment submission before saving a menu")
         return pending, set()
 

@@ -1,6 +1,7 @@
 """Read-only menu coverage and household workflow, derived from existing state."""
 from collections.abc import Mapping
 import menu_planning as mp
+import retail_order_evidence as retail_evidence
 from planner import request_days
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -81,7 +82,32 @@ def assess_menu(state):
     return result
 
 
-def workflow_status(state, *, now=None, managed_recovery=True):
+def _payment_guidance(summary, attempt, action):
+    """An unused replacement must never hide a hold on its source."""
+    if not summary:
+        return None
+    if retail_evidence.conflicting_history(summary):
+        return retail_evidence.hold_reason(summary)
+    if summary["payment_evidence"] == "approval_recorded":
+        return ("Payment approval or completion was recorded. The order is still unconfirmed. "
+                "Reconcile this checkout without approving or sending another payment.")
+    if summary["payment_evidence"] == "card_dispatch_unresolved":
+        return "The card payment outcome is unknown. Reconcile this attempt without starting another payment."
+    if summary["payment_evidence"] == "mobile_request_unresolved":
+        if attempt.get("explicit_switch") and attempt.get("status") == "awaiting_confirmation" and action != "confirm":
+            return ("The earlier Vipps request may still be open. Reconcile this checkout. "
+                    "Only an explicit request to switch to the same card can renew the review with switch_payment.")
+        if (action == "confirm" and attempt.get("explicit_switch") is True
+                or action == "abort_payment"
+                or action == "reconcile" and attempt.get("vipps_request_status") == "sent"
+                and attempt.get("vipps_request_context") and attempt.get("payment_requested_at")):
+            return None
+        return ("An earlier Vipps request may still be open. Reconcile this checkout. "
+                "Do not start another payment or renew an expired switch automatically.")
+    return None
+
+
+def workflow_status(state, *, now=None, managed_recovery=True, browser_available=True):
     assessment = assess_menu(state)
     menu = state.get("menu") or {}
     cart = state.get("cart_plan") or {}
@@ -92,6 +118,7 @@ def workflow_status(state, *, now=None, managed_recovery=True):
     change = state.get("order_change") or {}
     order_id = menu.get("order_id")
     active_checkout_status = pending.get("status", "confirmed" if order_id else "not_started")
+    recovery = retail_evidence.recovery_summary(state) if managed_recovery else None
     jobs = [j for j in state.get("email_jobs", []) if j.get("order_id") == order_id and j.get("provider") == state["provider"]] if order_id else []
     next_action = {"operation": "menu", "action": "plan", "reason": "Prepare a menu."}
     if state.get("pending_delivery_selection"):
@@ -192,14 +219,22 @@ def workflow_status(state, *, now=None, managed_recovery=True):
             next_action["on_explicit_cancellation"] = {
                 "operation": "checkout", "action": "abort_payment",
                 "confirmation_id": attempt["confirmation_id"]}
-        if managed_recovery and state.get("provider") == "oda" and not change and not cancellation:
+        if hold := _payment_guidance(recovery, attempt, action):
+            next_action = {"operation": "checkout", "action": "reconcile", "reason": hold,
+                           "confirmation_id": attempt.get("confirmation_id")}
+            if method in {"vipps", "saved_card"}:
+                next_action["payment_method"] = method
+        elif recovery and action == "confirm" and attempt.get("explicit_switch") is True:
+            next_action["reason"] += " The earlier Vipps request may still be open. Do not approve both payments."
+        if (managed_recovery and browser_available and state.get("provider") == "oda"
+                and not change and not cancellation and not retail_evidence.conflicting_history(recovery)):
             review = oda_retirement_review(pending, now or datetime.now(timezone.utc))
             if review:
                 next_action = review
         if (cancellation and pending.get("status") in UNRESOLVED_CHECKOUT_STATUSES
                 and independent_cancellation_review(state)):
             next_action = {"operation": "checkout", "action": "reconcile",
-                           "confirmation_id": pending["confirmation_id"],
+                           "confirmation_id": attempt["confirmation_id"],
                            "reason": "Reconcile the dispatched checkout. Its unused, unrelated cancellation review will be closed without cancelling an order."}
         elif cancellation and managed_recovery and expired_bound_cancellation_review(state, now or datetime.now(timezone.utc)):
             next_action = {"operation": "checkout", "action": "reconcile",
@@ -268,6 +303,7 @@ def workflow_status(state, *, now=None, managed_recovery=True):
             "delivery_status": ("outcome_unknown" if state.get("pending_delivery_selection") else
                                 "observed_requires_revalidation" if state.get("delivery_selection") else "not_observed"),
             "checkout_status": active_checkout_status,
+            **({"checkout_recovery": recovery} if recovery else {}),
             "email_status": [j.get("status") for j in jobs], "next_action": next_action}
 
 
