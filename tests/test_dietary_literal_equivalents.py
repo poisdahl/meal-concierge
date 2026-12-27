@@ -54,6 +54,73 @@ class LiteralFoodNameTests(unittest.TestCase):
             'product_ref': 1, 'condition': 'unknown', 'accepted': True, 'notify': True}]}}
         self.assertFalse(covered(profile, finding))
 
+    def test_literal_grains_apply_across_recipe_and_retail_evidence(self):
+        for term, foods in (
+                ('gluten', ('siktet Hvetemel', 'wheat flour', 'vetemjöl', 'rugmel', 'durumhvete',
+                            'barley flour', 'speltmel', 'hvetegluten', 'rågmjöl', 'byggmel')),
+                ('hvete', ('hvetemel', 'wheat flour', 'vetemjöl', 'durumhvete', 'speltmel')),
+                ('rye', ('rugmel', 'rågmjöl')), ('barley', ('byggmel', 'kornmjöl'))):
+            for food in foods:
+                with self.subTest(term=term, food=food):
+                    for field in ('ingredients', 'allergens', 'may_contain', 'product_name'):
+                        self.assertTrue(self.finding(term, food, field=field)['blocked'])
+                    self.assertTrue(self.finding(term, food, recipe=True)['blocked'])
+
+    def test_grains_preserve_specificity_and_do_not_infer_compatibility(self):
+        for term, foods in (
+                ('gluten', ('bokhvetemel', 'buckwheat flour', 'havremel', 'mel', 'wheat starch', 'uten hvetemel',
+                            'glutenfritt hvetemel', 'gluten-free wheat flour', 'vetemjöl utan gluten',
+                            'without durum wheat flour', 'glutenfri havre', 'wheat-free',
+                            'wheat-starch', 'free from wheat flour', 'hvetemel glutenfritt',
+                            'wheat flour (gluten-free)', 'hvetemel fri for gluten')),
+                ('hvete', ('bokhvete', 'buckwheat', 'gluten', 'rugmel', 'byggmel', 'hvetefri hvetemel')),
+                ('rug', ('hvetemel', 'byggmel')), ('bygg', ('rugmel', 'hvetemel'))):
+            for food in foods:
+                with self.subTest(term=term, food=food):
+                    for field in ('ingredients', 'product_name'):
+                        self.assertEqual(self.finding(term, food, field=field)['condition'], 'unknown')
+                    self.assertEqual(self.finding(term, food, recipe=True)['condition'], 'unknown')
+
+    def test_local_qualifiers_must_match_the_restriction_and_not_be_negated(self):
+        for term, food in (('wheat', 'wheat flour free from milk'), ('rye', 'rye flour free from milk'),
+                           ('hvete', 'hvetemel fri for gluten'), ('wheat', 'wheat gluten-free'),
+                           ('wheat', 'wheat gluten free from dairy'), ('vete', 'vetemjöl fri från gluten'),
+                           ('wheat', 'not wheat-free wheat flour'), ('gluten', 'ikke glutenfritt hvetemel'),
+                           ('gluten', 'not gluten-free wheat flour'), ('gluten', 'gluten-free wheat gluten'),
+                           ('gluten', 'glutenfri havre med rugmel'), ('fisk', 'fiskefri saus med laks'),
+                           ('gluten', 'not free from gluten'), ('fish', 'not free of fish'),
+                           ('wheat', 'not free of wheat'), ('salmon', 'not free from salmon')):
+            with self.subTest(term=term, food=food):
+                self.assertTrue(self.finding(term, food, recipe=True)['blocked'])
+                for field in ('ingredients', 'product_name', 'allergens', 'may_contain'):
+                    self.assertTrue(self.finding(term, food, field=field)['blocked'])
+
+    def test_seafood_groups_are_directional(self):
+        for term, food in (('fisk', 'laksefilet'), ('fish', 'torskefilet'), ('fish', 'laxfilé'),
+                           ('laks', 'laksefilet'), ('skalldyr', 'reker'), ('shellfish', 'räkor'),
+                           ('skalldyr', 'krabbe'), ('skaldjur', 'shrimp')):
+            with self.subTest(term=term, food=food):
+                self.assertTrue(self.finding(term, food, recipe=True)['blocked'])
+                for field in ('ingredients', 'product_name', 'allergens', 'may_contain'):
+                    self.assertTrue(self.finding(term, food, field=field)['blocked'])
+        for term, food in (('fisk', 'reker'), ('skalldyr', 'laksefilet'), ('laks', 'torsk'),
+                           ('torsk', 'laks'), ('reker', 'krabbe'), ('fisk', 'uten laksefilet'),
+                           ('skalldyr', 'uten reker'), ('fisk', 'fiskefri laksefilet'),
+                           ('skalldyr', 'streker'), ('fisk', 'lakserolje')):
+            self.assertEqual(self.finding(term, food, recipe=True)['condition'], 'unknown')
+
+    def test_independent_grain_evidence_and_rule_strength_survive_qualification(self):
+        self.assertTrue(self.finding('gluten', 'Glutenfri kake med hvetemel')['blocked'])
+        self.assertTrue(self.finding('gluten', 'glutenfritt hvetemel, rugmel')['blocked'])
+        self.assertTrue(self.finding('hvete', 'glutenfritt hvetemel')['blocked'])
+        self.assertTrue(self.finding('gluten', 'hvete', field='may_contain', name='Glutenfri bakst')['blocked'])
+        self.assertTrue(self.finding('gluten', 'hvetemel', kind='never_buy')['blocked'])
+        self.assertEqual(self.finding('gluten', 'hvetemel', kind='preference')['condition'], 'preference_deviation')
+        self.assertEqual(self.finding('gluten', 'hvetemel', kind='sensitivity')['condition'], 'sensitivity_conflict')
+        profile = {'diet': {'uncertainty_permissions': [{'kind': 'allergy', 'term': 'gluten',
+            'product_ref': 1, 'condition': 'unknown', 'accepted': True, 'notify': True}]}}
+        self.assertFalse(covered(profile, self.finding('gluten', 'hvetemel')))
+
 
 if __name__ == '__main__':
     unittest.main()

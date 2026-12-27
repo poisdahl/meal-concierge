@@ -42,8 +42,44 @@ def _nut_patterns():
 
 
 _NUT_PATTERNS = _nut_patterns()
+
+# Apply a broad gluten rule in one direction only. Wheat, rye and barley
+# restrictions have separate meanings. Use one longest-first expression per
+# rule so "without wheat flour" cannot match again inside the same phrase.
+_WHEAT = ('hvete', 'hvetemel', 'hvetemjøl', 'hvetegluten', 'durumhvete', 'durumhvetemel',
+          'wheat', 'wheat flour', 'wheat gluten', 'durum wheat', 'durum wheat flour',
+          'vete', 'vetemjöl', 'vetegluten', 'durumvete', 'durumvetemjöl')
+_SPELT = ('spelt', 'speltmel', 'spelt flour', 'dinkel', 'dinkelmjöl')
+_RYE = ('rug', 'rugmel', 'rye', 'rye flour', 'råg', 'rågmjöl')
+_BARLEY = ('bygg', 'byggmel', 'barley', 'barley flour', 'kornmjöl')
+
+
+_SALMON = ('laks', 'laksefilet', 'laksefileter', 'røkelaks', 'salmon', 'lax', 'laxfilé')
+_COD = ('torsk', 'torskefilet', 'torskefileter', 'cod', 'torskfilé')
+_SHRIMP_NAMES = ('reke', 'reker', 'shrimp', 'shrimps', 'prawn', 'prawns', 'räka', 'räkor')
+
+
+def _food_patterns():
+    result = {}
+    for keys, names in (
+        (('gluten',), ('gluten',) + _WHEAT + _SPELT + _RYE + _BARLEY),
+        (('hvete', 'wheat', 'vete'), _WHEAT + _SPELT),
+        (('spelt', 'dinkel'), _SPELT),
+        (('rug', 'rye', 'råg'), _RYE),
+        (('bygg', 'barley'), _BARLEY),
+        (('fisk', 'fish'), ('fisk', 'fish') + _SALMON + _COD),
+        (('laks', 'salmon', 'lax'), _SALMON),
+        (('torsk', 'cod'), _COD),
+        (('skalldyr', 'skaldjur', 'shellfish'), ('skalldyr', 'skaldjur', 'shellfish', 'krabbe', 'krabba',
+                                                'crab', 'hummer', 'lobster', 'scampi', 'krill') + _SHRIMP_NAMES),
+    ):
+        choices = '|'.join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+        result.update(dict.fromkeys(keys, re.compile(r'(?<!\w)(?:' + choices + r')(?!\w)')))
+    return result
+
+
+_FOOD_PATTERNS = _food_patterns()
 _EGG_NAMES = ('egg', 'eggs', 'ägg', 'eggeplomme', 'eggeplommer', 'eggehvite', 'eggehviter', 'eggepulver')
-_SHRIMP_NAMES = ('reke', 'reker', 'shrimp', 'shrimps', 'prawn', 'prawns')
 LITERAL_EQUIVALENTS = {
     **{term: _MILK_NAMES for term in ('milk', 'melk', 'mjölk')},
     **{term: _PEANUT_NAMES for term in _PEANUT_NAMES},
@@ -51,6 +87,12 @@ LITERAL_EQUIVALENTS = {
     **{term: _SHRIMP_NAMES for term in _SHRIMP_NAMES},
 }
 _FREE_PREFIXES = {
+    **{term: r'(?<!\w)(?:fiskefri(?:tt|e)?|fiskfri(?:tt|a)?|fish[- ]free)(?!\w)' for term in ('fish', 'fisk')},
+    **{term: r'(?<!\w)(?:skalldyrfri(?:tt|e)?|skaldjursfri(?:tt|a)?|shellfish[- ]free)(?!\w)'
+       for term in ('skalldyr', 'skaldjur', 'shellfish')},
+    'gluten': r'(?<!\w)(?:glutenfri(?:tt|t|e|a)?|gluten[- ]free)(?!\w)',
+    **{term: r'(?<!\w)(?:hvetefri(?:tt|e)?|vetefri(?:tt|a)?|wheat[- ]free)(?!\w)'
+       for term in ('hvete', 'wheat', 'vete')},
     **{term: r'(?<!\w)(?:melkefri|mjölkfri|milk[- ]free)(?!\w)' for term in ('milk', 'melk', 'mjölk')},
     **{term: r'(?<!\w)(?:eggfri|äggfri|egg[- ]free)(?!\w)' for term in ('egg', 'eggs', 'ägg')},
     **{term: r'(?<!\w)(?:nøttefri|nötfri|nut[- ]free)(?!\w)' for term in _NUT_PATTERNS},
@@ -129,16 +171,39 @@ def retail_evidence(product, detail, *, cart_name=None):
     return result
 
 
+def _affirmative_prefix(pattern, before):
+    claim = re.search(pattern + r'\s*$', before)
+    return bool(claim and not re.search(r'\b(?:not|ikke|inte|ej|non)[- ]*$', before[:claim.start()]))
+
+
+def _qualified_food(key, food, before, after, free_prefix):
+    """Keep a local free-from claim scoped to the named food and rule."""
+    if key == 'gluten' and food in {'wheat', 'rye', 'barley'} and re.match(r'[- ]+(?:starch|syrup|grass)\b', after):
+        return True
+    if _affirmative_prefix(r'(?<!\w)free (?:from|of)', before):
+        return True
+    if not free_prefix or key == 'gluten' and food in {'gluten', 'wheat gluten', 'hvetegluten', 'vetegluten'}:
+        return False
+    if _affirmative_prefix(free_prefix, before):
+        return True
+    if key == 'gluten' and re.match(r'\s+(?:without|uten|utan|fri for|fri från|free from)\s+gluten\b', after):
+        return True
+    return bool(re.match(r'\s*(?:\(\s*)?' + free_prefix + r'(?=\s*(?:[,;.!)]|$))', after))
+
+
 def matches(term, value, *, milk_ambiguity=False, free_prefix=None):
     values = value if isinstance(value, list) else [value]
     key = text(term)
-    pattern = _NUT_PATTERNS.get(key) or re.compile(r'(?<!\w)' + re.escape(key) + r'(?!\w)')
+    pattern = _NUT_PATTERNS.get(key) or _FOOD_PATTERNS.get(key) or re.compile(r'(?<!\w)' + re.escape(key) + r'(?!\w)')
     for part in values:
         normalized = text(part)
         for match in pattern.finditer(normalized):
             before = normalized[max(0, match.start() - 35):match.start()]
-            after = normalized[match.end():match.end() + 12]
-            if free_prefix and re.search(free_prefix + r'\s*$', before):
+            after = normalized[match.end():match.end() + 64]
+            if key in _FOOD_PATTERNS:
+                if _qualified_food(key, match.group(), before, after, free_prefix):
+                    continue
+            elif free_prefix and re.search(free_prefix + r'\s*$', before):
                 continue  # A qualified alternative is not positive evidence of the named food.
             # An explicitly plant-qualified dairy alternative is not positive
             # evidence of cream itself. Other matches/label fields still count;
@@ -166,7 +231,10 @@ def matches(term, value, *, milk_ambiguity=False, free_prefix=None):
                 r'(?<!\w)(?:does not contain|contains no|without|no|uten|utan|fri for|fri från|inneholder ikke|innehåller inte)'
                 r'(?:\s+(?:added|tilsatt|tillsatt|traces? of|spor av|spår av))?\s*$',
                 before,
-            ) or re.match(r'[- ]?(?:free|fri|fritt)\b', after):
+            ):
+                continue
+            if (re.match(r'[- ]?(?:free|fri|fritt)\b(?!\s+(?:from|of|for|från)\b)', after)
+                    and not (key in {'wheat', 'hvete', 'vete'} and match.group() == 'wheat gluten')):
                 continue
             return True
     return False
