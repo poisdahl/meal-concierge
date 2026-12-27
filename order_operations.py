@@ -5021,6 +5021,14 @@ class OrderOperations:
             **self._recovery_browser_options(pending))
         if explicit_switch and review.get("payment_choice") != payment:
             raise HouseholdError("The selected card differs from the explicit payment switch")
+        previous_review = current_child.get("browser_review") or {}
+        if (explicit_switch and current_child.get("explicit_switch")
+                and previous_review.get("payment_choice") == payment
+                and (not previous_review.get("payment_display")
+                     or review.get("payment_display") != previous_review["payment_display"])):
+            # With no preferred suffix the merchant may select a different
+            # default card while echoing exactly the same requested choice.
+            raise HouseholdError("The displayed card changed since the previous switch review")
         if (review.get("order_id") != order_id
                 or canonical(review.get("binding")) != canonical(binding)):
             raise HouseholdError("Recovery review differs from the exact order binding")

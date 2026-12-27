@@ -1,5 +1,6 @@
 """Same-payment switching through Application and durable on-disk journals."""
 from copy import deepcopy
+from datetime import timedelta
 import unittest
 
 import test_payment_recovery as recovery_fixtures
@@ -703,6 +704,23 @@ class NewOrderPaymentSwitchTests(unittest.TestCase):
                 flow.browser.submit_payment_recovery = submit
                 self.assertTrue(flow.call('confirm', confirmation_id=review['confirmation_id'])['confirmed'])
                 self.assertEqual(flow.browser.clicks, clicks + 1)
+
+    def test_retry_and_renewal_compare_the_observed_card_even_without_a_preferred_suffix(self):
+        self.card = {'method': 'saved_card', 'card_last4': None}
+        flow, review = self.switched_card()
+        self.decline(flow, review)
+        for stage in ('retry', 'renewal'):
+            if stage == 'renewal':
+                flow.browser.review_change = None
+                review = flow.call('switch_payment', confirmation_id=review['confirmation_id'],
+                                   checkout_payment=self.card)
+                flow.now += timedelta(hours=1)
+            token = review['confirmation_id']
+            flow.browser.review_change = lambda observed: observed.update(payment_display='•••• 8899')
+            with self.assertRaisesRegex(HouseholdError, 'displayed card changed'):
+                flow.call('switch_payment', confirmation_id=token, checkout_payment=self.card)
+            self.assertEqual(flow.browser.clicks, 1)
+            self.assertEqual(flow.app.store.read()['pending_checkout']['recovery']['confirmation_id'], token)
 
     def test_lost_card_response_is_not_a_decline(self):
         flow, review = self.switched_card()
