@@ -6639,6 +6639,8 @@ class PlanningOperations:
                 raise HouseholdError("finish or reconcile the order removal before changing the addition cart")
             if change and change.get("status") != "editing":
                 raise HouseholdError("the order change is still starting")
+            if change and change.get("delivery_only"):
+                raise HouseholdError("Finish or abort the delivery-only edit before changing cart contents")
             if self.provider in {"oda", "mathem"} and change and change.get("requested_delivery"):
                 raise HouseholdError(f"finish or abort the staged {self.provider.title()} delivery change before adding items")
             if self.provider == "meny":

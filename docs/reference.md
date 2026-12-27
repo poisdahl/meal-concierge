@@ -2558,8 +2558,11 @@ them to the saved menu's supplemental quantities. Use the same scope for later
 ### Delivery-only changes and price authority
 
 Begin the exact original order with `orders(action="change_begin",
-delivery_only=true)`, then select the user's exact dated window. Optional
-`delivery(action="select", max_total_ore=...)` records an explicitly authorized
+delivery_only=true)`, then select the user's exact dated window. Cart
+changes and quantity top-ups are unavailable throughout a delivery-only
+edit, including before you select the window. You can still read the cart.
+
+The optional `delivery(action="select", max_total_ore=...)` records an explicitly authorized
 maximum final order total in the provider currency's minor units, scoped to
 that window and order. It is not a slot-fee limit or a household-policy change.
 

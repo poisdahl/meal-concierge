@@ -20,10 +20,15 @@ class EditAbortTests(unittest.TestCase):
     def restart(self):
         self.app = Application(StateStore(self.store.directory, self.store.config), self.shop, self.browser)
 
-    def interrupt(self, provider="oda", *, applied=False, minimum=4, prior_addition=False):
+    def begin(self, provider, *, delivery_only=False):
         topup = groceries.GroceryTopupTests()
         self.addCleanup(topup.doCleanups)
-        if provider == "oda":
+        if provider == "meny":
+            self.store, self.shop, _, self.app, product = topup.household("meny")
+            self.browser = self.shop
+            self.order_id = "99990001"
+            self.shop.orders = [{"orderNumber": self.order_id, "status": "confirmed", "code": "TEST-CODE-1"}]
+        elif provider == "oda":
             self.store, self.shop, self.browser, self.app, product = topup.household()
             topup.order(self.shop)
             self.order_id = "topup-order"
@@ -34,10 +39,16 @@ class EditAbortTests(unittest.TestCase):
             self.store, self.shop, self.browser, self.app = case.store, case.shop, case.browser, case.app
             self.shop.orders.append(case.order())
             self.order_id, product = "123456", "4694"
-        self.shop.cart = {"items": [], "count": 0, "subtotal": 0, "deliveryAddress": self.browser.receipt_address}
+        if provider != "meny":
+            self.shop.cart = {"items": [], "count": 0, "subtotal": 0, "deliveryAddress": self.browser.receipt_address}
         self.orders = deepcopy(self.shop.orders)
-        opened = self.app.handle({"operation": "orders", "action": "change_begin", "order_id": self.order_id})
+        opened = self.app.handle({"operation": "orders", "action": "change_begin", "order_id": self.order_id,
+                                  "delivery_only": delivery_only})
         self.assertTrue(opened["editing"])
+        return topup, product
+
+    def interrupt(self, provider="oda", *, applied=False, minimum=4, prior_addition=False):
+        topup, product = self.begin(provider)
         if prior_addition:
             self.assertTrue(topup.ensure(self.app, product, 3)["ensured"])
             self.assertEqual(self.store.read()["order_change"]["kind"], "addition")
@@ -112,6 +123,24 @@ class EditAbortTests(unittest.TestCase):
         self.assertIsNotNone(before["pending_cart_change"])
         self.assertNotIn(self.token, before.get("cart_change_receipts", {}))
         self.assert_no_writes()
+
+    def test_delivery_only_prevents_cart_writes_even_before_window_selection(self):
+        for provider in ("oda", "mathem", "meny"):
+            with self.subTest(provider=provider):
+                _, product = self.begin(provider, delivery_only=True)
+                self.restart()
+                before = self.store.read()
+                self.assertTrue(before["order_change"]["delivery_only"])
+                self.assertFalse(before["order_change"].get("requested_delivery"))
+                self.app.handle({"operation": "cart", "action": "get"})
+                with patch.object(self.shop, "call", wraps=self.shop.call) as calls:
+                    for request in ({"action": "change", "operations": [{"product_id": product, "quantity": 1}]},
+                                    {"action": "ensure", "requirements": [
+                                        {"product_id": product, "product_name": "Synthetic", "quantity": 4}]}):
+                        with self.assertRaisesRegex(HouseholdError, "delivery-only"):
+                            self.app.handle({"operation": "cart", **request})
+                    self.assertNotIn("manipulate_cart", [call.args[0] for call in calls.call_args_list])
+                self.assertEqual(self.store.read(), before)
 
     def test_unchanged_rejection_and_lost_response_keep_the_physical_cart_and_archive_uncertainty(self):
         for provider in ("oda", "mathem"):
