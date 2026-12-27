@@ -950,18 +950,40 @@ def _cart_view(action: str, result: dict[str, Any], offset: int, limit: int, sec
     from rpc_client import normalize_provider_failure
     if failure := normalize_provider_failure(result.get("provider_failure")):
         view["provider_failure"] = failure
+    edit_abort = action in {"review_edit_abort", "accept_edit_abort"}
+    if edit_abort:
+        view.update(_fields(result, ("edit_abort_available", "edit_review_digest", "tracking_status",
+                                     "editing_aborted", "cart_retained", "retry_allowed")))
+        # A local disposition receipt does not establish a fresh cart observation.
+        if not result.get("edit_abort_available") and "cart" not in result:
+            return view
     if isinstance(result.get("cart_plan"), dict):
         view["cart_plan"] = _fields(result["cart_plan"], ("provider", "status", "menu_ref", "cart_digest", "approved", "ownership_review"))
         view["cart_plan"]["items"] = _cart_plan_items(result["cart_plan"], offset, limit)
     cart = result.get("cart") if isinstance(result.get("cart"), dict) else result
+    from core import HouseholdError, cart_contents, cart_summary
+    if edit_abort:
+        try:
+            # A missing total is acceptable for this review. A missing quantity
+            # must never be displayed as the ordinary summary's default of one.
+            quantities = cart_contents(cart, require_quantities=True)
+        except HouseholdError:
+            view.pop("cart_digest", None)
+            view.pop("edit_review_digest", None)
+            view["cart_normalization"] = "unavailable"
+            if action == "review_edit_abort":
+                view["edit_abort_available"] = False
+                view["next"] = "Read the complete current cart before accepting any edit disposition."
+            return view
     try:
-        from core import HouseholdError, cart_summary
         summary = cart_summary(cart)
     except HouseholdError:
         # A provider can omit its total. Preserve the write outcome without
         # exposing raw provider internals or minting a writable cart digest.
-        if result.get("accept_current_available") and result.get("cart_write_pending") and view.get("cart_digest"):
-            from core import cart_contents
+        if edit_abort:
+            summary = quantities
+            view["cart_normalization"] = "quantities_only"
+        elif result.get("accept_current_available") and result.get("cart_write_pending") and view.get("cart_digest"):
             summary = cart_contents(cart, require_quantities=True)
             view["cart_normalization"] = "quantities_only"
         else:
@@ -973,7 +995,7 @@ def _cart_view(action: str, result: dict[str, Any], offset: int, limit: int, sec
              for item in summary.get("items", []) if isinstance(item, dict)]
     for line in lines:
         line["name"] = _display_text(line.get("name"), 500)
-    if section in {"summary", "items"}:
+    if edit_abort or section in {"summary", "items"}:
         view["lines"] = _page(lines, offset, limit, "items")
     else:
         view["line_count"] = len(lines)

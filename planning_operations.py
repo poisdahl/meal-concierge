@@ -6521,6 +6521,11 @@ class PlanningOperations:
 
     def _cart(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action", "get")
+        if action in {"review_edit_abort", "accept_edit_abort"}:
+            from cart_edit_abort import handle
+            return handle(self, request, time.monotonic() + MENY_CART_TIMEOUT)
+        if "edit_review_digest" in request or "owner_authorization" in request:
+            raise HouseholdError("Only accept_edit_abort takes an edit review and owner instruction")
         cart_only = request.get("cart_only", False)
         if type(cart_only) is not bool:
             raise HouseholdError("cart_only must be a boolean")

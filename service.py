@@ -676,7 +676,8 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                         raise
             pending_cart = self.store.read().get("pending_cart_change")
         if pending_cart and (
-            (operation == "cart" and request.get("action", "get") not in {"get", "reconcile_change", "accept_current"})
+            (operation == "cart" and request.get("action", "get") not in {
+                "get", "reconcile_change", "accept_current", "review_edit_abort", "accept_edit_abort"})
             or (operation == "products" and request.get("action") == "apply")
             or operation == "checkout"
             or (operation == "orders" and request.get("action") not in {None, "list", "get"})
