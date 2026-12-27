@@ -1,4 +1,7 @@
-"""Pure selectors for a checkout's current review; not dispatch/closure proof."""
+"""Pure decisions from the current checkout and its retained payment evidence."""
+import hashlib
+import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -56,6 +59,168 @@ def payment_approval_recorded(pending):
     return bool(pending.get('vipps_accepted_confirmation_id') or pending.get('owner_payment_report_id')
                 or pending.get('prior_payment_approval_id')
                 or any(attempt_approved(attempt) for attempt in prior_payment_attempts(pending)))
+
+
+def vipps_expiry_proven(attempt):
+    context = attempt.get("vipps_request_context") or {}
+    digest = context.get("gateway_url_digest")
+    return (isinstance(digest, str) and bool(re.fullmatch(r"[0-9a-f]{64}", digest))
+            and attempt.get("vipps_expiry_gateway_digest") == digest)
+
+
+def switch_closes_active_attempt(pending):
+    child = pending.get("recovery")
+    attempt = child if child and child.get("status") != "awaiting_confirmation" else pending
+    switch = attempt.get("payment_switch") or {}
+    return (switch.get("source_confirmation_id") == attempt.get("confirmation_id")
+            and (switch.get("closure") or {}).get("status") == "closed")
+
+
+def checkout_payment_closed(pending):
+    if payment_approval_recorded(pending) or pending.get("reopened_vipps_requests"):
+        return False
+    child = pending.get("recovery")
+    attempt = current_review(pending)
+    closure = (attempt.get("payment_abort") or {}).get("closure") or {}
+    failure = attempt.get("payment_failure") or {}
+    order_id = child.get("order_id") if isinstance(child, Mapping) else pending.get("unpaid_order_id")
+    if isinstance(child, Mapping) and child.get("status") == "awaiting_confirmation":
+        retained_source = child.get("closed_source")
+        if (child.get("prior_vipps_request_status") == "expired"
+                and not vipps_expiry_proven(retained_source or {})):
+            return False
+        if (isinstance(retained_source, Mapping)
+                and retained_source.get("confirmation_id") != child.get("confirmation_id")
+                and retained_source.get("order_id") == pending.get("unpaid_order_id")
+                and checkout_payment_closed({**pending, "recovery": retained_source})):
+            return True
+        switch = child.get("payment_switch") or {}
+        source = switch.get("closure") or {}
+        untouched = not any(child.get(key) for key in (
+            "authentication_context", "vipps_request_context", "payment_requested_at",
+            "vipps_request_attempted_at", "payment_failure", "payment_abort"))
+        card_source_closed = (
+            source.get("source") in {"oda_three_ds", "native_payment_failure"}
+            and source.get("terminal_status") == ("checkout-payment-retry" if source.get("source") == "oda_three_ds" else "FAILED")
+            and source.get("order_id") == order_id
+            and (isinstance(source.get("payment_id"), str) and bool(source["payment_id"])
+                 or isinstance(source.get("card_failure_context"), Mapping)
+                 and isinstance(source["card_failure_context"].get("checkout_request_digest"), str)
+                 and re.fullmatch(r"[0-9a-f]{64}", source["card_failure_context"]["checkout_request_digest"])))
+        vipps_source_closed = (
+            source.get("terminal_status") in {"REJECTED", "FAILED", "TIMEOUT"}
+            and isinstance(source.get("gateway_url_digest"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", source["gateway_url_digest"]))
+        source_closed = (switch.get("status") == "closed"
+            and isinstance(switch.get("source_confirmation_id"), str)
+            and switch["source_confirmation_id"] != child.get("confirmation_id")
+            and switch.get("checkout_payment") == (child.get("browser_review") or {}).get("payment_choice")
+            and child.get("order_id") == pending.get("unpaid_order_id")
+            and untouched and source.get("status") == "closed"
+            and (card_source_closed or vipps_source_closed))
+        return bool(source_closed)
+    method = review_method(pending, attempt)
+    if method == "saved_card":
+        context = attempt.get("authentication_context") or {}
+        positively_closed = (closure.get("status") == "closed"
+            and closure.get("order_id") == order_id
+            and closure.get("payment_id") == context.get("payment_id")
+            and (closure.get("source"), closure.get("terminal_status")) in {
+                ("oda_three_ds", "checkout-payment-retry"),
+                ("native_payment_failure", "FAILED")})
+    elif method == "vipps":
+        context = attempt.get("vipps_request_context") or {}
+        positively_closed = (closure.get("status") == "closed"
+            and closure.get("gateway_url_digest") == context.get("gateway_url_digest")
+            and closure.get("terminal_status") in {"REJECTED", "FAILED", "TIMEOUT"})
+    else:
+        positively_closed = False
+    card_context = attempt.get("authentication_context") or {}
+    card_identity = (isinstance(card_context, Mapping)
+                     and isinstance(card_context.get("tab_id"), str) and bool(card_context["tab_id"])
+                     and (isinstance(card_context.get("payment_id"), str) and bool(card_context["payment_id"])
+                          or isinstance(card_context.get("checkout_request_id"), str)
+                          and bool(card_context["checkout_request_id"])
+                          and isinstance(card_context.get("checkout_request_digest"), str)
+                          and re.fullmatch(r"[0-9a-f]{64}", card_context["checkout_request_digest"])))
+    native_failure = (method == "saved_card" and card_identity and failure.get("payment_failed") is True
+                      and failure == {"payment_failed": True, "order_id": order_id})
+    vipps_failure = method == "vipps" and vipps_expiry_proven(attempt)
+    return positively_closed or native_failure or vipps_failure
+
+
+VIPPS_REJECTIONS = frozenset({"REJECTED", "FAILED", "TIMEOUT"})
+
+
+def unobserved_card_recovery(pending):
+    """A claimed recovery click without a bank response still belongs to this order."""
+    child = pending.get("recovery") or {}
+    return (child.get("status") == "clicking" and review_method(pending, child) == "saved_card"
+            and child.get("authentication_unresolved") is True and not child.get("authentication_context")
+            and not child.get("payment_failure") and not checkout_payment_closed(pending))
+
+
+def declined_card_switch(pending, payment, records):
+    """Only a proven decline can reopen the same explicit, interactive card choice."""
+    child = pending.get("recovery") or {}
+    review = child.get("browser_review") or {}
+    order = pending.get("unpaid_order_id")
+    if (not order or payment.get("method") != "saved_card" or payment != review.get("payment_choice")
+            or any(pending.get(key) for key in ("order_change", "occurrence", "automatic_checkout", "scheduler_context"))
+            or child.get("status") != "clicking" or child.get("explicit_switch") is not True
+            or child.get("payment_action") != "same_order_payment"
+            or child.get("order_id") != order or review.get("order_id") != order
+            or child.get("payment_abort") or child.get("authentication_unresolved")
+            or child.get("payment_failure") != {"payment_failed": True, "order_id": order}
+            or not checkout_payment_closed(pending)):
+        return False
+    # The newest decline says nothing about earlier lost card responses.
+    for attempt in retained_payment_attempts(pending, records):
+        if attempt_approved(attempt):
+            return False
+        if review_method(pending, attempt) == "saved_card":
+            source = {**pending, "recovery": None if attempt is pending else attempt}
+            if not checkout_payment_closed(source):
+                return False
+    return unclosed_vipps_dispatch(pending, records)
+
+
+def vipps_context_digest(context):
+    return hashlib.sha256(json.dumps(context, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def archived_expiry_matches(pending, attempt, records):
+    """Only the previously observed, archived mobile dispatch can use this receipt."""
+    proof = pending.get("archived_vipps_expiry")
+    if not proof or attempt is pending or attempt is pending.get("recovery"):
+        return False
+    token = attempt.get("confirmation_id")
+    context = attempt.get("vipps_request_context") or {}
+    digest = context.get("gateway_url_digest")
+    return (isinstance(proof, Mapping) and proof.get("confirmation_id") == token
+            and proof.get("terminal_status") in VIPPS_REJECTIONS
+            and proof.get("order_id") == context.get("order_id") == pending.get("unpaid_order_id")
+            and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+            and proof.get("context_digest") == vipps_context_digest(context)
+            and (records.get(token) or {}).get("failed_attempt") is attempt)
+
+
+def unclosed_vipps_dispatch(pending, records=None, *, exclude=None):
+    """A lost tab cannot close a recorded mobile dispatch, regardless of elapsed time."""
+    if pending.get("reopened_vipps_requests"):
+        return True
+    for attempt in retained_payment_attempts(pending, records or {}):
+        if (attempt is exclude or review_method(pending, attempt) != "vipps"
+                or attempt.get("vipps_request_status") not in {"sent", "dispatching", "unknown"}
+                or not (attempt.get("vipps_request_attempted_at") or attempt.get("payment_requested_at"))):
+            continue
+        if archived_expiry_matches(pending, attempt, records or {}):
+            continue
+        source = {**pending, "recovery": None if attempt is pending else attempt}
+        if (not checkout_payment_closed(source)
+                and not switch_closes_active_attempt(source)):
+            return True
+    return False
 
 
 def _oda_paid_abort_matches(pending, attempt):

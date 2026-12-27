@@ -40,7 +40,7 @@ class DeliveryRecoveryTests(unittest.TestCase):
                     self.assertEqual(pending["operation_id"], self.selected["operation_id"])
                 self.assertEqual(pending["candidate"]["slot_ref"], self.selected["slot_ref"])
                 if provider == "meny":
-                    arguments = {"delivery_slot_id": 77}
+                    arguments = {"delivery_slot_id": pending["candidate"]["provider_slot_id"]}
                 elif "is_unattended_delivery" in arguments:
                     self.shop.cart["isUnattendedDelivery"] = arguments["is_unattended_delivery"]
                 reply = call(tool, arguments, **kwargs)
@@ -284,6 +284,85 @@ class DeliveryRecoveryTests(unittest.TestCase):
                 self.restart()
                 self.assertTrue(self.app.handle(self.selected)["historical"])
                 self.assertEqual(self.writes(), 1)
+
+    def test_generated_id_replays_the_original_window_after_a_different_selection(self):
+        for provider in ("oda", "mathem", "meny"):
+            with self.subTest(provider=provider):
+                self.fixture(provider)
+                self.lose_reply = False
+                self.selected.pop("operation_id")
+                first = self.app.handle(self.selected)
+                token = first["operation_id"]
+                original = {**self.selected, "operation_id": token}
+                self.assertEqual(self.store.read()["delivery_receipts"][token]["result"], first)
+                self.selected.update(slot_ref=self.shop.delivery_slots["slots"][0]["slot_ref"], operation_id="next")
+                latest = self.app.handle(self.selected)
+                self.assertNotEqual(first["price_display"], latest["price_display"])
+                self.restart()
+                before = self.store.read()
+                reads = len(self.shop.calls)
+                for request in (original, {**self.reconcile, "operation_id": token}):
+                    self.assertEqual(self.app.handle(request), {
+                        **first, "historical": True, "idempotent": True, "superseded": True})
+                with self.assertRaisesRegex(HouseholdError, "another selection"):
+                    self.app.handle({**self.selected, "operation_id": token})
+                self.assertEqual(self.app.handle({**self.selected, "operation_id": None})["operation_id"], "next")
+                self.assertEqual(before["delivery_selection"]["slot"], latest["selected"])
+                self.assertEqual(before, self.store.read())
+                self.assertEqual(len(self.shop.calls), reads)
+                self.assertEqual(self.writes(), 2)
+
+    def test_legacy_generated_receipt_survives_a_pending_and_then_reconciled_renewal(self):
+        self.fixture()
+        self.selected.pop("operation_id")
+        self.lose_reply = False
+        first = self.app.handle(self.selected)
+        token = first["operation_id"]
+        with self.store.locked() as state:
+            # Earlier builds kept a generated ID only on the last receipt.
+            state.pop("delivery_receipts", None)
+        self.restart()
+        self.lose_reply = True
+        with self.assertRaisesRegex(HouseholdError, "lost acknowledgement"):
+            self.app.handle({**self.selected, "operation_id": "renewal"})
+        self.restart()
+        pending = self.store.read()
+        old_read = {**self.reconcile, "operation_id": token}
+        previous = self.app.handle(old_read)
+        self.assertTrue(previous["historical"])
+        self.assertNotIn("superseded", previous)
+        with self.assertRaisesRegex(HouseholdError, "original delivery selection"):
+            self.app.handle({**self.selected, "operation_id": token})
+        self.assertEqual(self.store.read(), pending)
+        self.assertTrue(self.app.handle({**self.reconcile, "operation_id": "renewal"})["reconciled"])
+        self.restart()
+        saved = self.store.read()
+        self.assertEqual(saved["delivery_receipts"][token], pending["last_delivery_receipt"])
+        self.assertEqual(saved["last_delivery_receipt"]["operation_id"], "renewal")
+        self.assertTrue(self.app.handle({**self.selected, "operation_id": token})["historical"])
+        self.assertEqual(self.writes(), 2)
+
+    def test_generated_id_keeps_the_exact_accepted_review_after_renewal(self):
+        self.fixture()
+        self.selected.pop("operation_id")
+        self.lose()
+        token = self.store.read()["pending_delivery_selection"]["operation_id"]
+        self.shop.delivery_slots["slots"][1]["price_ore"] += 100
+        request = {**self.reconcile, "operation_id": token}
+        review = self.app.handle(request)
+        accept = {**request, "action": "accept_current", "current_digest": review["current_digest"]}
+        accepted = self.app.handle(accept)
+        self.assertTrue(accepted["accepted_current"])
+        self.lose_reply = False
+        self.app.handle({**self.selected, "operation_id": "renewal"})
+        self.restart()
+        calls = len(self.shop.calls)
+        self.assertEqual(self.app.handle(accept), {
+            **accepted, "historical": True, "idempotent": True, "superseded": True})
+        with self.assertRaisesRegex(HouseholdError, "original review"):
+            self.app.handle({**accept, "current_digest": "stale"})
+        self.assertEqual(len(self.shop.calls), calls)
+        self.assertEqual(self.writes(), 2)
 
     def test_unattended_preference_preserved_when_omitted(self):
         self.fixture()

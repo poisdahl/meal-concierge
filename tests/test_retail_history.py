@@ -179,6 +179,110 @@ class RetailHistoryTests(unittest.TestCase):
             self.assertEqual(case.checkout()["order_id"], "new-order")
         self.assertEqual(case.phone_requests, 1)
 
+    def test_rejected_page_cannot_hide_a_competing_order_after_restart(self):
+        case = retail.RetailCheckoutAttributionTests()
+        for provider, invalid in product(case.providers, ("overlap", "contradiction", "incomplete", "duplicate")):
+            with self.subTest(provider=provider, invalid=invalid), case.shopping(provider):
+                case.dispatch()
+                target = case.receipt["orderNumber"]
+                rival = {"orderNumber": "other"}
+                first = {"orders": [case.receipt], "hasMore": True}
+                pages = {
+                    "overlap": [first, {"orders": [case.receipt, rival], "hasMore": False}],
+                    "contradiction": [{"orders": [case.receipt, rival], "hasNext": False, "hasMore": True}],
+                    "incomplete": [first, {"orders": [rival]}],
+                    "duplicate": [{"orders": [case.receipt, rival, rival], "hasMore": False}],
+                }[invalid]
+                with patch.object(case.shop, "call", side_effect=pages) as read, self.assertRaises(HouseholdError):
+                    case.checkout("reconcile", confirmation_id=case.token)
+                self.assertEqual([c.args[0] for c in read.call_args_list], ["get_orders"] * len(pages))
+                case.restart()
+                pending = case.app.store.read()["pending_checkout"]
+                self.assertCountEqual(pending["retail_candidate_ids"], [target, "other"])
+                case.shop.orders.append(case.receipt)
+                case.assert_held()
+                case.shop.orders.append({**case.receipt, **rival, "deliveryDate": "2026-09-19",
+                                         "deliverySlotDisplay": "2026-09-19 09:00 - 12:00"})
+                case.assert_only_matching_receipt()
+
+    def test_incomplete_legacy_baseline_cannot_attribute_an_older_identical_receipt(self):
+        case = retail.RetailCheckoutAttributionTests()
+        for provider, retained in product(case.providers, (True, False)):
+            with self.subTest(provider=provider, retained=retained), case.shopping(provider):
+                case.dispatch()
+                case.shop.orders.append(case.receipt)
+                for baseline in ({"orders": [], "hasMore": True}, {"orders": rows(1, PAGE_SIZE)},
+                                 {"orders": [], "page": 2, "hasMore": False}, {"orders": [], "size": 1}):
+                    with case.app.store.locked() as state:
+                        pending = state["pending_checkout"]
+                        pending["orders_before"] = baseline
+                        if retained:
+                            pending["unpaid_order_id"] = case.receipt["orderNumber"]
+                    case.restart()
+                    before = case.app.store.read()
+                    result = case.checkout("reconcile", confirmation_id=case.token)
+                    self.assertFalse(result["confirmed"])
+                    self.assertTrue(result["payment_replacement_blocked"])
+                    self.assertEqual(result["checkout_recovery"]["order_evidence"], "incomplete_baseline")
+                    workflow = case.app.handle({"operation": "status"})["workflow"]
+                    self.assertEqual(workflow["checkout_recovery"], result["checkout_recovery"])
+                    self.assertIn("incomplete", workflow["next_action"]["reason"])
+                    with self.assertRaisesRegex(HouseholdError, "Incomplete merchant history"):
+                        case.checkout("prepare", recovery=True)
+                    if provider == "oda":
+                        held = case.checkout("review_retirement", confirmation_id=case.token)
+                        self.assertFalse(held["retirement_available"])
+                        self.assertEqual(held["reason"], "incomplete_baseline")
+                    self.assertEqual(case.app.store.read(), before)
+                    self.assertEqual(case.browser.checkout_clicks, case.clicks)
+
+    def test_payment_response_can_resolve_incomplete_legacy_history(self):
+        case = vipps.OdaCheckoutIdentityTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.submit(None)
+        with case.app.store.locked() as state:
+            state["pending_checkout"]["orders_before"]["hasMore"] = True
+        case.shop.tracking = "delivered"
+        self.assertFalse(case.checkout()["confirmed"])
+        with patch.object(case.browser, "checkout_vipps_order_id", create=True, return_value="new-order"):
+            self.assertEqual(case.checkout()["order_id"], "new-order")
+        self.assertEqual(case.phone_requests, 1)
+
+    def test_bare_internal_id_is_not_a_baseline_order_number(self):
+        case = retail.RetailCheckoutAttributionTests()
+        for provider in case.providers:
+            with self.subTest(provider=provider), case.shopping(provider):
+                case.shop.orders.append({"id": "internal"})
+                with self.assertRaises(HouseholdError):
+                    case.checkout("prepare")
+                self.assertEqual(case.browser.checkout_clicks, 0)
+                self.assertIsNone(case.app.store.read()["pending_checkout"])
+
+    def test_unidentifiable_or_excess_competitors_retain_a_bounded_hold(self):
+        case = retail.RetailCheckoutAttributionTests()
+        for provider, invalid in product(case.providers, ("conflict", "unreadable", "internal_id", "oversize")):
+            with self.subTest(provider=provider, invalid=invalid), case.shopping(provider):
+                case.dispatch()
+                extras = {"conflict": [{"orderNumber": "other", "order_number": "different"}],
+                          "internal_id": [{"id": "internal"}],
+                          "unreadable": [None, {"orderNumber": "plausible"}],
+                          "oversize": rows(1, PAGE_SIZE * MAX_PAGES + 5)}[invalid]
+                page = {"orders": [case.receipt, *extras], "hasMore": False}
+                with patch.object(case.shop, "call", return_value=page), self.assertRaises(HouseholdError):
+                    case.checkout("reconcile", confirmation_id=case.token)
+                case.restart()
+                pending = case.app.store.read()["pending_checkout"]
+                self.assertTrue(pending["candidate_binding_ambiguous"])
+                self.assertLessEqual(len(pending["retail_candidate_ids"]), PAGE_SIZE * MAX_PAGES)
+                if invalid == "unreadable":
+                    self.assertIn("plausible", pending["retail_candidate_ids"])
+                if invalid == "internal_id":
+                    self.assertEqual(pending["retail_candidate_ids"], [case.receipt["orderNumber"]])
+                case.shop.orders.append(case.receipt)
+                case.assert_held()
+                self.assertTrue(case.app.store.read()["pending_checkout"]["candidate_binding_ambiguous"])
+
     def test_overlapping_baseline_stops_before_dispatch(self):
         case = retail.RetailCheckoutAttributionTests()
         with case.shopping("oda"):

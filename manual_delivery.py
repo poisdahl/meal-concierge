@@ -41,7 +41,9 @@ def replay(state, request):
         raise HouseholdError("Delivery operation_id belongs to another selection")
     if request["action"] == "accept_current" and request.get("current_digest") != receipt.get("accepted_digest"):
         raise HouseholdError("Delivery acceptance does not match the original review")
-    return {**receipt["result"], "historical": True, "idempotent": True}
+    superseded = (state.get("last_delivery_receipt") or {}).get("operation_id") != token
+    return {**receipt["result"], "historical": True, "idempotent": True,
+            **({"superseded": True} if superseded else {})}
 
 
 def _guard(state, claim):
@@ -291,9 +293,12 @@ def _settle(app, claim, change, deadline, *, immediate=False, current_date=None,
         receipt = {"operation_id": token, "intent_digest": _digest(_intent(claim)),
                    "hold_deadline": cutoff.isoformat() if cutoff else None,
                    "accepted_digest": acceptance, "result": result}
+        receipts = state.setdefault("delivery_receipts", {})
+        # Older builds kept generated IDs only on the most recent receipt.
+        if previous := state.get("last_delivery_receipt"):
+            receipts.setdefault(previous["operation_id"], previous)
+        receipts[token] = receipt
         state["last_delivery_receipt"] = receipt
-        if claim["caller_keyed"]:
-            state.setdefault("delivery_receipts", {})[token] = receipt
         del state["pending_delivery_selection"]
     if slot and not change and not closed and (context := app._menu_start_context(state, slot)):
         result["menu_start"] = context

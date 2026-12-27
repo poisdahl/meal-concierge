@@ -159,7 +159,10 @@ page in place. Repeated confirmation/reconciliation uses the original journal.
 The original dispatch observes the native 3D Secure transition and retains its
 tab/payment identity privately with the pending attempt. A visible bank
 challenge returns `authentication_required=true`, `awaiting_user_payment=true`
-and `authentication_mode="bank_ui"`; the user approves in their own bank app or
+and `authentication_mode="bank_ui"` when the payment may proceed. A recorded
+approval or conflicting order evidence keeps both flags false even if
+`authentication_status` still reports a challenge. In that case the agent
+must not select a bank app. Otherwise the user approves in their own bank app or
 the existing bank page, then reconciles the same `confirmation_id`. Hidden
 fingerprinting alone does not establish a user action. `authentication_status`
 is `challenge`, `awaiting_outcome` or `unavailable`; all preserve an unconfirmed
@@ -223,6 +226,14 @@ pages stop preparation. A receipt already recorded locally cannot become
 a new purchase when it reappears in history. If two orders could match,
 or the details of a competing order are unavailable, reconcile the same
 attempt. A restart or a shorter history does not resolve the conflict.
+If a page fails validation after submission, the service retains readable
+candidate IDs before returning the error. A row with an unreadable identity
+or more than 400 outstanding candidates leaves an ambiguity warning. A
+later short list alone cannot establish which order belongs to this attempt.
+Only an explicit `orderNumber` or `order_number` identifies a listed receipt.
+An internal `id` may refer to a different record. Older open attempts with
+incomplete pre-checkout history need independent payment evidence. An
+unpaid order number inferred from a list cannot rule out an older purchase.
 
 An Oda checkout can retain the order number from its original Vipps payment
 response before requesting mobile approval. This requires a single new
@@ -231,6 +242,9 @@ order number constrains later reads. It gives no authority to pay again
 and does not establish acceptance. A missing response leaves the original
 payment pending for reconciliation. For both saved cards and Vipps, a
 payable order page prevents confirmation from coarse paid tracking.
+Even a fulfilled receipt can belong to a separate purchase while an
+unidentified mobile request remains open. Reconcile for the original
+payment's order number or recorded approval and matching merchant evidence.
 
 For an Oda new order the service checks retained Vipps requests before
 preparing a replacement and again before entering payment submission. A
@@ -244,6 +258,21 @@ establish closure. For an explicit request to switch to a saved card,
 `switch_payment` can prepare a fresh review of the same verified payable
 order. If the first request may still be open, show the warning and never
 approve both. An active request or recorded approval still blocks dispatch.
+After a verified decline of that card, a new explicit `switch_payment`
+request for the same card and current confirmation can prepare another
+warned review. Each review needs separate confirmation. A missing card
+response, an earlier unresolved card or a different card blocks this path.
+Discarding an unused switch may restore an earlier payment. Reconcile the
+restored confirmation to read the merchant again. Confirming that reference
+again only returns the protected result.
+
+If a card switch stopped before submission, an explicit reconciliation of
+the original can observe a terminal rejection, failure or timeout on the
+one archived Vipps request. A matching gateway, amount and order are
+required. A local timeout has no effect. A later active payment or approval
+blocks a new payment. A lost response to a card submission still requires
+reconciliation. Expiry of the old mobile request cannot close that card
+payment.
 See the [checkout transition map](checkout-transitions.md).
 
 Oda's tracking result can temporarily conflict with its exact order page. When
@@ -693,7 +722,14 @@ is only an observation and is checked against a fresh provider read.
 For a manual selection through the managed service, pass a unique
 `operation_id` with `delivery select`. Reuse it only for the identical
 selection. A completed request returns its historical receipt on replay.
-Older callers that omit the ID receive a generated one. An identical
+Older callers that omit the ID receive a generated one. Save the returned
+ID and use it to replay the historical reservation even after a later
+selection or a restart. A replay after another completed selection carries
+`superseded=true`. No historical receipt proves the current reservation.
+This also works for the latest generated receipt
+from an older build. Earlier receipts that build discarded cannot be
+reconstructed. The original reply may include menu timing advice that
+is omitted from historical receipts. An identical
 unkeyed retry returns the latest matching receipt only if no other manual
 selection has completed since. A deliberate renewal needs a new ID.
 
@@ -953,6 +989,25 @@ restore stale provider outcomes; consult [offline recovery](runtime.md#updates-f
 Status reports pending checkout, cancellation and order-change status
 explicitly without exposing their private payloads, so an uncertain protected
 operation cannot be mistaken for an idle household.
+
+For a dispatched managed Oda or Mathem new order, read
+`workflow.checkout_recovery` alongside `workflow.next_action`. The summary
+uses saved evidence only. The usual status connection checks still apply.
+Both raw and agent views include the same fields.
+
+| Field | Meaning |
+| --- | --- |
+| `order_evidence` | `no_candidate`, `possible_order`, `retained_order`, `payment_order`, `multiple_candidates`, `conflicting_orders`, `historical_ambiguity` or `incomplete_baseline`. The last four warn of competing, contradictory or incomplete evidence. A payment order number alone does not establish a successful purchase. |
+| `candidate_count` | Number of possible orders retained from history. An exact payment order may be known separately. Zero or one does not override historical ambiguity. |
+| `payment_evidence` | `approval_recorded`, `mobile_request_unresolved`, `card_dispatch_unresolved` or `unknown`. These describe the recorded evidence. None establishes settlement or authorizes a retry. |
+
+An unresolved `checkout reconcile` result may also include
+`checkout_recovery.receipt_gaps` from that read. A candidate can be missing
+from history (`missing_from_history`), unavailable (`read_failed`), inconsistent
+with another observation (`inconsistent_details`), incomplete or different
+from the review (`checkout_mismatch`), or still unverified for an inferred
+order or an unbound request (`unverified_target`). Status does not repeat those transient
+observations. Preserve the original attempt and follow the returned action.
 
 The socket is mode `0660`, assigned to the configured group, and placed under
 the private meal-concierge directory by the installer. The service checks the

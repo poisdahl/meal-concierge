@@ -733,7 +733,8 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                 "build": deepcopy(BUILD_IDENTITY),
                 "capacity_warnings": capacity_warnings(state),
                 "confirmation_policy": self.confirmation_policy,
-                "workflow": workflow_status(state, now=self._now(), managed_recovery=self.managed_recovery and self.browser is not None),
+                "workflow": workflow_status(state, now=self._now(), managed_recovery=self.managed_recovery,
+                                            browser_available=self.browser is not None),
                 "store_readiness": self._store_readiness(state.get("checkout_payment")),
                 **({"currency": "SEK", "checkout": "guarded_saved_card" if self.browser is not None else "manual", "store_url": "https://www.mathem.se/se/"} if self.provider == "mathem" else {}),
             }

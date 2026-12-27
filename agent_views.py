@@ -915,7 +915,7 @@ def _status_view(result: dict[str, Any], offset: int, limit: int, section: str) 
         view["integration"]["server"] = _fields(server, ("name", "version"))
     workflow = result.get("workflow")
     if isinstance(workflow, dict):
-        view["workflow"] = _fields(workflow, ("cart_status", "delivery_status", "checkout_status",
+        view["workflow"] = _fields(workflow, ("cart_status", "delivery_status", "checkout_status", "checkout_recovery",
                                               "email_status", "next_action", "settled", "resume"))
         view["workflow"]["menu"] = _assessment_view(workflow.get("menu"), offset, limit, section)
     if isinstance(result.get("store_readiness"), dict):

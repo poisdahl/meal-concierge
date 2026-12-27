@@ -1,13 +1,14 @@
 """Bounded order-history reads for managed checkout attribution."""
+from collections.abc import Mapping
 from copy import deepcopy
 import time
 
 from core import HouseholdError
-from retail_order_evidence import listed_ids
+from retail_order_evidence import PAGE_SIZE, listed_ids
 
 
-PAGE_SIZE = 20
 MAX_PAGES = 20
+MAX_CANDIDATES = PAGE_SIZE * MAX_PAGES
 
 
 def _has_more(page, number):
@@ -29,23 +30,48 @@ def _has_more(page, number):
     return bool(flags and flags[0])
 
 
+def _possible_ids(page):
+    """A rejected page can still show competitors. Never use it to rule one out."""
+    rows = page.get("orders") if isinstance(page, Mapping) else None
+    visible = set()
+    if not isinstance(rows, list):
+        return visible, False
+    ambiguous = len(rows) > MAX_CANDIDATES
+    for row in rows[:MAX_CANDIDATES]:
+        try:
+            visible.update(listed_ids({"orders": [row]}))
+        except HouseholdError:
+            # Neither alias of a conflicting row is an exact order number.
+            ambiguous = True
+    return visible, ambiguous
+
+
 def complete_history(client, first, deadline, *, baseline=False, before_next=None):
     """Complete a fresh history. Compact later pages only for a pre-dispatch baseline."""
     page = first
     rows = []
     seen = set()
     for number in range(1, MAX_PAGES + 1):
-        identities = listed_ids(page, require_complete=False)
-        more = _has_more(page, number)
-        if len(identities) > PAGE_SIZE or not identities and (more or number > 1):
-            raise HouseholdError("Merchant order history returned an invalid page length")
-        if seen.intersection(identities):
-            raise HouseholdError("Merchant order history overlaps between pages")
+        try:
+            if (isinstance(page, Mapping) and isinstance(page.get("orders"), list)
+                    and len(page["orders"]) > PAGE_SIZE):
+                raise HouseholdError("Merchant order history returned an invalid page length")
+            identities = listed_ids(page, require_complete=False)
+            more = _has_more(page, number)
+            if not identities and (more or number > 1):
+                raise HouseholdError("Merchant order history returned an invalid page length")
+            if seen.intersection(identities):
+                raise HouseholdError("Merchant order history overlaps between pages")
+        except HouseholdError:
+            if before_next is not None:
+                visible, ambiguous = _possible_ids(page)
+                before_next(seen | visible, ambiguous=ambiguous)
+            raise
         seen.update(identities)
         if number == 1 and not more:
             return first
         if baseline and number > 1:
-            rows.extend({"orderNumber": str(row.get("orderNumber") or row.get("order_number") or row["id"])}
+            rows.extend({"orderNumber": str(row.get("orderNumber") or row.get("order_number"))}
                         for row in page["orders"])
         else:
             rows.extend(deepcopy(page["orders"]))

@@ -172,8 +172,18 @@ class RetiredMenuCheckoutTests(unittest.TestCase):
         # FakeBrowser uses one constant ID for every click. Give the new
         # merchant receipt its own ID before reconciling this second order.
         self.shop.orders[-1]["order_number"] = "second-order"
-        paid = self.app.handle({"operation": "checkout", "action": "reconcile", "confirmation_id": token})
+        reconcile = {"operation": "checkout", "action": "reconcile", "confirmation_id": token}
+        # Approval to repeat the basket does not identify the new receipt.
+        held = self.app.handle(reconcile)
+        self.assertFalse(held["confirmed"])
+        self.assertIn("unverified_target", held["checkout_recovery"]["receipt_gaps"])
+        self.assertEqual(self.store.read()["pending_checkout"]["confirmation_id"], token)
+        self.assertEqual(matching_retired_orders(self.store.read(), review["summary"]), [self.retire["order_id"]])
+        self.assertEqual(self.browser.checkout_clicks, 2)
+        with patch.object(self.browser, "checkout_vipps_order_id", create=True, return_value="second-order"):
+            paid = self.app.handle(reconcile)
         self.assertTrue(paid["confirmed"])
+        self.assertEqual(paid["order_id"], "second-order")
         self.assertEqual(paid["repeat_of_retired_order_ids"], [self.retire["order_id"]])
         for replay in (request, approved):
             self.assertTrue(self.app.handle(replay)["idempotent"])
@@ -226,8 +236,18 @@ class RetiredMenuCheckoutTests(unittest.TestCase):
         self.assertFalse(self.store.read().get("recurring_fulfilled"))
         self.shop.orders[-1]["order_number"] = "substitute-order"
         self.shop.orders[-1]["products"][0]["product"].update(id=20, name="Oats")
-        result = self.app.handle({**confirm, "action": "reconcile"})
+        reconcile = {**confirm, "action": "reconcile"}
+        held = self.app.handle(reconcile)
+        self.assertFalse(held["confirmed"])
+        self.assertIn("unverified_target", held["checkout_recovery"]["receipt_gaps"])
+        self.assertFalse(self.store.read().get("recurring_fulfilled"))
+        self.assertEqual(matching_retired_orders(self.store.read(), retired["summary"]), [self.retire["order_id"]])
+        self.assertEqual(self.browser.checkout_clicks, 2)
+        with patch.object(self.browser, "checkout_vipps_request_state",
+                          return_value={"status": "sent", "terminal_status": "ACCEPTED"}):
+            result = self.app.handle(reconcile)
         self.assertTrue(result["confirmed"])
+        self.assertEqual(result["order_id"], "substitute-order")
         self.assertNotIn("repeat_of_retired_order_ids", result)
         state = self.store.read()
         self.assertEqual(state["recurring_fulfilled"][item["fulfillment_key"]]["order_id"], "substitute-order")

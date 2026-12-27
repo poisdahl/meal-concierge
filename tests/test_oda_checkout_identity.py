@@ -125,17 +125,41 @@ class OdaCheckoutIdentityTests(unittest.TestCase):
         self.assertEqual(self.app.store.read(), before)
         self.assertEqual(self.phone_requests, 1)
 
-    def test_unbound_active_request_does_not_claim_paid_lookalike(self):
+    def test_unbound_active_request_does_not_claim_paid_or_fulfilled_lookalike(self):
         self.submit(None)
-        self.shop.tracking = "paid_and_modifiable"
-        self.restart()
-        for status in ("sent", "unknown"):
-            self.browser.vipps_request_state = status
-            result = self.checkout()
-            self.assertFalse(result["confirmed"])
-            self.assertFalse(result.get("recovery_preparation_available"))
-            self.assertEqual(self.app.store.read()["pending_checkout"]["confirmation_id"], self.token)
+        for tracking in ("paid_and_modifiable", "picking", "shipped", "delivered"):
+            self.shop.tracking = tracking
+            for status in ("sent", "prepared", "unknown"):
+                with self.subTest(tracking=tracking, status=status):
+                    self.restart()
+                    self.browser.vipps_request_state = status
+                    result = self.checkout()
+                    self.assertFalse(result["confirmed"])
+                    self.assertIn("unverified_target", result["checkout_recovery"]["receipt_gaps"])
+                    self.assertFalse(result.get("recovery_preparation_available"))
+                    self.assertEqual(self.app.store.read()["pending_checkout"]["confirmation_id"], self.token)
+        self.assertEqual(result["next_action"]["action"], "review_retirement")
+        self.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "sent", "terminal_status": "ACCEPTED"}
+        self.assertTrue(self.checkout()["confirmed"])
         self.assertEqual(self.phone_requests, 1)
+
+    def test_inferred_unpaid_order_does_not_identify_an_unbound_prepared_request(self):
+        self.submit(None)
+        with self.app.store.locked() as state:
+            pending = state["pending_checkout"]
+            for key in ("payment_requested_at", "vipps_request_attempted_at"):
+                pending.pop(key, None)
+            pending["vipps_request_status"] = "prepared"
+        self.browser.vipps_request_state = "prepared"
+        self.shop.tracking = "unpaid_order"
+        self.assertFalse(self.checkout()["confirmed"])
+        self.assertEqual(self.app.store.read()["pending_checkout"]["unpaid_order_id"], "new-order")
+        self.restart()
+        self.shop.tracking = "shipped"
+        self.assertFalse(self.checkout()["confirmed"])
+        self.browser.vipps_request_state = "sent"
+        self.shop.tracking = "paid_and_modifiable"
+        self.assertFalse(self.checkout()["confirmed"])
 
     def test_payable_merchant_page_blocks_false_paid_tracking_even_with_captured_identity(self):
         self.submit()
