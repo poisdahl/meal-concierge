@@ -95,6 +95,38 @@ class LiteralFoodNameTests(unittest.TestCase):
                 for field in ('ingredients', 'product_name', 'allergens', 'may_contain'):
                     self.assertTrue(self.finding(term, food, field=field)['blocked'])
 
+    def test_uncertain_free_from_claims_cannot_override_warnings(self):
+        for term, warning in (('gluten', 'may not be free from gluten'), ('fish', 'not guaranteed free from fish'),
+                              ('wheat', 'cannot guarantee that this product is free of wheat'),
+                              ('gluten', 'cannot guarantee gluten-free wheat flour'),
+                              ('gluten', 'ikke garantert fri for gluten'), ('fish', 'inte fri från fisk'),
+                              ('gluten', 'ikke garantert fri for spor av gluten'),
+                              ('gluten', 'ikke fri for spor av hvete'), ('fish', 'inte fri från spår av fisk')):
+            with self.subTest(term=term, warning=warning):
+                profile = {'diet': {'rules': [{'kind': 'allergy', 'term': term}], 'uncertainty_permissions': [
+                    {'kind': 'allergy', 'term': term, 'product_ref': 1, 'condition': 'unknown',
+                     'accepted': True, 'notify': True}]}}
+                for field in ('ingredients', 'product_name', 'allergens', 'may_contain'):
+                    finding = self.finding(term, warning, field=field)
+                    self.assertTrue(finding['blocked'])
+                    self.assertFalse(covered(profile, finding))
+                conflicting = {'may_contain': warning, 'allergen_free_from': [term]}
+                self.assertTrue(assess(profile, {'dietary_evidence': conflicting})[0]['blocked'])
+                self.assertTrue(self.finding(term, warning, recipe=True)['blocked'])
+
+    def test_a_separate_warning_does_not_negate_an_affirmative_claim(self):
+        for term, claim in (('milk', 'May contain nuts but milk-free'), ('milk', 'May contain egg and is milk-free'),
+                            ('wheat', 'May contain gluten but free of wheat')):
+            self.assertEqual(self.finding(term, claim)['condition'], 'unknown')
+        for term in ('milk', 'egg', 'gluten'):
+            self.assertEqual(self.finding(term, term + '-free from day one')['condition'], 'unknown')
+        for term in ('gluten', 'fish', 'wheat'):
+            claim = 'Not for resale. Free from ' + term
+            self.assertEqual(self.finding(term, claim)['condition'], 'unknown')
+            profile = {'diet': {'rules': [{'kind': 'allergy', 'term': term}]}}
+            evidence = {'ingredients': claim, 'allergen_free_from': [term]}
+            self.assertEqual(assess(profile, {'dietary_evidence': evidence})[0]['condition'], 'compatible_label')
+
     def test_seafood_groups_are_directional(self):
         for term, food in (('fisk', 'laksefilet'), ('fish', 'torskefilet'), ('fish', 'laxfilé'),
                            ('laks', 'laksefilet'), ('skalldyr', 'reker'), ('shellfish', 'räkor'),

@@ -171,9 +171,16 @@ def retail_evidence(product, detail, *, cart_name=None):
     return result
 
 
+def _qualified_warning(before):
+    # Keep "may not be free from" and "cannot guarantee ... free of"
+    # distinct from affirmative claims. A separate sentence is independent.
+    clause = re.split(r'[,;.!?]|\b(?:but|men|and is|og er|och är)\b', before)[-1]
+    return re.search(r"\b(?:not|no guarantee|never|cannot|can['’]t|may|might|possibly|ikke|inte|ej|non)\b", clause)
+
+
 def _affirmative_prefix(pattern, before):
     claim = re.search(pattern + r'\s*$', before)
-    return bool(claim and not re.search(r'\b(?:not|ikke|inte|ej|non)[- ]*$', before[:claim.start()]))
+    return bool(claim and not _qualified_warning(before[:claim.start()]))
 
 
 def _qualified_food(key, food, before, after, free_prefix):
@@ -198,7 +205,7 @@ def matches(term, value, *, milk_ambiguity=False, free_prefix=None):
     for part in values:
         normalized = text(part)
         for match in pattern.finditer(normalized):
-            before = normalized[max(0, match.start() - 35):match.start()]
+            before = normalized[max(0, match.start() - 120):match.start()]
             after = normalized[match.end():match.end() + 64]
             if key in _FOOD_PATTERNS:
                 if _qualified_food(key, match.group(), before, after, free_prefix):
@@ -227,13 +234,17 @@ def matches(term, value, *, milk_ambiguity=False, free_prefix=None):
                 continue
             # The negation must be a word of its own: "gluten egg" ends in
             # "uten" and "cappuccino melk" in "no", and neither denies anything.
-            if re.search(
-                r'(?<!\w)(?:does not contain|contains no|without|no|uten|utan|fri for|fri från|inneholder ikke|innehåller inte)'
+            denial = re.search(
+                r'(?<!\w)(does not contain|contains no|without|no|uten|utan|fri for|fri från|inneholder ikke|innehåller inte)'
                 r'(?:\s+(?:added|tilsatt|tillsatt|traces? of|spor av|spår av))?\s*$',
                 before,
-            ):
+            )
+            if denial:
+                if denial[1] in {'fri for', 'fri från'} and _qualified_warning(before[:denial.start()]):
+                    return True
                 continue
-            if (re.match(r'[- ]?(?:free|fri|fritt)\b(?!\s+(?:from|of|for|från)\b)', after)
+            if (re.match(r'(?:-(?:free|fri|fritt)\b| ?(?:free|fri|fritt)\b(?!\s+(?:from|of|for|från)\b))', after)
+                    and not _qualified_warning(before)
                     and not (key in {'wheat', 'hvete', 'vete'} and match.group() == 'wheat gluten')):
                 continue
             return True
