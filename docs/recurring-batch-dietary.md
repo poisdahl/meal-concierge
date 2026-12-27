@@ -72,6 +72,21 @@ Declared allergen/trace evidence still overrides a product-title claim, and
 laktosefri helmelk remains positive milk evidence. An old permission to review
 an unknown item cannot cover a newly identified allergy/never-buy conflict.
 
+The same check recognizes named grains and flours such as hvetemel,
+vetemjöl, rye flour and speltmel under a gluten rule. A wheat rule includes
+spelt and stays distinct from rye and barley. Generic flour, bokhvete, oats
+and the ambiguous standalone word korn do not establish gluten content.
+Nearby free-from wording applies only to the food it qualifies. For example,
+“wheat flour free from milk” still conflicts with a wheat rule.
+
+A fish rule recognizes salmon and cod forms such as laksefilet, laxfilé
+and torskefilet. A shellfish rule includes reker, räkor, shrimp, crab and
+lobster. A specific salmon rule does not expand to cod. These lists cover
+common literal examples only. Missing matches remain unresolved and cannot
+establish safety. See the Norwegian Food Safety Authority guidance on
+[allergen names](https://mattilsynet.no/mat-og-drikke/merking-av-mat/slik-skal-allergenene-merkes)
+and [gluten labelling](https://mattilsynet.no/mat-og-drikke/merking-av-mat/merking-av-glutenfrie-produkter).
+
 Oda's and Mathem's exact numeric product routes resolve only to the same product's canonical
 public URL. The anonymous reader retains the visible ingredient/allergen rows,
 source URL and missing-information limits.

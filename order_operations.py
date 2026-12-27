@@ -19,10 +19,11 @@ import unicodedata
 from zoneinfo import ZoneInfo
 import delivery_choices
 import checkout_retirement
+import unattributed_closure
 import retail_order_evidence as retail_evidence
 from retail_history import complete_history, MAX_CANDIDATES
 import meny_order_review
-from core import require_checkout_evidence_reader, require_managed_recovery_reader
+from core import require_checkout_evidence_reader, require_managed_recovery_reader, require_unattributed_closure_reader
 import manual_delivery
 from oda_browser import (ODA_CHECKOUT_AMOUNT_KEYS, OdaCheckoutMismatchError, OdaCheckoutQuoteMismatchError,
                          RecoveryClickNotDispatchedError,
@@ -762,6 +763,8 @@ class OrderOperations:
             if self.provider == "meny"
             else self.provider_client.call("get_cart", {}, deadline=deadline)
         )
+        if self.provider == "oda" and state.get("version") == unattributed_closure.READER:
+            checkout_retirement.guard_unattributed_basket(state, cart_contents(scope_cart), state.get("cart_plan"))
         observation = state.get("delivery_selection")
         applicable = self._delivery_observation_applies(
             observation, state, cart=scope_cart, occurrence=occurrence,
@@ -1719,7 +1722,7 @@ class OrderOperations:
                     return result
         raise HouseholdError("unknown delivery action")
 
-    def _orders(self, request: Mapping[str, Any]) -> dict[str, Any]:
+    def _orders(self, request: Mapping[str, Any], *, checkout_state=None) -> dict[str, Any]:
         action = request.get("action", "list")
         if action in {"remove_prepare", "remove_confirm", "remove_reconcile"}:
             from order_reductions import orders_remove
@@ -1735,7 +1738,12 @@ class OrderOperations:
             cancellation_deadline = min(cancellation_deadline, request["_deadline"])
         if action == "list":
             limit = bounded_limit(request.get("limit"), default=10)
-            return self.provider_client.call("get_orders", {"page": 1, "size": limit}, deadline=request.get("_deadline"), allow_recovery=request.get("_allow_browser_recovery") is True) if self.provider == "meny" else self.provider_client.call("get_orders", {"page": 1, "size": limit}, deadline=request.get("_deadline"))
+            options = {"allow_recovery": request.get("_allow_browser_recovery") is True} if self.provider == "meny" else {}
+            page = self.provider_client.call("get_orders", {"page": 1, "size": limit},
+                                             deadline=request.get("_deadline"), **options)
+            if checkout_state:
+                unattributed_closure.observe_page(self, checkout_state, page)
+            return page
         supplied_order_id = request.get("order_id")
         order_id = safe_order_id(supplied_order_id) if supplied_order_id is not None and supplied_order_id != "" else ""
         if action == "get":
@@ -1750,8 +1758,8 @@ class OrderOperations:
                     "order": order,
                     "tracking": {**evidence, "order_id": order_id, "status": str(order.get("status") or "unknown")},
                 }
-            order = self.provider_client.call("get_order", {"order_number": order_id}, deadline=deadline)
-            tracking = self.provider_client.call("order_tracking", {"order_number": order_id}, deadline=deadline)
+            order, tracking = self._read_checkout_pair(
+                (checkout_state or {}).get("pending_checkout"), order_id, deadline, checkout_state=checkout_state)
             require_provider_identity(order, order_id)
             require_provider_identity(tracking, order_id, tracking=True)
             return {"order": order, "tracking": tracking}
@@ -2649,6 +2657,8 @@ class OrderOperations:
         return {**result, 'notice': notice}
 
     def _checkout(self, request):
+        if "closure_review_digest" in request and request.get("action") != "close_unattributed":
+            raise HouseholdError("Only close_unattributed accepts closure_review_digest")
         if request.get("action") == "review_findings":
             from agent_views import checkout_findings_page
             pending = (getattr(self, "_manual_review", None) if self.provider == "mathem" and self.browser is None
@@ -2668,14 +2678,21 @@ class OrderOperations:
 
     @staticmethod
     def _guard_retired_menu(state, review=None):
-        if review is not None and not review.get("order_change"):
+        if review is not None:
             summary = review.get("summary") or {}
+            checkout_retirement.guard_unattributed_basket(
+                state, summary, review.get("cart_plan") or state.get("cart_plan"),
+                order_change=review.get("order_change"))
+            if review.get("order_change"):
+                return
             repeats = checkout_retirement.matching_retired_orders(state, summary, review.get("cart_plan"))
             if repeats != summary.get("retired_order_ids", []):
                 raise HouseholdError("The retired Oda orders changed. Prepare a new checkout review.")
-        if review is not None and (review.get("cart_only") or review.get("order_change")):
-            return
+            if review.get("cart_only"):
+                return
         menu = state.get("menu") if review is None else review.get("menu_ref") or review.get("menu")
+        if checkout_retirement.unattributed_menu(state, menu):
+            raise HouseholdError("This menu has an unattributed Oda checkout. Do not purchase it again.")
         if checkout_retirement.retired_menu_order_id(state, menu):
             if state["provider"] == "meny":
                 raise HouseholdError(
@@ -2750,6 +2767,8 @@ class OrderOperations:
 
     def _checkout_operation(self, request: Mapping[str, Any]) -> dict[str, Any]:
         action = request.get("action", "prepare")
+        if action in {"review_unattributed_closure", "close_unattributed"}:
+            return unattributed_closure.handle(self, time.monotonic() + self._checkout_operation_timeout(), request)
         if "repeat_purchase_approved" in request and (
                 request["repeat_purchase_approved"] is not True or action != "confirm"
                 or self.provider != "oda" or request.get("scheduler") or not request.get("confirmation_id")):
@@ -3450,6 +3469,8 @@ class OrderOperations:
                 return cart_gate
             cart_plan_baseline = deepcopy(self.store.read().get("cart_plan"))
         delivery_change = bool(order_change and order_change.get("requested_delivery"))
+        checkout_retirement.guard_unattributed_basket(
+            state, summary, cart_plan_baseline or state.get("cart_plan"), order_change=order_change)
         if delivery_change and self.provider == "meny" and self._cart_lines(summary)[0] != order_change.get("starting_cart_quantities"):
             raise HouseholdError("A delivery-only change must preserve the original MENY cart products and quantities")
         retail_addition = self.provider in {"oda", "mathem"} and bool(order_change) and not delivery_change
@@ -3749,6 +3770,8 @@ class OrderOperations:
                 self._guard_scheduled_context(state, scheduler_context)
                 if state["checkout_payment"] != payment_preference:
                     raise HouseholdError("payment preference changed while preparing checkout; prepare a new summary")
+                checkout_retirement.guard_unattributed_basket(
+                    state, summary, cart_plan_baseline or state.get("cart_plan"), order_change=order_change)
                 repeats = (checkout_retirement.matching_retired_orders(state, summary, cart_plan_baseline)
                            if not order_change else [])
                 if repeats:
@@ -3871,7 +3894,15 @@ class OrderOperations:
                 return blocked("incomplete_baseline", "The original order list cannot distinguish an older receipt")
             before = retail_evidence.listed_ids(pending.get("orders_before"), require_complete=not captured)
             observed_orders = self.provider_client.call("get_orders", {"page": 1, "size": 20}, deadline=deadline)
-            observed_orders = complete_history(self.provider_client, observed_orders, deadline)
+            if pending.get("closure_history") and not captured and not pending.get("unpaid_order_id"):
+                excluded = before | retail_evidence.prior_ids(state, pending) | set(pending["closure_history"]["seen"])
+                observed_orders = self._checkout_candidate_history(pending, observed_orders, excluded, deadline)
+                digest = self._checkout_cancellation_digest(pending)
+                if not reviewing and request["expected_checkout_digest"] != digest:
+                    raise HouseholdError("The checkout changed since retirement review")
+                review["expected_checkout_digest"] = digest
+            else:
+                observed_orders = complete_history(self.provider_client, observed_orders, deadline)
             candidates = retail_evidence.listed_ids(observed_orders) - before
             if captured:
                 candidates &= {captured}
@@ -3884,8 +3915,7 @@ class OrderOperations:
                 return blocked("ambiguous_history", "Another possible order remains unresolved")
             if order_id in retail_evidence.prior_ids(state, pending) or checkout_retirement.disposed(state, order_id):
                 return blocked("already_closed", "The order already has a local disposition")
-            order = self.provider_client.call("get_order", {"order_number": order_id}, deadline=deadline)
-            tracking = self.provider_client.call("order_tracking", {"order_number": order_id}, deadline=deadline)
+            order, tracking = self._read_checkout_pair(pending, order_id, deadline)
             retail_evidence.verify_pair(order, tracking, order_id, pending,
                                         retail_evidence.listed_order(observed_orders, order_id))
             if str(tracking.get("status") or "").casefold() != "delivered":
@@ -4789,8 +4819,7 @@ class OrderOperations:
             raise HouseholdError(
                 "This merchant order was explicitly abandoned and must never be recovered"
             )
-        order = self.provider_client.call("get_order", {"order_number": order_id}, deadline=deadline)
-        tracking = self.provider_client.call("order_tracking", {"order_number": order_id}, deadline=deadline)
+        order, tracking = self._read_checkout_pair(pending, order_id, deadline)
         try:
             retail_evidence.verify_pair(order, tracking, order_id, pending,
                                         retail_evidence.listed_order(orders, order_id) if infer else None)
@@ -5616,6 +5645,14 @@ class OrderOperations:
                         current["vipps_request_status"] = "dispatching"
                         current["vipps_request_context"] = deepcopy(context)
                         current["vipps_request_attempted_at"] = self._now().isoformat()
+                        if (self.managed_recovery and self.provider == "oda" and not pending_change
+                                and not any(current.get(key) for key in (
+                                    "weekly", "automatic_checkout", "occurrence", "scheduler_context"))
+                                and not context.get("pay_response_order_id")):
+                            # Only this checkpoint can establish that candidate
+                            # recording preceded the original mobile request.
+                            require_unattributed_closure_reader(state)
+                            current["closure_history"] = {"seen": [], "incomplete": False}
                         vipps_dispatched = deepcopy(current)
 
                 if self.provider == "meny":
@@ -6371,7 +6408,7 @@ class OrderOperations:
             state["pending_checkout"] = updated
         return observed, updated
 
-    def _resolve_original_vipps_order(self, pending, deadline):
+    def _resolve_original_vipps_order(self, pending, deadline, *, observe_status=None):
         """A positive payment lookup can disambiguate history, never authorize a retry."""
         context = pending.get("vipps_request_context")
         lookup = getattr(self.browser, "checkout_vipps_order_id", None)
@@ -6383,6 +6420,8 @@ class OrderOperations:
 
         def on_status(status):
             nonlocal active
+            if observe_status is not None:
+                observe_status(status)
             active = status in {"ACCEPTED", "SUBMITTED"}
             if status == "ACCEPTED" and not pending.get("vipps_accepted_confirmation_id"):
                 self._retain_payment_report(pending, pending, "vipps_accepted_confirmation_id")
@@ -6403,11 +6442,35 @@ class OrderOperations:
         pending.update(updated)
         return active
 
+    def _read_checkout_pair(self, pending, identity, deadline, *, checkout_state=None):
+        """Keep a conflicting order number from disappearing after a failed read."""
+        def read(tool, aliases):
+            result = self.provider_client.call(tool, {"order_number": identity}, deadline=deadline)
+            if ((pending or {}).get("closure_history") and not retail_evidence.pay_order_id(pending)
+                    and not pending.get("unpaid_order_id")):
+                ids = [result[k] for k in aliases if isinstance(result, Mapping) and result.get(k) is not None]
+                if not ids or any(type(key) not in (str, int) or str(key) != identity for key in ids):
+                    self._remember_checkout_candidates(pending, retail_evidence.outstanding(pending), ambiguous=True)
+                    raise HouseholdError("A merchant response lacks the exact checkout order number")
+            return result
+
+        order = read("get_order", ("order_number", "orderNumber"))
+        if checkout_state:
+            unattributed_closure.observe_page(self, checkout_state, {"orders": [order]})
+        tracking = read("order_tracking", ("order_id", "order_number", "orderNumber"))
+        return order, tracking
+
     def _checkout_candidate_history(self, pending, first, excluded, deadline):
         def before_next(visible, *, ambiguous=False):
             self._remember_checkout_candidates(pending, retail_evidence.outstanding(pending) | (visible - excluded),
                                                ambiguous=ambiguous)
-        return complete_history(self.provider_client, first, deadline, before_next=before_next)
+        page = complete_history(self.provider_client, first, deadline, before_next=before_next,
+                                full_record=bool(pending.get("closure_history")))
+        if pending.get("closure_history"):
+            # Final pages, including a single rejected recovery target, can
+            # disappear before the next reconciliation just like earlier pages.
+            before_next(retail_evidence.listed_ids(page))
+        return page
 
     def _remaining_checkout_orders(self, pending, history, excluded, deadline):
         """An inferred ID still needs a unique match when a payment review is used."""
@@ -6420,7 +6483,7 @@ class OrderOperations:
         if target not in visible:
             raise HouseholdError("The inferred order is missing. Reconcile the original attempt before recovery")
         matches, unresolved, _ = retail_evidence.inspect_candidates(
-            self.provider_client, pending, self.provider, history, visible - {target}, remembered - {target}, deadline)
+            self._read_checkout_pair, pending, self.provider, history, visible - {target}, remembered - {target}, deadline)
         remaining = {target} | set(matches) | unresolved
         self._remember_checkout_candidates(pending, remaining)
         return remaining
@@ -6434,11 +6497,23 @@ class OrderOperations:
         if overflow:
             # Never evict a retained order to make room for a new one.
             identities = saved | set(sorted(identities - saved)[:max(0, MAX_CANDIDATES - len(saved))])
-        if saved == identities and not ambiguous and not overflow:
-            return
         update = {"retail_candidate_ids": sorted(identities)}
         if ambiguous or overflow:
             update["candidate_binding_ambiguous"] = True
+        if history := pending.get("closure_history"):
+            # The live candidate set can shrink. Retain the union separately
+            # so a future owner review cannot overlook an earlier order.
+            seen = set(history["seen"]) | saved | identities
+            update["closure_history"] = {
+                **history,
+                "seen": sorted(seen)[:MAX_CANDIDATES],
+                "incomplete": history["incomplete"] or ambiguous or overflow or len(seen) > MAX_CANDIDATES,
+            }
+            if saved != identities or ambiguous or overflow:
+                update["closure_history"].pop("payment", None)
+        if (saved == identities and not ambiguous and not overflow
+                and update.get("closure_history") == pending.get("closure_history")):
+            return
         with self.store.locked() as state:
             if canonical(state.get("pending_checkout")) != canonical(pending):
                 raise HouseholdError("Checkout changed while recording possible merchant orders")
@@ -6661,6 +6736,7 @@ class OrderOperations:
         active_payment = ((active_attempt.get("browser_review") or {}).get("payment_choice")
                           if active_attempt is not pending else pending.get("checkout_payment")) or {}
         oda_vipps_observation = None
+        mobile_observation = {}
         oda_vipps_active = False
         oda_vipps_expired = False
         oda_vipps_not_sent = False
@@ -6697,6 +6773,7 @@ class OrderOperations:
             request_status = active_attempt.get("vipps_request_status")
             if request_status in {"prepared", "dispatching", "sent", "unknown"}:
                 observed = self._observe_vipps_request(pending, active_attempt, deadline)
+                mobile_observation = observed
                 oda_vipps_observation = str((observed or {}).get("status") or "unknown")
                 if oda_vipps_observation == "unknown" and request_status == "prepared":
                     oda_vipps_observation = "prepared"
@@ -6704,6 +6781,7 @@ class OrderOperations:
                 oda_vipps_observation = "expired"
                 if self._recheck_vipps_expiry(active_attempt):
                     observed = self._observe_vipps_request(pending, active_attempt, deadline)
+                    mobile_observation = observed
                     if observed.get("status") == "sent":
                         self._restore_active_request(pending, active_attempt)
                         oda_vipps_observation = "sent"
@@ -6836,7 +6914,7 @@ class OrderOperations:
                 remembered = retail_evidence.outstanding(pending) | visible
                 self._remember_checkout_candidates(pending, remembered)
                 matches, unresolved, receipt_gaps = retail_evidence.inspect_candidates(
-                    self.provider_client, pending, self.provider, after, visible, remembered, deadline)
+                    self._read_checkout_pair, pending, self.provider, after, visible, remembered, deadline)
                 if inferred and retained_unpaid_id not in matches:
                     unresolved.add(retained_unpaid_id)
                     receipt_gaps.add("unverified_target")
@@ -7194,6 +7272,10 @@ class OrderOperations:
                 or (oda_vipps_expired and unpaid_matches)
             )
         )
+        closure_proof = None
+        if (pending.get("closure_history") and active_attempt is pending and len(matches) >= 2
+                and not candidate_evidence_unresolved and exact_retail_id is None):
+            closure_proof = unattributed_closure.native_proof(self.browser, pending, mobile_observation, deadline)
         with self.store.locked() as state:
             if canonical(state.get("pending_checkout")) != canonical(pending):
                 raise HouseholdError("checkout state changed while reconciling the order")
@@ -7220,6 +7302,11 @@ class OrderOperations:
                     state["pending_checkout"].setdefault("meny_retry_offered_at", self._now().isoformat())
                 if candidate_ambiguous:
                     state["pending_checkout"]["candidate_binding_ambiguous"] = True
+                if pending.get("closure_history"):
+                    incomplete = (candidate_evidence_unresolved or exact_retail_id is not None
+                                  or set(pending["closure_history"]["seen"]) != visible)
+                    unattributed_closure.record_observation(
+                        state["pending_checkout"], matches, incomplete, closure_proof)
                 if ((unpaid_matches or merchant_payable_matches and original_vipps and captured_id)
                         and self.provider in {"oda", "mathem"}
                         and not (self.provider == "mathem" and pending.get("payment_failure"))
@@ -7369,6 +7456,8 @@ class OrderOperations:
                               next=retail_evidence.hold_reason(recovery))
                 result.pop("next_action", None)
                 result.pop("available_actions", None)
+                if self.browser is not None and (review := unattributed_closure.next_review(state)):
+                    result.update(next_action=review, next=review["reason"])
         return result
 
     def _order_change_reconcile(self, pending: Mapping[str, Any], deadline: float | None = None) -> dict[str, Any]:

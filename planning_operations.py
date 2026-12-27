@@ -5,7 +5,7 @@ Application owns shared state and locks; these methods run on that same instance
 from __future__ import annotations
 
 from dietary_assessment import retail_evidence
-from checkout_retirement import retired_menu_order_id
+from checkout_retirement import retired_menu_order_id, unattributed_menu
 from planner import request_week as planner_request_week, request_days as planner_request_days
 
 from contextlib import contextmanager
@@ -2120,7 +2120,7 @@ class PlanningOperations:
                 usage = current_usage if isinstance(current_usage, Mapping) else {}
                 immutable_current = isinstance(current, Mapping) and bool(
                     current.get("supersedes") or current.get("phase") == "ordered" or current.get("order_id")
-                    or retired_menu_order_id(state, current)
+                    or retired_menu_order_id(state, current) or unattributed_menu(state, current)
                     or usage.get("status") in {"ordered", "cancelled"}
                     or usage.get("previous_status") == "ordered" or usage.get("cancelled_order_id")
                     or any(usage.get(key) for key in ("cooked_keys", "not_cooked_keys", "cooldown_overrides",

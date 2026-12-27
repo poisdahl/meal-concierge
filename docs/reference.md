@@ -411,10 +411,15 @@ minimum version remains in effect after resolution, including when a
 dispatch was proven unsent. Keep only one active service on a household.
 Managed Oda and Mathem households move to v17 when the service first
 records a payment response order number or possible checkout orders.
-This prevents a v16 reader from overlooking a competing receipt. The
-minimum reader stays at v17 even after confirmation. Use a build supporting
-the stored version for backup recovery. Native registers and other
-households continue to use the common v15 format.
+This prevents a v16 reader from overlooking a competing receipt.
+Managed Oda moves to v18 when the service records an original Vipps
+dispatch without a bound order number for an eligible interactive checkout.
+That reader preserves the candidate history and duplicate purchase checks
+for [local closure without attribution](#closing-an-oda-checkout-without-attribution).
+Older attempts do not gain this evidence on upgrade. The minimum reader
+never decreases, even after confirmation or local closure. Use a build
+supporting the stored version for backup recovery. Native registers and
+other households continue to use the common v15 format.
 
 An error response during shopping can carry `outcome: "unknown"` when an
 unresolved cart, manual reservation, checkout, cancellation or order-change journal remains. MCP and
@@ -1008,6 +1013,14 @@ with another observation (`inconsistent_details`), incomplete or different
 from the review (`checkout_mismatch`), or still unverified for an inferred
 order or an unbound request (`unverified_target`). Status does not repeat those transient
 observations. Preserve the original attempt and follow the returned action.
+For an eligible managed Oda attempt, the owner can also request a
+[review of local closure without attribution](#closing-an-oda-checkout-without-attribution).
+The candidate count by itself never permits closure.
+If several new orders appeared and only one remains a possible match,
+reconcile the original checkout when fresh payment or receipt evidence is
+available. A single match cannot qualify for closure without attribution.
+Ordinary retirement requires one new order or a separate order number
+from the original payment.
 
 The socket is mode `0660`, assigned to the configured group, and placed under
 the private meal-concierge directory by the installer. The service checks the
@@ -2660,6 +2673,63 @@ approval to buy again, confirm the exact new `confirmation_id` with
 `repeat_purchase_approved=true`. Standing and scheduled authorization
 cannot approve a repeat. Only a confirmed purchase clears the corresponding
 warnings. An unrelated cart-only request still needs its own authorization.
+
+### Closing an Oda checkout without attribution
+
+Use this option when the owner wants to stop pursuing a specific checkout
+and there are several matching delivered orders. It applies only to a
+managed, interactive Oda new order with an original Vipps dispatch, no
+bound order number and no recovery attempt. Weekly and scheduled orders,
+edits, cancellations, other payment methods and other stores are excluded.
+
+1. Reconcile the original checkout. When offered, call
+   `checkout(action="review_unattributed_closure", confirmation_id=...)`
+   with only the current confirmation. Omit `order_id` on both calls.
+   The service needs complete pre-checkout history and a record of every
+   plausible order since dispatch. At least two matching orders must
+   have been delivered. The service checks the receipts, account, address,
+   delivery window, goods, quantities and total for every candidate.
+   It can exclude an order only after verifying a different delivery date
+   or a complete basket with no products in common.
+2. Unless `closure_available=true`, preserve the attempt. A missing or
+   unnamed candidate, conflicting evidence, a newly identified payment
+   order or an active or unverifiable payment request prevents closure.
+   The original Vipps request must independently show a terminal status
+   of `ACCEPTED`, `REJECTED`, `FAILED` or `TIMEOUT`. A local timeout,
+   missing tab or owner report cannot substitute for that observation.
+   Each check reads the retained native responses for the same payment.
+   It requires one validation and consistent, strictly ordered observations.
+   Even `ACCEPTED` leaves the charge and order attribution unknown.
+   Status reflects the last reconciliation. If a review fails, reconcile
+   the original checkout before following an earlier review suggestion.
+   Reads may record newly seen order numbers or gaps in the local journal.
+   They do not change an order or send a payment request.
+3. Show the owner the candidate summaries, `candidate_count`,
+   `excluded_count`, the unknown payment outcome and the restrictions
+   on buying again. Wait for an explicit instruction to close this exact
+   local attempt without choosing an order. Then call
+   `checkout(action="close_unattributed", confirmation_id=...,
+   expected_checkout_digest=..., closure_review_digest=..., owner_authorization=...)`.
+   Copy both digests unchanged. Supply `source="explicit_owner_instruction"`,
+   the message `reference` and the exact `instruction` in `owner_authorization`.
+   The service checks the original Vipps request and all orders again,
+   including the evidence for exclusions. Changed evidence or a changed
+   checkout invalidates the review.
+
+`closed_unattributed=true` clears the local pending checkout and keeps the
+evidence and replay keys. The result has `confirmed=false`,
+`retry_allowed=false` and `payment_outcome="unknown"`. It selects no
+order and makes no merchant change. It records no purchase, advances no
+menu, recipe usage or recurring fulfillment and sends no notice. Original
+confirmation and submit retries return the saved result. Duplicate
+purchase checks for the same menu, basket and recurring goods for that
+period survive restart. Standing authorization and
+`repeat_purchase_approved=true` cannot override them. The same basket
+is also blocked as an addition to another Oda order. Only newly staged
+goods count toward that comparison. Delivery-only changes and removals
+remain available.
+
+### Existing order changes
 
 Oda and Mathem bind checkout accounts and original order receipts through the
 same reader with separate origins and receipt labels. Existing-order review and
