@@ -10,7 +10,7 @@ import re
 import unicodedata
 from checkout_retirement import REPEAT_REVIEW, retired_menu_order_id
 from payment_attempts import current_review, oda_retirement_review, review_method, review_expired
-from service_common import UNRESOLVED_CHECKOUT_STATUSES, independent_cancellation_review
+from service_common import UNRESOLVED_CHECKOUT_STATUSES, expired_bound_cancellation_review, independent_cancellation_review
 
 
 def _text(value):
@@ -201,6 +201,10 @@ def workflow_status(state, *, now=None, managed_recovery=True):
             next_action = {"operation": "checkout", "action": "reconcile",
                            "confirmation_id": pending["confirmation_id"],
                            "reason": "Reconcile the dispatched checkout. Its unused, unrelated cancellation review will be closed without cancelling an order."}
+        elif cancellation and managed_recovery and expired_bound_cancellation_review(state, now or datetime.now(timezone.utc)):
+            next_action = {"operation": "checkout", "action": "reconcile",
+                           "confirmation_id": attempt["confirmation_id"],
+                           "reason": "The cancellation review expired unused. Reconcile this checkout without cancelling the order, then check whether a delivered receipt needs review."}
         elif cancellation:
             next_action = {"operation": "orders", "action": "cancel_reconcile" if cancellation.get("status") in {"clicking", "uncertain"} else "cancel_confirm",
                            "confirmation_id": cancellation.get("confirmation_id"), "order_id": cancellation.get("order_id"),

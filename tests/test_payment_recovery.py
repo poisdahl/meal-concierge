@@ -454,7 +454,8 @@ class RecoveryTests(unittest.TestCase):
         next_action = result["next_action"]
         self.assertEqual(next_action, {"operation": "checkout", "action": "prepare",
                          "recovery": True, "order_id": "order-1", "confirmation_id": "original"})
-        self.assertEqual(self.app.store.read()["pending_checkout"], before)
+        # Only the observed identity survives. It confers no authority to pay.
+        self.assertEqual(self.app.store.read()["pending_checkout"], {**before, "retail_candidate_ids": ["order-1"]})
         with self.assertRaises(HouseholdError):
             self.app.handle(next_action)
         prepared = self.app.handle({**next_action, "vipps_request_not_received": True,
@@ -724,7 +725,13 @@ class RecoveryTests(unittest.TestCase):
     def test_reconcile_observes_vipps_behind_an_unused_replacement_review(self):
         prior = self.prepare_saved_card_to_vipps_recovery()
         self.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "unknown"}
-        replacement = self.call("prepare", recovery=True, checkout_payment={"method": "saved_card"})
+        with self.assertRaisesRegex(HouseholdError, "positively closed"):
+            self.call("prepare", recovery=True, checkout_payment={"method": "saved_card"})
+        replacement = self.call("switch_payment", confirmation_id=prior["confirmation_id"],
+                                checkout_payment={"method": "saved_card"})
+        held = self.call("reconcile", confirmation_id=replacement["confirmation_id"])
+        self.assertFalse(held.get("recovery_preparation_available"))
+        self.assertFalse(held["retry_allowed"])
         self.browser.checkout_vipps_request_state = lambda context, **kw: {
             "status": "sent", "terminal_status": "ACCEPTED"} if context["tab_id"] == "vipps-tab" else {"status": "unknown"}
         result = self.call("reconcile", confirmation_id=replacement["confirmation_id"])
@@ -746,7 +753,10 @@ class RecoveryTests(unittest.TestCase):
                 prior = flow.prepare_saved_card_to_vipps_recovery()
                 flow.browser.submit_payment_recovery = submit
                 flow.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "unknown"}
-                review = flow.prepare()
+                with self.assertRaisesRegex(HouseholdError, "positively closed"):
+                    flow.prepare()
+                review = flow.call("switch_payment", confirmation_id=prior["confirmation_id"],
+                                   checkout_payment={"method": "saved_card"})
                 setattr(flow.browser, failure, True)
                 with self.assertRaises(HouseholdError):
                     flow.call("confirm", confirmation_id=review["confirmation_id"])
@@ -760,6 +770,42 @@ class RecoveryTests(unittest.TestCase):
                 retained = flow.app.store.read()["pending_checkout"]
                 self.assertEqual(retained["vipps_accepted_confirmation_id"], prior["confirmation_id"])
                 self.assertEqual(flow.browser.clicks, 1 + int(failure == "lost_response"))
+
+    def test_unresolved_archived_vipps_request_cannot_repeat_after_card_switch_failure(self):
+        for failure in ("precondition_failure", "lost_response"):
+            with self.subTest(failure=failure):
+                flow = RecoveryTests()
+                self.addCleanup(flow.doCleanups)
+                flow.setUp()
+                submit_card = flow.browser.submit_payment_recovery
+                prior = flow.prepare_saved_card_to_vipps_recovery()
+                submit_vipps = flow.browser.submit_payment_recovery
+                flow.browser.submit_payment_recovery = submit_card
+                flow.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "unknown"}
+                review = flow.call("switch_payment", confirmation_id=prior["confirmation_id"],
+                                   checkout_payment={"method": "saved_card"})
+                setattr(flow.browser, failure, True)
+                with self.assertRaises(HouseholdError):
+                    flow.call("confirm", confirmation_id=review["confirmation_id"])
+                setattr(flow.browser, failure, False)
+                flow.browser.submit_payment_recovery = submit_vipps
+                expected_clicks = 1 + int(failure == "lost_response")
+                archived = flow.app.store.read()["protected_results"][prior["confirmation_id"]]
+                self.assertEqual(archived["failed_attempt"]["vipps_request_status"], "sent")
+                for restart in (False, True):
+                    if restart:
+                        flow.app = Application(StateStore(flow.temp.name, flow.settings), flow.merchant, flow.browser)
+                        flow.app._now = lambda: flow.now
+                    try:
+                        retry = flow.call("prepare", recovery=True, checkout_payment={"method": "vipps"})
+                        if retry.get("recovery"):
+                            flow.call("confirm", confirmation_id=retry["confirmation_id"])
+                    except HouseholdError as error:
+                        self.assertIn("positively closed", str(error))
+                    else:
+                        self.assertFalse(retry.get("recovery"))
+                    self.assertEqual(flow.browser.clicks, expected_clicks)
+                    self.assertEqual(flow.app.store.read()["protected_results"][prior["confirmation_id"]], archived)
 
     def test_archived_vipps_approval_requires_an_exact_original_checkout(self):
         self.prepare_saved_card_to_vipps_recovery()
@@ -2185,6 +2231,34 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(prepared["order_id"], "order-1")
         self.assertEqual(self.browser.clicks, 0)
 
+    def test_inferred_unpaid_order_cannot_confirm_after_losing_the_open_vipps_request(self):
+        with self.app.store.locked() as state:
+            pending = state["pending_checkout"]
+            pending.pop("unpaid_order_id")
+            pending.pop("unpaid_order_binding_source")
+            pending.pop("vipps_expiry_gateway_digest")
+            pending.update(vipps_request_status="sent", vipps_request_attempted_at=self.now.isoformat())
+        self.browser.vipps_request_state = "sent"
+        self.assertFalse(self.call("reconcile", confirmation_id="original")["confirmed"])
+        pending = self.app.store.read()["pending_checkout"]
+        self.assertEqual(pending["unpaid_order_id"], "order-1")
+        self.assertEqual(pending["unpaid_order_binding_source"], "oda_reconciled_exact_order")
+
+        self.app = Application(StateStore(self.temp.name, self.settings), self.merchant, self.browser)
+        self.app._now = lambda: self.now
+        self.merchant.status = "paid_and_modifiable"
+        self.browser.vipps_request_state = "unknown"
+        held = self.call("reconcile", confirmation_id="original")
+        self.assertFalse(held["confirmed"])
+        self.assertFalse(held["retry_allowed"])
+        self.assertFalse(held.get("recovery_preparation_available"))
+        self.assertEqual(self.app.store.read()["pending_checkout"]["vipps_request_status"], "sent")
+
+        self.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "sent", "terminal_status": "ACCEPTED"}
+        self.assertTrue(self.call("reconcile", confirmation_id="original")["confirmed"])
+        self.assertTrue(self.call("reconcile", confirmation_id="original")["idempotent"])
+        self.assertEqual(self.browser.clicks, 0)
+
     def test_retry_page_does_not_override_a_recorded_active_vipps_request(self):
         with self.app.store.locked() as state:
             pending = state["pending_checkout"]
@@ -2388,8 +2462,14 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(choices, [True])
         self.assertEqual(self.browser.clicks, 0)
         self.merchant.status = "paid_and_modifiable"
+        held = self.call("authenticate", confirmation_id="original")
+        self.assertFalse(held["confirmed"])
+        self.assertTrue(held["authentication_required"])
+        self.assertEqual(choices, [True])
+        self.browser.checkout_payment_authentication = lambda *a, **kw: None
         self.assertTrue(self.call("authenticate", confirmation_id="original")["confirmed"])
         self.assertEqual(choices, [True])
+        self.assertEqual(self.browser.clicks, 0)
 
     def test_bank_app_missing_chooser_and_changed_journal_do_not_claim_selection(self):
         with self.app.store.locked() as state:

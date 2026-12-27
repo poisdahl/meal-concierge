@@ -133,6 +133,7 @@ class RecoveryClickNotDispatchedError(CheckoutPreconditionError):
 VIPPS_FORM_POLLS = 40
 VIPPS_POLL_INTERVAL = 0.25
 VIPPS_POST_GATEWAY_MARGIN = VIPPS_FORM_POLLS * VIPPS_POLL_INTERVAL + FINAL_CLICK_MARGIN
+VIPPS_EVIDENCE_TIMEOUT = 2.0
 DEFAULT_BROWSER_ARGS = "--disable-quic"
 CANCELLATION_BROWSER_ARGS = "--disable-quic,--disable-http2,--blink-settings=imagesEnabled=false"
 ODA_CHECKOUT_AMOUNT_LABELS = {
@@ -1363,6 +1364,11 @@ class OdaBrowser:
     def adopt_vipps_request(self, cart, review, *, deadline=None, order_id, addition=False):
         from oda_payment_switch import adopt_vipps_request
         return adopt_vipps_request(self, cart, review, deadline=deadline, order_id=order_id, addition=addition)
+
+    def checkout_vipps_order_id(self, context, *, deadline=None, on_status=None) -> str | None:
+        """Read optional order evidence during reconciliation without touching the payment form."""
+        from oda_payment_switch import checkout_vipps_order_id
+        return checkout_vipps_order_id(self, context, deadline=deadline, on_status=on_status)
 
     def order_payment_state(self, order_id, *, deadline=None):
         """Read a fail-closed payment state from the exact Oda order page."""
@@ -2691,6 +2697,58 @@ class OdaBrowser:
         except HouseholdError:
             return None
 
+    def _oda_vipps_pay_response_order_id(self, dispatch_tab, fence, gateway_url):
+        """Read optional evidence from the original click without issuing any request."""
+        def unique(pairs):
+            value = dict(pairs)
+            if len(value) != len(pairs):
+                raise ValueError("Ambiguous payment evidence")
+            return value
+
+        try:
+            if (self.checkout_provider != "oda" or not isinstance(fence, Mapping)
+                    or fence.get("mode") != {"type": "confirm"}
+                    or not isinstance(fence.get("request_ids"), list)):
+                return None
+            _oda_https_gateway_url(gateway_url)
+            rows = self._oda_card_requests(dispatch_tab)
+            if rows is None:
+                return None
+            new = [row for row in rows if row["requestId"] not in fence["request_ids"]]
+            if len(new) != 1 or type(new[0].get("status")) is not int or new[0]["status"] != 200:
+                return None
+            row = new[0]
+            if type(row.get("timestamp")) not in (int, float) or not math.isfinite(row["timestamp"]):
+                return None
+            request = self._invoke("network", "request", row["requestId"])
+            if (not self._oda_card_request_digest(request)
+                    or type(request.get("status")) is not int or request["status"] != 200
+                    or request["requestId"] != row["requestId"] or request["timestamp"] != row.get("timestamp")
+                    or not isinstance(request.get("responseBody"), str)):
+                return None
+            body = json.loads(request["postData"], object_pairs_hook=unique)
+            payment = body.get("primaryPayment")
+            if (body.get("mode") != fence["mode"] or not isinstance(payment, Mapping)
+                    or type(payment.get("methodId")) is not int or payment["methodId"] != 25
+                    or not isinstance(payment.get("paymentMethodData"), Mapping)):
+                return None
+            response = json.loads(request["responseBody"], object_pairs_hook=unique)
+            params = response.get("params")
+            if (response.get("type") != "payments-providers-vipps" or response.get("url") != gateway_url
+                    or not isinstance(params, Mapping)
+                    or set(params) not in ({"orderNumber"}, {"orderNumber", "orderChangeId"})
+                    or params.get("orderChangeId") is not None):
+                return None
+            order_id = params["orderNumber"]
+            if (isinstance(order_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", order_id)
+                    and self._checkout_dispatch_tab() == dispatch_tab
+                    and self._invoke("get", "url").get("url") == gateway_url):
+                return order_id
+        except (HouseholdError, AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            # The body is often unavailable after the cross-origin redirect.
+            pass
+        return None
+
     def checkout_payment_failure(self, context, *, expected_order_id=None, deadline=None):
         """Resolve a late original failure through its retained native payment."""
         native_card = (self.checkout_provider == "oda" and isinstance(context, Mapping)
@@ -2804,6 +2862,7 @@ class OdaBrowser:
         source_url: str | None = None,
         addition_fence=None,
         reviewed_total=None,
+        pay_request_fence=None,
     ) -> dict[str, Any]:
         """Continue the payment page opened by one exact successful Oda click."""
 
@@ -2909,6 +2968,15 @@ class OdaBrowser:
                            "order_id": order_id,
                            **({"provider_charge_minor": gateway_amount, "payment_id": charge["payment_id"],
                                "order_change_id": charge["order_change_id"]} if charge else {})}
+        if (pay_request_fence is not None and source_url == CHECKOUT_URL and expected_order_id is None
+                and addition_fence is None and reviewed_total is None):
+            now = time.monotonic()
+            if now + VIPPS_POLL_INTERVAL < gateway_deadline:
+                cutoff = min(gateway_deadline - VIPPS_POLL_INTERVAL, now + VIPPS_EVIDENCE_TIMEOUT)
+                with self._checkout_operation(cutoff, preserve_session=True):
+                    captured = self._oda_vipps_pay_response_order_id(dispatch_tab, pay_request_fence, gateway_url)
+                if captured:
+                    request_context["pay_response_order_id"] = captured
         if on_gateway:
             on_gateway(request_context)
         observed: dict[str, Any] = {}
@@ -2985,7 +3053,13 @@ class OdaBrowser:
         if (not isinstance(context, Mapping)
                 or set(context) not in ({"tab_id", "expected_total", "gateway_url_digest", "order_id"},
                                         {"tab_id", "expected_total", "gateway_url_digest", "order_id",
+                                         "pay_response_order_id"},
+                                        {"tab_id", "expected_total", "gateway_url_digest", "order_id",
                                          "provider_charge_minor", "payment_id", "order_change_id"})
+                or ("pay_response_order_id" in context and
+                    (self.checkout_provider != "oda" or context["order_id"] is not None
+                     or not isinstance(context["pay_response_order_id"], str)
+                     or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", context["pay_response_order_id"]) is None))
                 or not isinstance(context.get("tab_id"), str)
                 or type(context.get("expected_total")) is not int
                 or context["expected_total"] < 0
@@ -3046,6 +3120,7 @@ class OdaBrowser:
                 on_gateway=on_vipps_gateway,
                 addition_fence=vipps_addition_fence,
                 reviewed_total=vipps_reviewed_total,
+                pay_request_fence=card_request_fence,
             )
             return {"vipps_request_sent": True, "vipps_request_context": context}
         context = None
@@ -3369,6 +3444,17 @@ buttons[0].setAttribute('data-retail-delivery-slot','');return JSON.stringify({r
             raise CheckoutPreconditionError("The Oda/Vipps payment tab is unavailable; do not send payment")
         card_request_fence = (self._oda_card_request_fence(dispatch_tab, expected_url)
                               if self.checkout_provider == "oda" and not vipps and authentication_expected else None)
+        if (self.checkout_provider == "oda" and vipps and expected_url == CHECKOUT_URL
+                and order_id is None and addition_expectation is None):
+            # A best-effort snapshot must leave the existing dispatch margin intact.
+            now = time.monotonic()
+            deadline = getattr(self, "_checkout_deadline", None)
+            if deadline is None or deadline - now > required_time + VIPPS_EVIDENCE_TIMEOUT:
+                try:
+                    with self._checkout_operation(now + VIPPS_EVIDENCE_TIMEOUT, preserve_session=True):
+                        card_request_fence = self._oda_card_request_fence(dispatch_tab, expected_url)
+                except (HouseholdError, AttributeError, TypeError, ValueError):
+                    pass
         addition_fence = (self._oda_card_request_fence(dispatch_tab, expected_url)
                           if self.checkout_provider == "oda" and vipps and addition_expectation is not None else None)
         if vipps and addition_expectation is not None and (not addition_fence

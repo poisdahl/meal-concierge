@@ -14,7 +14,6 @@ from core import HouseholdError, mask_email, valid_email_address
 from recipe_assets import RecipeAssets
 from recipe_email import prepare_recipe_media
 from delivery_operations import legacy_held
-from payment_attempts import can_discard_expired_review
 from service_common import (
     EMAIL_AUTOMATION_PROTOCOL,
     EMAIL_CLAIM_LEASE,
@@ -706,10 +705,8 @@ class EmailOperations:
                 self._require_email_scheduler(matching[0], request, state)
                 if legacy_held(state, matching[0]):
                     return {"send": False, "reason": "recipe delivery is explicitly held"}
+                self._close_expired_unbound_cancellation(state)
                 pending_cancellation = state.get("pending_cancellation")
-                if can_discard_expired_review(pending_cancellation, self._now()):
-                    state["pending_cancellation"] = None
-                    pending_cancellation = None
                 if job_provider == self.provider and isinstance(pending_cancellation, Mapping) and pending_cancellation.get("order_id") == order_id:
                     return {"send": False, "reason": "order cancellation is pending"}
                 if len(matching) == 1 and matching[0].get("status") == "claimed":

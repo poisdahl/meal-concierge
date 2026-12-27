@@ -47,6 +47,7 @@ class CancellationPreconditionError(HouseholdError):
 # only managed households that actually write evidence a v15 reader ignores.
 STATE_VERSION = 15
 MANAGED_RECOVERY_STATE_VERSION = 16
+CHECKOUT_EVIDENCE_STATE_VERSION = 17
 
 
 def current_household_format(state: Mapping[str, Any]) -> bool:
@@ -55,7 +56,9 @@ def current_household_format(state: Mapping[str, Any]) -> bool:
         return False
     if version == STATE_VERSION:
         return "requires_managed_recovery" not in state
-    return (version == MANAGED_RECOVERY_STATE_VERSION
+    return ((version == MANAGED_RECOVERY_STATE_VERSION
+             or version == CHECKOUT_EVIDENCE_STATE_VERSION
+             and state.get("provider") in ("oda", "mathem"))
             and state.get("requires_managed_recovery") is True
             and state.get("provider") in ("oda", "mathem", "meny"))
 
@@ -68,7 +71,15 @@ def require_managed_recovery_reader(state: dict[str, Any]) -> None:
     """
     if not current_household_format(state) or state.get("provider") not in ("oda", "mathem", "meny"):
         raise HouseholdError("managed recovery requires a current store household")
-    state.update(version=MANAGED_RECOVERY_STATE_VERSION, requires_managed_recovery=True)
+    state.update(version=max(state["version"], MANAGED_RECOVERY_STATE_VERSION), requires_managed_recovery=True)
+
+
+def require_checkout_evidence_reader(state: dict[str, Any]) -> None:
+    """A v16 reader could ignore a retained order and settle a different purchase."""
+    if state.get("provider") not in ("oda", "mathem"):
+        raise HouseholdError("checkout evidence requires an Oda or Mathem household")
+    require_managed_recovery_reader(state)
+    state["version"] = CHECKOUT_EVIDENCE_STATE_VERSION
 
 
 RECIPE_SOURCE_IDS = ("internal", "oda", "meny", "mathem")
@@ -555,9 +566,12 @@ def _flush_drive_cache(descriptor: int) -> None:
         fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)
 
 
-def _atomic_json(path: Path, value: Mapping[str, Any]) -> None:
+def _atomic_json(path: Path, value: Mapping[str, Any], *, compact: bool = False) -> None:
+    # Native recovery can reconstruct the exact indented bytes of a prior
+    # checkpoint. Only explicitly opted-in household writes use compact JSON.
+    layout = {"separators": (",", ":")} if compact else {"indent": 2}
     try:
-        encoded = (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
+        encoded = (json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, **layout) + "\n").encode()
     except (TypeError, ValueError, UnicodeError) as exc:
         raise HouseholdError("household state contains an invalid JSON value") from exc
     temp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
@@ -1239,13 +1253,14 @@ def remove_empty_cart_entries(plan: dict[str, Any]) -> None:
 
 
 class StateStore:
-    def __init__(self, directory: Path | str, config: Mapping[str, Any]):
+    def __init__(self, directory: Path | str, config: Mapping[str, Any], *, compact_writes: bool = False):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.directory, 0o700)
         self.path = self.directory / "state.json"
         self.lock_path = self.directory / "state.lock"
         self.config = dict(config)
+        self._compact_writes = False
         from runtime_rollback import note_runtime_open
         note_runtime_open(self.directory)
         if not self.path.exists():
@@ -1356,6 +1371,8 @@ class StateStore:
                 )
             from history_retention import track_changes
             track_changes(state)
+        # Initialization and schema migrations keep their original encoding.
+        self._compact_writes = compact_writes
 
     @contextmanager
     def locked(self, *, readonly: bool = False) -> Iterator[dict[str, Any]]:
@@ -1392,7 +1409,10 @@ class StateStore:
                     track_changes(state, before=activity)
                 except (TypeError, ValueError, UnicodeError) as exc:
                     raise HouseholdError("household state contains an invalid JSON value") from exc
-                _atomic_json(self.path, state)
+                if self._compact_writes:
+                    _atomic_json(self.path, state, compact=True)
+                else:
+                    _atomic_json(self.path, state)
         finally:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
             os.close(descriptor)

@@ -29,8 +29,8 @@ def seed(store, count):
             Application._store_protected_result(state, token, "checkout", result, target_id=order)
 
 
-def measure(count):
-    metrics = {"receipts": count}
+def measure(count, *, compact_writes=True):
+    metrics = {"receipts": count, "format": "compact" if compact_writes else "indented"}
 
     def timed(key, function, *args):
         start = perf_counter()
@@ -43,12 +43,18 @@ def measure(count):
         backup, project = root / "backup", root / "project"
         project.mkdir()
         config = {"household": "Synthetic kitchen", "provider": "none"}
-        store = StateStore(backup / "state", config)
+
+        # Keep the store-free backup contract while exercising the connected
+        # service's encoding on the same synthetic receipt workload.
+        def open_store(path):
+            return StateStore(path, config, compact_writes=compact_writes)
+
+        store = open_store(backup / "state")
         write_json(backup / "config.json", config)
         write_json(backup / "backup.json", {"format": 1, "complete": True})
         RecipeStore(store.directory / "recipes.sqlite3", config["household"]).search(limit=1)
         seed(store, count)
-        store = timed("reopen", StateStore, store.directory, config)
+        store = timed("reopen", open_store, store.directory)
         before = timed("read", store.read)
 
         def mutate():
@@ -77,21 +83,26 @@ def measure(count):
             records = checkpoints.history(project)
             head = checkpoints.latest(records, expected=name)
             checkpoints.extract(project, records[head], root / "restored")
-            return StateStore(root / "restored/state", config).read()
+            return open_store(root / "restored/state").read()
 
         after = timed("restore", restore)
         if (before["profile"]["meals"]["maximum_active_minutes"] == 75
                 or after["profile"]["meals"]["maximum_active_minutes"] != 75 or len(after["protected_results"]) != count
                 or any(before[key] != after[key] for key in ("protected_results", "protected_requests"))
-                or after != store.read()):
+                or after != store.read()
+                or (root / "restored/state/state.json").read_bytes() != store.path.read_bytes()):
             raise AssertionError("Round trip changed household history or lost the mutation")
         return metrics
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare", action="store_true", help="also run each size with the previous indented writes")
     parser.add_argument("counts", nargs="*", type=int, default=[50, 500, 2000])
-    for count in parser.parse_args().counts:
+    args = parser.parse_args()
+    for count in args.counts:
         if count < 1:
             parser.error("Receipt counts must be positive")
+        if args.compare:
+            print(json.dumps(measure(count, compact_writes=False)), flush=True)
         print(json.dumps(measure(count)), flush=True)
