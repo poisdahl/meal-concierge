@@ -29,7 +29,7 @@ from oda_browser import (ODA_CHECKOUT_AMOUNT_KEYS, OdaCheckoutMismatchError, Oda
                          require_order_binding)
 from core import CancellationPreconditionError, CheckoutPreconditionError, HouseholdError, cart_contents, cart_summary, checkout_payment_settings, cheapest_delivery_slot, delivery_candidate_digest, delivery_price_display, validate_delivery_slot
 from retail_mcp import RetailPreDispatchError, _retail_timestamp, retail_cart_delivery_matches_slot, oda_cart_delivery_window, retail_delivery_slot_date
-from meny import MENY_ORDER_TIMEOUT, MenyOrderChangeDispatchError, meny_checkout_reviews_match, meny_delivery_list_price_display
+from meny import MENY_ORDER_TIMEOUT, MENY_READ_TIMEOUT, MenyOrderChangeDispatchError, meny_checkout_reviews_match, meny_delivery_list_price_display
 from planning_assessment import assess_menu
 from service_common import (
     CANCELLATION_OPERATION_TIMEOUT,
@@ -5992,7 +5992,7 @@ class OrderOperations:
             if attempt.get("replacement_id") == pending["confirmation_id"]:
                 del attempt["replacement_id"]
 
-    def _meny_preserve_before_navigation(self, state, deadline):
+    def _meny_preserve_before_navigation(self, state, deadline=None):
         """Keep evidence the next cart, slot or history read could navigate away from."""
         if (self.provider != "meny" or not self.managed_recovery
                 or (state.get("pending_checkout") or {}).get("status") in UNRESOLVED_CHECKOUT_STATUSES):
@@ -6007,6 +6007,8 @@ class OrderOperations:
         ]
         if not attempts:
             return
+        if deadline is None:
+            deadline = time.monotonic() + MENY_READ_TIMEOUT
         with self._browser_operation(deadline, allow_pending_cart=True, allow_pending_delivery=True):
             current = self.store.read()
             if current.get("pending_checkout") != state.get("pending_checkout"):

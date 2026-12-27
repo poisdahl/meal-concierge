@@ -61,6 +61,7 @@ CONFIG = {"instance": "test", "household": "Test", "email_automation_profile": "
 MENY_PRODUCT = "/varer/frukt-gront/gronnsaker/kal/brokkoli/brokkoli-2000434900004"
 # Oda's yearless "5. sep" cart display belongs to the dated September 2026 fixture.
 ODA_FIXTURE_NOW = datetime(2026, 9, 3, 13, 5, tzinfo=timezone.utc)
+FAKE_ACCOUNT_REFERENCE_DIGEST = hashlib.sha256(b"7").hexdigest()
 
 
 class FakeOda:
@@ -171,7 +172,7 @@ class FakeBrowser:
         self.vipps_phone_number = "90000000"
 
     def read_order_binding(self, order_id, order, *, expected_binding=None, deadline=None):
-        binding = {"account_reference_digest": hashlib.sha256(b"7").hexdigest(), "receipt_address": self.receipt_address}
+        binding = {"account_reference_digest": FAKE_ACCOUNT_REFERENCE_DIGEST, "receipt_address": self.receipt_address}
         if expected_binding is not None and binding != expected_binding:
             raise HouseholdError("original order account changed")
         return binding
@@ -12404,7 +12405,7 @@ class FlowTests(unittest.TestCase):
         self.browser.vipps_request_state = "expired"
         self.app.handle({"operation": "checkout", "action": "reconcile"})
         with self.store.locked() as state:
-            state["pending_checkout"]["browser_review"]["account_reference_digest"] = "a" * 64
+            state["pending_checkout"]["browser_review"]["account_reference_digest"] = FAKE_ACCOUNT_REFERENCE_DIGEST
             state["pending_checkout"]["browser_review"]["amounts"] = {
                 "product_subtotal": None,
                 "delivery_price": None,
@@ -12458,7 +12459,7 @@ class FlowTests(unittest.TestCase):
         self.browser.vipps_request_state = "expired"
         self.app.handle({"operation": "checkout", "action": "reconcile"})
         with self.store.locked() as state:
-            state["pending_checkout"]["browser_review"]["account_reference_digest"] = "a" * 64
+            state["pending_checkout"]["browser_review"]["account_reference_digest"] = FAKE_ACCOUNT_REFERENCE_DIGEST
             state["pending_checkout"]["browser_review"]["amounts"] = {
                 "product_subtotal": None, "delivery_price": None, "discounts": None,
                 "deposits": None, "bags": None, "other_fees": None,

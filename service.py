@@ -661,7 +661,7 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
             or operation == "products" and request.get("action") not in {"record_ingredients", "get"}
             or pending_cart and operation == "checkout" and request.get("action", "prepare") == "prepare"
         ):
-            self._meny_preserve_before_navigation(snapshot, time.monotonic() + MENY_READ_TIMEOUT)
+            self._meny_preserve_before_navigation(snapshot)
         if (pending_cart and operation == "checkout" and request.get("action", "prepare") == "prepare"
                 and self._can_reread_ordinary_cart() and pending_cart.get("provider") == self.provider
                 and not any(pending_cart.get(k) for k in ("order_change", "native_cart_binding", "native_managed", "clear_requested"))):
@@ -794,7 +794,7 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
         if meny_read:
             timeout = MENY_ORDER_TIMEOUT if operation in {"products", "delivery", "orders"} else MENY_READ_TIMEOUT
             if email_due_requires_meny:
-                self._meny_preserve_before_navigation(snapshot, time.monotonic() + timeout)
+                self._meny_preserve_before_navigation(snapshot)
             if operation == "products" and action == "apply":
                 timeout = self.products_apply_budget_seconds
             deadline = time.monotonic() + timeout

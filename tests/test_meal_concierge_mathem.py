@@ -740,7 +740,7 @@ class SharedRetailReconciliationTests(unittest.TestCase):
                     try:
                         app=case.app;browser=case.browser;shop=case.oda if provider=='oda' else case.shop
                         original_review=browser.review_checkout
-                        browser.review_checkout=lambda cart,**kw:{**original_review(cart,**kw),'account_reference_digest':'a'*64}
+                        browser.review_checkout=lambda cart,**kw:{**original_review(cart,**kw),'account_reference_digest':existing.FAKE_ACCOUNT_REFERENCE_DIGEST}
                         original_submit=browser.submit_checkout
                         def submit(cart,review,before_click,**kw):
                             if provider=='oda': original_submit(cart,review,before_click,**kw)
@@ -2421,7 +2421,7 @@ class MathemGuardedCheckoutTests(unittest.TestCase):
         before.update(deliveryDate='2026-09-13', deliverySlotDisplay='Sön 13. sep 09:00 - 12:00')
         self.shop.orders.append(before)
         self.shop.cart = {'items': [], 'subtotal': 0, 'delivery': None}
-        binding = {'account_reference_digest': existing.hashlib.sha256(b'7').hexdigest(), 'receipt_address': 'Exempelvägen 1'}
+        binding = {'account_reference_digest': existing.FAKE_ACCOUNT_REFERENCE_DIGEST, 'receipt_address': 'Exempelvägen 1'}
         self.browser.read_order_binding = mock.Mock(return_value=binding)
         provider_call = self.shop.call
         def relative_cart_label(tool, arguments, **kwargs):
@@ -2477,7 +2477,7 @@ class MathemGuardedCheckoutTests(unittest.TestCase):
         self.shop.slots['deliveryDate'] = '2026-12-31'
         self.shop.slots['slots'][0].update(openDatetime='2026-12-31T06:00:00Z', closeDatetime='2026-12-31T08:00:00Z')
         self.browser.read_order_binding = mock.Mock(return_value={
-            'account_reference_digest': existing.hashlib.sha256(b'7').hexdigest(), 'receipt_address': 'Exempelvägen 1'})
+            'account_reference_digest': existing.FAKE_ACCOUNT_REFERENCE_DIGEST, 'receipt_address': 'Exempelvägen 1'})
         self.app._orders({'action': 'change_begin', 'order_id': '123456', 'delivery_only': True})
         with mock.patch('order_operations.datetime', wraps=datetime) as clock:
             clock.now.side_effect = AssertionError('Frozen slot must not depend on the current date')
