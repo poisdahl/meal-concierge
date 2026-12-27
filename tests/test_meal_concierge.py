@@ -212,6 +212,10 @@ class FakeBrowser:
     def checkout_vipps_request_state(self, context, *, deadline=None):
         return {"status": self.vipps_request_state}
 
+    def checkout_vipps_closure_state(self, context, *, deadline=None):
+        return {**self.checkout_vipps_request_state(context, deadline=deadline),
+                "native_payment_digest": "b" * 64}
+
     def order_payment_state(self, order_id, *, deadline=None):
         return {"status": "unknown", "payment_started_page": False}
 

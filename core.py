@@ -48,6 +48,7 @@ class CancellationPreconditionError(HouseholdError):
 STATE_VERSION = 15
 MANAGED_RECOVERY_STATE_VERSION = 16
 CHECKOUT_EVIDENCE_STATE_VERSION = 17
+UNATTRIBUTED_CLOSURE_STATE_VERSION = 18
 
 
 def current_household_format(state: Mapping[str, Any]) -> bool:
@@ -56,11 +57,12 @@ def current_household_format(state: Mapping[str, Any]) -> bool:
         return False
     if version == STATE_VERSION:
         return "requires_managed_recovery" not in state
-    return ((version == MANAGED_RECOVERY_STATE_VERSION
-             or version == CHECKOUT_EVIDENCE_STATE_VERSION
-             and state.get("provider") in ("oda", "mathem"))
-            and state.get("requires_managed_recovery") is True
-            and state.get("provider") in ("oda", "mathem", "meny"))
+    if state.get("requires_managed_recovery") is not True:
+        return False
+    provider = state.get("provider")
+    return ((version == MANAGED_RECOVERY_STATE_VERSION and provider in ("oda", "mathem", "meny"))
+            or (version == CHECKOUT_EVIDENCE_STATE_VERSION and provider in ("oda", "mathem"))
+            or (version == UNATTRIBUTED_CLOSURE_STATE_VERSION and provider == "oda"))
 
 
 def require_managed_recovery_reader(state: dict[str, Any]) -> None:
@@ -79,7 +81,15 @@ def require_checkout_evidence_reader(state: dict[str, Any]) -> None:
     if state.get("provider") not in ("oda", "mathem"):
         raise HouseholdError("checkout evidence requires an Oda or Mathem household")
     require_managed_recovery_reader(state)
-    state["version"] = CHECKOUT_EVIDENCE_STATE_VERSION
+    state["version"] = max(state["version"], CHECKOUT_EVIDENCE_STATE_VERSION)
+
+
+def require_unattributed_closure_reader(state: dict[str, Any]) -> None:
+    """Protect the full candidate history and duplicate guards after local closure."""
+    if state.get("provider") != "oda":
+        raise HouseholdError("unattributed checkout closure requires an Oda household")
+    require_managed_recovery_reader(state)
+    state["version"] = max(state["version"], UNATTRIBUTED_CLOSURE_STATE_VERSION)
 
 
 RECIPE_SOURCE_IDS = ("internal", "oda", "meny", "mathem")

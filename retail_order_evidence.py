@@ -68,6 +68,10 @@ def prior_ids(state, pending):
         if not isinstance(result, Mapping):
             continue
         if record.get("kind") == "checkout":
+            if result.get("closed_unattributed") is True:
+                # All were already observed. None is selected as our order.
+                ids.update(record["closure_evidence"]["orders"])
+                continue
             if not any(result.get(field) is True for field in
                        ("confirmed", "retired_locally", "abandoned_unpaid", "cancelled")):
                 continue
@@ -224,7 +228,7 @@ def verify_pair(order, tracking, order_id, pending, listed=None):
             raise HouseholdError("Merchant history contradicts the reviewed delivery")
 
 
-def inspect_candidates(client, pending, provider, history, visible, remembered, deadline):
+def inspect_candidates(read_pair, pending, provider, history, visible, remembered, deadline):
     """Only positive evidence can clear a competitor, never a missing detail or list row."""
     matches = {}
     unresolved = remembered - visible
@@ -232,9 +236,7 @@ def inspect_candidates(client, pending, provider, history, visible, remembered, 
     summary = pending["summary"]
     for identity in sorted(visible):
         try:
-            request = {"order_number": identity}
-            order = client.call("get_order", request, deadline=deadline)
-            tracking = client.call("order_tracking", request, deadline=deadline)
+            order, tracking = read_pair(pending, identity, deadline)
         except HouseholdError:
             unresolved.add(identity)
             gaps.add("read_failed")

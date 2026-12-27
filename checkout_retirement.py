@@ -12,13 +12,14 @@ def validate_request(request):
     if (not isinstance(confirmation, str) or not confirmation or request.get("scheduler")
             or request.get("occurrence") or request.get("idempotency_key")):
         raise HouseholdError("Local retirement needs an exact interactive checkout confirmation")
-    if request["action"] in {"review_retirement", "review_meny_order"}:
+    if request["action"] in {"review_retirement", "review_meny_order", "review_unattributed_closure"}:
         return
     authorization = request.get("owner_authorization")
     digest = request.get("expected_checkout_digest")
-    review = request.get("retirement_review_digest")
+    closure = request["action"] == "close_unattributed"
+    review = request.get("closure_review_digest" if closure else "retirement_review_digest")
     if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-            or review is not None and (not isinstance(review, str) or not re.fullmatch(r"[0-9a-f]{64}", review))
+            or (closure or review is not None) and (not isinstance(review, str) or not re.fullmatch(r"[0-9a-f]{64}", review))
             or not isinstance(authorization, Mapping)
             or set(authorization) != {"source", "reference", "instruction"}
             or authorization.get("source") != "explicit_owner_instruction"
@@ -276,30 +277,76 @@ REPEAT_REVIEW = (
 )
 
 
+def _basket_quantities(summary):
+    quantities = {}
+    for row in summary.get("items") or []:
+        product, quantity = row.get("product_id"), row.get("quantity")
+        if not product or type(quantity) is not int or quantity < 1:
+            return {}
+        key = str(product)
+        quantities[key] = quantities.get(key, 0) + quantity
+    return quantities
+
+
+def _recurring_keys(plan, basket):
+    # Substitutions keep the occurrence key but change the product in the cart.
+    return {item["fulfillment_key"] for item in (plan or {}).get("recurring_items", [])
+            if isinstance(item.get("fulfillment_key"), str) and item["fulfillment_key"]
+            and str(item.get("product_id")) in basket}
+
+
+def _unattributed_attempts(state):
+    if state.get("provider") != "oda":
+        return
+    for record in state.get("protected_results", {}).values():
+        if not isinstance(record, Mapping) or record.get("kind") != "checkout":
+            continue
+        result = record.get("result")
+        if not isinstance(result, Mapping) or result.get("closed_unattributed") is not True:
+            continue
+        attempt = record.get("unattributed_attempt")
+        if isinstance(attempt, Mapping) and not attempt.get("order_change"):
+            yield attempt
+
+
+def unattributed_menu(state, menu):
+    """A revised or rescheduled draft retains its original menu identity."""
+    menu_id = menu.get("menu_id") if isinstance(menu, Mapping) else None
+    if not menu_id:
+        return False
+    for attempt in _unattributed_attempts(state):
+        source = attempt.get("menu_ref") or attempt.get("menu")
+        if (not attempt.get("cart_only") and isinstance(source, Mapping)
+                and source.get("menu_id") == menu_id
+                and (attempt.get("summary") or {}).get("menu_attribution") == "menu_bound"):
+            return True
+    return False
+
+
+def guard_unattributed_basket(state, summary, cart_plan=None):
+    """A local closure without an order number cannot authorize a repeat purchase."""
+    if state.get("provider") != "oda":
+        return
+    proposed = _basket_quantities(summary)
+    recurring = _recurring_keys(cart_plan, proposed)
+    for attempt in _unattributed_attempts(state):
+        original = _basket_quantities(attempt.get("summary") or {})
+        if not original or (summary.get("items") and not proposed):
+            raise HouseholdError("Cannot verify the basket of an unattributed Oda checkout")
+        if proposed == original:
+            raise HouseholdError("This basket matches an unattributed Oda checkout. "
+                                 "Check the earlier receipts before preparing a different basket.")
+        if recurring.intersection(_recurring_keys(attempt.get("cart_plan"), original)):
+            raise HouseholdError("This recurring occurrence was included in an unattributed Oda checkout. "
+                                 "Review the earlier receipts and leave this occurrence out of the new basket.")
+
+
 def matching_retired_orders(state, summary, cart_plan=None):
     """Match the whole basket and, for menu plans, the same recurring occurrence."""
     if state.get("provider") != "oda":
         return []
-
-    def quantities(basket):
-        result = {}
-        for row in basket.get("items") or []:
-            product, quantity = row.get("product_id"), row.get("quantity")
-            if not product or type(quantity) is not int or quantity < 1:
-                return {}
-            result[str(product)] = result.get(str(product), 0) + quantity
-        return result
-
-    def recurring_keys(plan, basket):
-        # The frozen occurrence follows substitutions. Merely sharing a
-        # product ID with a past menu does not make a new period a repeat.
-        return {item["fulfillment_key"] for item in (plan or {}).get("recurring_items", [])
-                if isinstance(item.get("fulfillment_key"), str) and item["fulfillment_key"]
-                and str(item.get("product_id")) in basket
-                and item["fulfillment_key"] not in state.get("recurring_fulfilled", {})}
-
-    proposed = quantities(summary)
-    due = recurring_keys(cart_plan, proposed)
+    proposed = _basket_quantities(summary)
+    due = _recurring_keys(cart_plan, proposed).difference(state.get("recurring_fulfilled", {}))
     matches, approved, recurring = set(), set(), set()
     for record in state.get("protected_results", {}).values():
         if not isinstance(record, Mapping) or record.get("kind") != "checkout":
@@ -310,7 +357,7 @@ def matching_retired_orders(state, summary, cart_plan=None):
         if not result.get("retired_locally") or not result.get("order_id"):
             continue
         retired = record.get("retired_attempt") or {}
-        original = quantities(retired.get("summary") or {})
+        original = _basket_quantities(retired.get("summary") or {})
         if not original:
             continue  # Only the parent is guaranteed to have the full basket.
         delivered = original.copy()
@@ -321,6 +368,6 @@ def matching_retired_orders(state, summary, cart_plan=None):
                 delivered.pop(change["product_id"], None)
         if proposed and proposed in (original, delivered):
             matches.add(result["order_id"])
-        if due and due.intersection(recurring_keys(retired.get("cart_plan"), original)):
+        if due and due.intersection(_recurring_keys(retired.get("cart_plan"), original)):
             recurring.add(result["order_id"])
     return sorted((matches - approved) | recurring)
