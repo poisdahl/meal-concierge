@@ -12474,10 +12474,20 @@ class FlowTests(unittest.TestCase):
                 "provider_total": 35.0,
             }
         recovery = self.app.handle({"operation": "checkout", "action": "prepare", "recovery": True})
-        self.browser.vipps_request_state = "sent"
-        self.app.handle({"operation": "checkout", "action": "confirm",
-                         "confirmation_id": recovery["confirmation_id"]})
-        self.browser.vipps_request_state = "expired"
+        # Only the new, order-bound request is sent. The original gateway
+        # must still report expiry during the pre-dispatch recheck.
+        def observe(context, *, deadline=None):
+            return {"status": "sent" if context["order_id"] == "new-order" else "expired"}
+
+        with mock.patch.object(self.browser, "checkout_vipps_request_state", side_effect=observe) as poll:
+            sent = self.app.handle({"operation": "checkout", "action": "confirm",
+                                    "confirmation_id": recovery["confirmation_id"]})
+            self.assertTrue(sent["payment_request_sent"])
+            self.assertTrue(any(call.args[0]["order_id"] is None for call in poll.call_args_list))
+            active = self.app.handle({"operation": "checkout", "action": "reconcile",
+                                      "confirmation_id": recovery["confirmation_id"]})
+            self.assertTrue(active["awaiting_user_payment"])
+            self.assertFalse(active.get("recovery_preparation_available"))
         expired = self.app.handle({
             "operation": "checkout", "action": "reconcile",
             "confirmation_id": recovery["confirmation_id"],
