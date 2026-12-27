@@ -2739,6 +2739,7 @@ class MathemGuardedCheckoutTests(unittest.TestCase):
         applied = self.app.handle({'operation': 'products', **arguments, 'cart_change_requested': True})
         self.assertTrue(applied['applied'], applied)
         self.shop.cart['items'][0]['quantity'] = 2  # Synthetic external removal of one six-egg package.
+        self.shop.cart['count'] = 2
         self.shop.cart['subtotal'] = 59.8
         stopped = self.app.handle({'operation': 'checkout', 'action': 'prepare'})
         self.assertTrue(stopped['cart_reconciliation_required'])

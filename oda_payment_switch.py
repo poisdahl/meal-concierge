@@ -1,6 +1,7 @@
 """Native payment replacement helpers; payment credentials stay in memory only."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -184,7 +185,14 @@ def _line(process, seconds):
     return value
 
 
-def _native_vipps_binding(browser, url, context):
+def _unique_payment_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Ambiguous payment evidence")
+    return value
+
+
+def _native_vipps_binding(browser, url, context, *, new_order=False):
     """Bind one observed native poll to the validated token, amount, and Oda return."""
     from urllib.parse import parse_qs
     token = parse_qs(urlsplit(url).query).get("token", [])
@@ -200,8 +208,8 @@ def _native_vipps_binding(browser, url, context):
             parsed = urlsplit(str(row.get("url") or ""))
             return parsed.scheme == "https" and parsed.netloc == "api.vipps.no" and parsed.path == path and not parsed.fragment
         validations = [row for row in records if exact_api(row, _VIPPS_POLL_PATH + "/validate-token")
-                       and parse_qs(urlsplit(row["url"]).query).get("token") == token]
-        if not validations:
+                       and parse_qs(urlsplit(row["url"]).query, keep_blank_values=new_order).get("token") == token]
+        if not validations or new_order and len(validations) != 1:
             return None
         def latest(rows):
             if any(type(row.get("timestamp")) not in (int, float) for row in rows):
@@ -211,7 +219,9 @@ def _native_vipps_binding(browser, url, context):
         validation = browser._invoke("network", "request", str(validation_row["requestId"]))
         if not exact_api(validation, _VIPPS_POLL_PATH + "/validate-token") or validation.get("url") != validation_row["url"]:
             return None
-        claims = json.loads(validation.get("responseBody", ""))
+        if new_order and validation.get("requestId") != validation_row["requestId"]:
+            return None
+        claims = json.loads(validation.get("responseBody", ""), object_pairs_hook=_unique_payment_fields if new_order else None)
         if (not isinstance(claims, dict) or type(claims.get("amount")) is not int
                 or claims["amount"] != context.get("provider_charge_minor", context["expected_total"])
                 or claims.get("currency") != "NOK"):
@@ -240,7 +250,7 @@ def _native_vipps_binding(browser, url, context):
         raw_body = observed.get("responseBody")
         status = None
         if raw_body is not None:
-            body = json.loads(raw_body)
+            body = json.loads(raw_body, object_pairs_hook=_unique_payment_fields if new_order else None)
             status = body.get("status") if isinstance(body, dict) else None
             if status not in {"PENDING", "SUBMITTED", "ACCEPTED", "REJECTED", "FAILED", "TIMEOUT"}:
                 return None
@@ -478,6 +488,94 @@ def close_vipps_request(browser, context, before_cancel, *, deadline, prior=None
             process.wait()
 
 
+def _new_order_retry(browser, payment_id, *, timeout_ms=None):
+    """One Oda read. During reconciliation keep raw JSON until duplicate fields are excluded."""
+    response = browser._eval(r"""(async()=>{
+ if(location.origin!=='https://oda.com')return JSON.stringify({});
+ const path='/api/v1/checkout/payment/'+PAYMENT+'/retry/', budget=BUDGET;
+ const r=await fetch(path,{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
+                           ...(budget===null?{}:{signal:AbortSignal.timeout(budget)})});
+ if(!r.ok)return JSON.stringify({});
+ if(budget===null)return JSON.stringify({retry:await r.json()});
+ if(r.status!==200||r.redirected||r.url!==location.origin+path)return JSON.stringify({});
+ const raw=await r.text();
+ return raw.length<=4096?JSON.stringify({raw}):JSON.stringify({});
+})()""".replace("PAYMENT", json.dumps(payment_id)).replace("BUDGET", json.dumps(timeout_ms)))
+    if timeout_ms is None:
+        return response.get("retry")
+    return json.loads(response.get("raw", ""), object_pairs_hook=_unique_payment_fields)
+
+
+def checkout_vipps_order_id(browser, context, *, deadline, on_status=None):
+    """Record a later native submission or acceptance before the optional order lookup."""
+    from service_common import safe_order_id
+    if (browser.checkout_provider != "oda" or not isinstance(context, dict)
+            or set(context) != {"tab_id", "expected_total", "gateway_url_digest", "order_id"}
+            or context["order_id"] is not None or type(context["expected_total"]) is not int
+            or context["expected_total"] <= 0 or not isinstance(context["tab_id"], str) or not context["tab_id"]
+            or not isinstance(context["gateway_url_digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", context["gateway_url_digest"])):
+        return None
+    persistence_error = None
+    try:
+        started = time.monotonic()
+        end = min(t for t in (started + 5.0, deadline, getattr(browser, "_checkout_deadline", None)) if t is not None)
+        if end - started < 1.5:
+            return None
+        with browser._checkout_operation(end, preserve_session=True), ExitStack() as restore:
+            original = browser._checkout_dispatch_tab()
+            if not original:
+                return None
+            if original != context["tab_id"]:
+                # Reserve time to restore the caller's tab even if the read times out.
+                restore.callback(browser._invoke, "tab", original)
+                end -= 0.5
+                restore.enter_context(browser._checkout_operation(end, preserve_session=True))
+            if not browser._select_payment_tab(context["tab_id"]):
+                return None
+            url = browser._invoke("get", "url").get("url")
+            if not isinstance(url, str) or hashlib.sha256(url.encode()).hexdigest() != context["gateway_url_digest"]:
+                return None
+            parsed = urlsplit(url)
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            if (parsed.scheme != "https" or parsed.netloc != "pay.vipps.no" or parsed.path != "/"
+                    or parsed.fragment or set(query) != {"token"} or len(query["token"]) != 1 or not query["token"][0]):
+                return None
+            binding = _native_vipps_binding(browser, url, context, new_order=True)
+            if (not binding or binding["status"] is None or not re.fullmatch(r"[1-9][0-9]{0,19}", binding["payment_id"])
+                    or browser._checkout_dispatch_tab() != context["tab_id"] or browser._invoke("get", "url").get("url") != url):
+                return None
+            if on_status is not None and binding["status"] in {"ACCEPTED", "SUBMITTED"}:
+                try:
+                    on_status(binding["status"])
+                except Exception as exc:
+                    # A tab restoration error must not hide a failed journal write.
+                    persistence_error = exc
+                    raise
+            browser._require_checkout_time(1.0)
+            with browser._inspection_tab(), browser._checkout_operation(end - 0.5, preserve_session=True):
+                inspection = browser._checkout_dispatch_tab()
+                budget = min(2000, int((end - time.monotonic() - 0.75) * 1000))
+                if not inspection or inspection == context["tab_id"] or budget <= 0:
+                    return None
+                value = _new_order_retry(browser, binding["payment_id"], timeout_ms=budget)
+                if browser._checkout_dispatch_tab() != inspection:
+                    return None
+            if (browser._checkout_dispatch_tab() != context["tab_id"] or browser._invoke("get", "url").get("url") != url
+                    or time.monotonic() >= end or not isinstance(value, dict)
+                    or set(value) != {"type", "params"} or value["type"] != "checkout-payment-retry"):
+                return None
+            params = value["params"]
+            if (not isinstance(params, dict) or set(params) not in ({"order_number"}, {"order_number", "order_change_id"})
+                    or params.get("order_change_id") is not None):
+                return None
+            return safe_order_id(params["order_number"])
+    except (HouseholdError, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        if persistence_error is not None:
+            raise persistence_error
+        return None
+
+
 def adopt_vipps_request(browser, cart, review, *, deadline, order_id, addition=False):
     """Recover missing context only from a retained, provider-bound request.
 
@@ -539,11 +637,7 @@ def adopt_vipps_request(browser, cart, review, *, deadline, order_id, addition=F
         else:
             with browser._inspection_tab():
                 browser._open(browser._order_url(order_id))
-                value = browser._eval(r"""(async()=>{
- if(location.origin!=='https://oda.com')return JSON.stringify({});
- const r=await fetch('/api/v1/checkout/payment/'+PAYMENT+'/retry/',{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error'});
- return r.ok?JSON.stringify({retry:await r.json()}):JSON.stringify({});
-})()""".replace("PAYMENT", json.dumps(match[1]))).get("retry")
+                value = _new_order_retry(browser, match[1])
         params = value.get("params") if isinstance(value, dict) else None
         if (not isinstance(params, dict) or value.get("type") != "checkout-payment-retry"
                 or params.get("order_number") != order_id

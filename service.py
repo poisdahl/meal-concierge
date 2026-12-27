@@ -1671,7 +1671,7 @@ def build_application(args, settings) -> Application:
             raise SystemExit("recipe-pack inbox is unavailable to this service") from exc
         os.close(inbox_descriptor)
     return Application(
-        StateStore(args.state, settings),
+        StateStore(args.state, settings, compact_writes=settings["provider"] != "none"),
         provider_client,
         checkout_browser,
         email_provider_clients=email_provider_clients,

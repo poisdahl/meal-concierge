@@ -5166,11 +5166,7 @@ class RecipeFlowTests(unittest.TestCase):
         scheduled = self.app.handle({"operation": "email", "action": "schedule", "order_id": "old", "delivery_date": today})
         self.app.handle({"operation": "email", **scheduled["automation_ack"]})
         self.oda.order_delivery = today
-        with self.store.locked() as state:
-            state["pending_cancellation"] = {
-                "order_id": "old", "status": "awaiting_confirmation",
-                "expires_at": (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=10)).isoformat(),
-            }
+        preview = self.app.handle({"operation": "orders", "action": "cancel_prepare", "order_id": "old"})
         blocked = self.app.handle({"operation": "email", "action": "due", "order_id": "old"})
         self.assertEqual(blocked, {"send": False, "reason": "order cancellation is pending"})
         with self.store.locked() as state:
@@ -5178,6 +5174,9 @@ class RecipeFlowTests(unittest.TestCase):
         due = self.app.handle({"operation": "email", "action": "due", "order_id": "old"})
         self.assertFalse(due["send"])
         self.assertTrue(due["claim"])
+        closed = self.store.read()["protected_results"][preview["confirmation_id"]]
+        self.assertEqual(closed["result"]["status"], "not_dispatched")
+        self.assertEqual(closed["target_id"], "old")
         cancellation = self.app.handle({"operation": "orders", "action": "cancel_prepare", "order_id": "old"})
         self.assertTrue(cancellation["available"])
         with self.assertRaisesRegex(HouseholdError, "cancellation is pending"):

@@ -11,13 +11,32 @@ again before claiming a write. Keep merchant calls outside that state lock.
 | Entry point in `order_operations.py` | Evidence and durable transition | What may happen next |
 | --- | --- | --- |
 | `_checkout_confirm` | Check the supplied occurrence and confirmation against the pending or completed purchase. Under the browser lock, compare the frozen review, cart plan, payment preference and applicable scheduler and calendar constraints under the state lock. Claim `clicking` before submission. | The provider rechecks the exact review. The callback checks current cart and delivery on Oda and Mathem. MENY verifies the checkout in its own browser session. |
-| `_supersede_cancellation_review` | During the claim, close only a verified independent cancellation preview as `not_dispatched` and retain its original target and result. Legacy reconciliation can do the same for an already dispatched checkout. | A bound cancellation, an attempted cancellation or an unrecognized record still requires resolution. A replay with a different target fails. |
+| `_supersede_cancellation_review` | Close a verified independent cancellation preview as `not_dispatched` and retain its original target and result. For an expired Oda preview tied to the checkout, verify the attempt, target, checkout digest and any addition before closing it under both locks. | A live bound preview, attempted cancellation or unrecognized record still requires resolution. A replay with a different target fails. |
 | Provider callbacks | Record payment or authentication context against the claimed attempt. Retain the Vipps gateway and record the request attempt before requesting the phone notification. | A failed read after dispatch leaves the journal available for reconciliation. A proven pre-dispatch stop can take the provider's existing release path. |
 | `_checkout_reconcile_unlocked` | Recheck the exact merchant identity, order contents and fulfillment evidence. Compare the journal under the state lock before finalizing. | A confirmed receipt closes the attempt and protects the result against replay. A stale payment page, ambiguous match or lost reply alone cannot establish success or failure. |
 | `_checkout_recovery_prepare_unlocked` | For an identified new order, inspect the same order, account, goods, delivery and amounts. Keep the preceding dispatch when replacing a review. | A new review requires its own confirmation. Discarding an unused recovery review restores the previous attempt. |
 | `_checkout_recovery_confirm` | Under the browser lock, check the review, diet, target and dispatch eligibility. Check retained Oda payment evidence before entering the provider submission. The provider callback repeats the local guard under the state lock and commits the dispatch claim. | Do not navigate to a payment tab inside the callback. The provider must retain the reviewed submission page through the click. |
 | `_checkout_retire_attempt` | A read-only review binds the current interactive Oda journal and delivered evidence. Local retirement repeats the merchant reads under the browser lock and rechecks the original and archived attempts under the state lock. | Explicit owner instructions and both matching digests are required. Retain the discrepancy and previous evidence. The receipt prevents recovery of that order and leaves payment unknown. |
 | `_meny_matching_late_orders` and [MENY review](../meny_order_review.py) | Retain observed confirmation IDs before navigation. After expiry, compare a single changed receipt with the original interactive attempt. Repeat reads and recheck both digests on explicit owner instruction. | Link the order or set aside that exact observation locally. A captured checkout receipt cannot be dismissed as unrelated. No decision proves payment or authorizes a retry. |
+
+## Managed Oda and Mathem receipts
+
+[Order history](../retail_history.py) establishes the pre-checkout
+baseline. [Order evidence](../retail_order_evidence.py) excludes previous
+receipts and cancellation targets and checks merchant identities. Before
+reading the order details, the service saves candidate IDs. A fully
+different delivery date or a complete basket with no products in common
+can rule out a competing order. Missing goods, changed prices or a lost
+detail read leave the ID pending. A previously observed unpaid candidate
+must still agree with new evidence. An exact payment response can identify
+the order independently of a changing list.
+
+The service verifies explicit product IDs, quantities, counts, currency,
+total, delivery slot and address. For a potentially accepted order the
+browser independently checks the receipt against the reviewed account.
+Signed credits remain limited to the owner-reviewed retirement path.
+See [attribution tests](../tests/test_retail_checkout_attribution.py)
+and [first payment observations](../tests/test_oda_checkout_identity.py).
 
 ## Oda new-order replacement
 
@@ -31,7 +50,8 @@ See [the synthetic tracking cases](../tests/test_oda_paid_tracking.py).
 | --- | --- |
 | A retained Vipps request currently reads as sent | Block replacement by card or Vipps. Reconcile the retained attempt. |
 | Native acceptance, a paid closure or an exact owner completion report | Retain the evidence across restart. Check archived attempts tied to the original confirmation and the same order, including after an intervening failure. Block replacement even if the tab disappears. Verify the order separately. |
-| Historical sent marker, fresh observation unknown | Preserve the ambiguous attempt. Only the existing exact same-order merchant checks can permit a new review and an authorized confirmation. |
+| Recorded mobile dispatch, fresh observation unknown | Preserve the request and suppress ordinary retry. Only an explicit switch to a saved card may proceed to a fresh review of that same payable order with a warning. Check again before dispatch. |
+| Legacy sent label without a dispatch timestamp | Preserve the ambiguous attempt. Require the existing exact same-order merchant checks for a new review. |
 | A local timer elapsed or an old journal says expired without matching provider evidence | Recheck the payment. Elapsed time cannot prove closure. |
 
 This table covers the managed new-order path. Additions, delivery changes,

@@ -14,9 +14,9 @@ from typing import Any, Literal, Mapping
 from urllib.parse import urlsplit
 import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from oda_browser import delivery_signature as oda_delivery_signature, oda_addition_cents
-from payment_attempts import review_expired
-from core import HouseholdError, cart_summary, money_cents, validate_delivery_slot
+from oda_browser import delivery_signature as oda_delivery_signature, oda_addition_cents, require_order_binding
+from payment_attempts import can_discard_expired_review, current_review, review_expired
+from core import HouseholdError, cart_contents, cart_summary, money_cents, validate_delivery_slot
 from recipe_quantities import quantity_text
 from recipes import RecipeError, evidence_inputs, normalize_source_url, validate_week
 
@@ -213,31 +213,90 @@ def require_provider_identity(value: Any, expected_order_id: str, *, tracking: b
         safe_order_id(candidate)
 
 
-def independent_cancellation_review(state: Mapping[str, Any]) -> bool:
-    """Only a plain, unsubmitted preview can yield to a new checkout.
+def _unused_cancellation_token(state, token, order_id):
+    return (isinstance(token, str) and bool(token) and token not in state.get("protected_results", {})
+            and not any(request.get("kind") != "cancellation" or request.get("target_id") != order_id
+                        or "result" in request or "completed_at" in request
+                        for request in state.get("protected_requests", {}).values()
+                        if isinstance(request, Mapping) and request.get("confirmation_id") == token))
 
-    Recognize the exact unbound journal written by cancel_prepare. In particular,
-    a checkout-bound cancellation, an unknown journal or a dispatch retains priority.
-    """
+
+def unbound_cancellation_review(state: Mapping[str, Any]) -> bool:
+    """Recognize the exact unbound journal written by cancel_prepare."""
     review = state.get("pending_cancellation")
-    checkout = state.get("pending_checkout")
     if (not isinstance(review, Mapping) or review.get("status") != "awaiting_confirmation"
             or set(review) != {"status", "order_id", "confirmation_id", "before", "browser", "expires_at"}
-            or not isinstance(checkout, Mapping) or not checkout.get("confirmation_id")
-            or checkout.get("order_change") or checkout.get("recovery") or state.get("order_change")):
+            or state.get("order_change")):
         return False
     token, order_id = review["confirmation_id"], review["order_id"]
-    if (not isinstance(token, str) or not token or token == checkout["confirmation_id"]
-            or token in state.get("protected_results", {})
-            or order_id == checkout.get("unpaid_order_id")
+    if (not _unused_cancellation_token(state, token, order_id)
             or not isinstance(review["before"], Mapping)
             or not isinstance(review["browser"], Mapping) or review["browser"].get("available") is not True):
+        return False
+    checkout = state.get("pending_checkout")
+    if checkout is not None and (not isinstance(checkout, Mapping) or not checkout.get("confirmation_id")
+            or checkout.get("order_change") or checkout.get("recovery")
+            or token == checkout["confirmation_id"] or order_id == checkout.get("unpaid_order_id")):
         return False
     try:
         require_provider_identity(review["before"].get("order"), order_id)
         require_provider_identity(review["before"].get("tracking"), order_id, tracking=True)
         return datetime.fromisoformat(review["expires_at"]).tzinfo is not None
     except (HouseholdError, ValueError, TypeError):
+        return False
+
+
+def independent_cancellation_review(state: Mapping[str, Any]) -> bool:
+    """Only a plain, unsubmitted preview can yield to a new checkout."""
+    return state.get("pending_checkout") is not None and unbound_cancellation_review(state)
+
+
+def expired_bound_cancellation_review(state: Mapping[str, Any], instant: datetime) -> bool:
+    """Recognize only an elapsed Oda preview for the unchanged current checkout."""
+    review = state.get("pending_cancellation")
+    checkout = state.get("pending_checkout")
+    if (state.get("provider") != "oda" or not isinstance(checkout, Mapping)
+            or checkout.get("status") not in UNRESOLVED_CHECKOUT_STATUSES
+            or checkout.get("automatic_checkout") or checkout.get("candidate_binding_ambiguous")
+            or not isinstance(checkout.get("confirmation_id"), str) or not checkout["confirmation_id"]
+            or not can_discard_expired_review(review, instant)):
+        return False
+    change = checkout.get("order_change")
+    fields = {"status", "order_id", "confirmation_id", "before", "browser", "expires_at",
+              "checkout_confirmation_id", "checkout_digest"}
+    if change:
+        fields.add("order_change_digest")
+    if set(review) != fields or canonical(change) != canonical(state.get("order_change")):
+        return False
+    attempt = current_review(checkout)
+    token, order_id = review["confirmation_id"], review["order_id"]
+    if (not _unused_cancellation_token(state, token, order_id)
+            or token in (checkout.get("confirmation_id"), attempt.get("confirmation_id"))
+            or not isinstance(review["checkout_confirmation_id"], str) or not review["checkout_confirmation_id"]
+            or review["checkout_confirmation_id"] != attempt.get("confirmation_id")
+            or review["checkout_digest"] != hashlib.sha256(canonical(checkout).encode()).hexdigest()
+            or checkout.get("recovery") is not None and (attempt is checkout or attempt.get("order_id") != order_id)
+            or checkout.get("unpaid_order_id") not in ((None, order_id) if change else (order_id,))):
+        return False
+    before, browser = review["before"], review["browser"]
+    if (not isinstance(before, Mapping) or set(before) != {"order", "tracking"}
+            or not isinstance(browser, Mapping) or set(browser) != {"available", "binding", "consequence"}
+            or browser["available"] is not True):
+        return False
+    try:
+        require_provider_identity(before["order"], order_id)
+        require_provider_identity(before["tracking"], order_id, tracking=True)
+        if change:
+            if (change["order_id"] != order_id or change.get("kind") not in {None, "addition"}
+                    or change.get("delivery_only") or change.get("requested_delivery")
+                    or review["order_change_digest"] != hashlib.sha256(canonical(change).encode()).hexdigest()):
+                return False
+            binding = change["binding"]
+        else:
+            binding = {"account_reference_digest": checkout["browser_review"]["account_reference_digest"],
+                       "receipt_address": checkout["summary"]["delivery"]["address"]}
+        return require_order_binding(browser["binding"]) == binding
+    except (HouseholdError, KeyError, TypeError):
         return False
 
 
@@ -698,182 +757,223 @@ def validate_schedule(schedule: Mapping[str, Any], provider: str) -> float | Non
             raise HouseholdError("auto-checkout requires a delivery weekday or latest end")
     return maximum_value
 
+def _checkout_goods(source: Mapping[str, Any], key: str) -> dict[str, int] | None:
+    """A receipt cannot inherit the cart reader's default quantity of one."""
+    rows = source.get(key)
+    if not isinstance(rows, list) or not rows:
+        return None
+    counts = {field: source[field] for field in ("count", "productQuantityCount")
+              if field in source and not (key == "items" and field == "count" and source[field] is None)}
+    try:
+        lines = cart_contents({"items": rows, **counts}, require_quantities=True)["items"]
+    except HouseholdError:
+        return None
+    quantities = {}
+    for raw, line in zip(rows, lines, strict=True):
+        product = raw.get("product", raw)
+        identity, quantity = line["product_id"], line["quantity"]
+        if (not isinstance(product, Mapping) or not identity or not identity[0].isalnum()
+                or identity.strip() != identity or identity in quantities or not identity.strip("0")):
+            return None
+        # An outer line ID can differ from its product ID. All explicit product
+        # references, including those on a nested product, must agree.
+        identifiers = [identity, product.get("id", identity)]
+        identifiers.extend(row[field] for row in (raw, product) for field in ("product_id", "productId") if field in row)
+        if not _matching_ids(identifiers):
+            return None
+        if any(field in raw and (type(raw[field]) is not int or raw[field] != quantity)
+               for field in ("uncreditedQuantity", "uncredited_quantity")):
+            return None
+        if any(str(raw.get(field)).lstrip().startswith("-") for field in ("price", "totalGrossAmount")):
+            return None
+        quantities[identity] = quantity
+    return quantities
+
+
 def order_matches_checkout(order: Mapping[str, Any], summary: Mapping[str, Any], *, provider: str = "oda") -> bool:
     if order.get("currency") != ("SEK" if provider == "mathem" else "NOK"):
         return False
-    products = order.get("products")
-    if not isinstance(products, list):
-        return False
+    goods = _checkout_goods(order, "products")
+    gross = order.get("grossAmount")
+    total = money_cents(gross.replace(",", ".") if isinstance(gross, str) else gross)
+    return (goods is not None and goods == _checkout_goods(summary, "items")
+            and total is not None and total == money_cents(summary.get("total"))
+            and order_delivery_matches_checkout(order, summary, provider=provider))
+
+
+def order_proven_unrelated(order: Mapping[str, Any], summary: Mapping[str, Any], *, provider: str) -> bool:
+    """Price drift, overlapping goods and incomplete evidence cannot eliminate a candidate."""
+    delivery = summary.get("delivery")
+    if isinstance(delivery, Mapping):
+        bound = _bound_delivery_window(delivery, provider)
+        observed = _receipt_delivery_window(order, provider)
+        if bound and observed and observed[0] != bound[0]:
+            return True
+    goods = _checkout_goods(order, "products")
+    expected = _checkout_goods(summary, "items")
+    return goods is not None and expected is not None and goods.keys().isdisjoint(expected)
+
+
+def _delivery_signature(display: str, provider: str, iso_date: str = "") -> tuple[tuple[int, int], tuple[str, ...]] | None:
+    date_keys: set[tuple[int, int]] = set()
+    if iso_date:
+        try:
+            parsed = date.fromisoformat(iso_date)
+        except ValueError:
+            return None
+        date_keys.add((parsed.month, parsed.day))
+    for embedded in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", display):
+        try:
+            parsed = date.fromisoformat(embedded)
+        except ValueError:
+            return None
+        date_keys.add((parsed.month, parsed.day))
+    months = {
+        "jan": 1, "januar": 1,
+        "feb": 2, "februar": 2,
+        "mar": 3, "mars": 3,
+        "apr": 4, "april": 4,
+        "mai": 5,
+        "jun": 6, "juni": 6,
+        "jul": 7, "juli": 7,
+        "aug": 8, "august": 8,
+        "sep": 9, "sept": 9, "september": 9,
+        "okt": 10, "oktober": 10,
+        "nov": 11, "november": 11,
+        "des": 12, "desember": 12,
+    }
+    if provider == "mathem":
+        months.update({"januari": 1, "februari": 2, "maj": 5, "augusti": 8, "dec": 12, "december": 12})
+    date_pattern = r"\b(\d{1,2})(?:\.\s*|\s+(?=jan|feb|mar|apr|mai|maj|jun|jul|aug|sep|okt|nov|des|dec))([A-Za-zÆØÅæøå]+)"
+    for match in re.finditer(date_pattern, display, re.IGNORECASE):
+        month = months.get(match.group(2).casefold())
+        if not month:
+            return None
+        try:
+            date(2000, month, int(match.group(1)))
+        except ValueError:
+            return None
+        date_keys.add((month, int(match.group(1))))
+    if len(date_keys) != 1:
+        return None
+    date_key = next(iter(date_keys))
+    explicit_times = tuple(re.findall(r"\b(?:[01]\d|2[0-3]):[0-5]\d(?=$|\s|[-–,])", display))
+    compact_pattern = r"\bmellom\s+(?:kl\.?\s*)?([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?![:.]\d)\s+og\s+([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?![:.]\d)\b"
+    if provider == "mathem":
+        compact_pattern = compact_pattern.replace("mellom", "mellan").replace("og", "och")
+    compact = re.search(compact_pattern, display, re.IGNORECASE)
+    compact_times = None
+    if compact:
+        compact_times = (
+            f"{int(compact.group(1)):02d}:{compact.group(2) or '00'}",
+            f"{int(compact.group(3)):02d}:{compact.group(4) or '00'}",
+        )
+    if compact_times and explicit_times and explicit_times != compact_times:
+        return None
+    times = compact_times or explicit_times
+    return (date_key, times) if date_key and len(times) == 2 else None
+
+
+def _matching_ids(values):
+    return (all(type(value) in (int, str) and str(value).strip() for value in values)
+            and len({str(value) for value in values}) <= 1)
+
+
+def _bound_delivery_window(delivery, provider):
+    display = delivery.get("display")
+    if not isinstance(display, str):
+        return None
     try:
-        observed = cart_summary({
-            "items": products,
-            "totalGrossAmount": order.get("grossAmount"),
-            "deliverySlot": {"name": order.get("deliverySlotDisplay")},
-        })
-    except HouseholdError:
-        return False
+        slot = validate_delivery_slot(delivery.get("slot"))
+        zone = ZoneInfo("Europe/Stockholm" if provider == "mathem" else "Europe/Oslo")
+        start = datetime.fromisoformat(slot["start_at"].replace("Z", "+00:00")).astimezone(zone)
+        end = datetime.fromisoformat(slot["end_at"].replace("Z", "+00:00")).astimezone(zone)
+    except (HouseholdError, TypeError, ValueError, OverflowError):
+        return None
+    day = start.date()
+    slot_ids = [slot["provider_slot_id"]]
+    if delivery.get("slot_id") is not None:
+        slot_ids.append(delivery["slot_id"])
+    if (day != end.date() or delivery.get("date", day.isoformat()) != day.isoformat()
+            or slot["slot_ref"] != f"{provider}:{day.isoformat()}:{slot['provider_slot_id']}"
+            or not _matching_ids(slot_ids)):
+        return None
+    times = (start.strftime("%H:%M"), end.strftime("%H:%M"))
+    signature = _delivery_signature(display, provider)
+    if signature is None:
+        normalized = " ".join(unicodedata.normalize("NFC", display).lower().split())
+        relative = r"\bi\s?(?:dag|morgon)\b" if provider == "mathem" else r"\bi (?:dag|morgen)\b"
+        if len(re.findall(relative, normalized)) != 1:
+            return None
+        signature = _delivery_signature(re.sub(relative, day.isoformat(), normalized), provider)
+    if signature != ((day.month, day.day), times) or not _display_year_matches(display, day):
+        return None
+    return day, times
 
-    def items(value: Mapping[str, Any]) -> list[tuple[str, int]] | None:
-        result = []
-        for item in value.get("items", []):
-            product_id = str(item.get("product_id") or "")
-            quantity = item.get("quantity")
-            if not product_id or not isinstance(quantity, int):
+
+def _display_year_matches(display, day):
+    return (all(value == day.isoformat() for value in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", display))
+            and all(value == str(day.year) for value in re.findall(r"\b\d{1,2}\.?\s*[A-Za-zÆØÅæøå]+\.?\s+(\d{4})\b", display)))
+
+
+def _receipt_delivery_window(order, provider):
+    raw_date = order.get("deliveryDate")
+    try:
+        day = date.fromisoformat(raw_date)
+    except (TypeError, ValueError):
+        return None
+    if day.isoformat() != raw_date or order.get("delivery_date", raw_date) != raw_date:
+        return None
+    displays = [order[key] for key in ("deliverySlotDisplay", "delivery_slot_display") if key in order]
+    for key in ("deliverySlot", "delivery_slot"):
+        slot = order.get(key)
+        if isinstance(slot, Mapping):
+            if any(slot[field] != raw_date for field in ("date", "deliveryDate", "delivery_date") if field in slot):
                 return None
-            result.append((product_id, quantity))
-        return sorted(result)
-
-    observed_total = money_cents(observed.get("total"))
-    return (
-        items(observed) is not None
-        and items(observed) == items(summary)
-        and observed_total is not None
-        and observed_total == money_cents(summary.get("total"))
-        and order_delivery_matches_checkout(order, summary, provider=provider)
-    )
+            displays.extend(slot[field] for field in ("name", "display") if field in slot)
+    times = None
+    for display in displays:
+        if not isinstance(display, str) or not _display_year_matches(display, day):
+            return None
+        signature = _delivery_signature(display, provider, raw_date)
+        if not signature or times is not None and signature[1] != times:
+            return None
+        times = signature[1]
+    return day, times
 
 
 def order_delivery_matches_checkout(order: Mapping[str, Any], summary: Mapping[str, Any], *, provider: str) -> bool:
     """Check the frozen slot, date, display and address independently of goods and price."""
-    def delivery_signature(display: str, iso_date: str = "") -> tuple[tuple[int, int], tuple[str, ...]] | None:
-        date_keys: set[tuple[int, int]] = set()
-        if iso_date:
-            try:
-                parsed = date.fromisoformat(iso_date)
-            except ValueError:
-                return None
-            date_keys.add((parsed.month, parsed.day))
-        for embedded in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", display):
-            try:
-                parsed = date.fromisoformat(embedded)
-            except ValueError:
-                return None
-            date_keys.add((parsed.month, parsed.day))
-        months = {
-            "jan": 1, "januar": 1,
-            "feb": 2, "februar": 2,
-            "mar": 3, "mars": 3,
-            "apr": 4, "april": 4,
-            "mai": 5,
-            "jun": 6, "juni": 6,
-            "jul": 7, "juli": 7,
-            "aug": 8, "august": 8,
-            "sep": 9, "sept": 9, "september": 9,
-            "okt": 10, "oktober": 10,
-            "nov": 11, "november": 11,
-            "des": 12, "desember": 12,
-        }
-        if provider == "mathem":
-            months.update({"januari": 1, "februari": 2, "maj": 5, "augusti": 8, "dec": 12, "december": 12})
-        date_pattern = r"\b(\d{1,2})(?:\.\s*|\s+(?=jan|feb|mar|apr|maj|jun|jul|aug|sep|okt|nov|dec))([A-Za-zÆØÅæøå]+)" if provider == "mathem" else r"\b(\d{1,2})\.\s*([A-Za-zÆØÅæøå]+)"
-        for match in re.finditer(date_pattern, display):
-            month = months.get(match.group(2).casefold())
-            if not month:
-                return None
-            try:
-                date(2000, month, int(match.group(1)))
-            except ValueError:
-                return None
-            date_keys.add((month, int(match.group(1))))
-        if len(date_keys) != 1:
-            return None
-        date_key = next(iter(date_keys))
-        explicit_times = tuple(re.findall(r"\b(?:[01]\d|2[0-3]):[0-5]\d(?=$|\s|[-–,])", display))
-        compact_pattern = r"\bmellom\s+(?:kl\.?\s*)?([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?![:.]\d)\s+og\s+([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?![:.]\d)\b"
-        if provider == "mathem":
-            compact_pattern = compact_pattern.replace("mellom", "mellan").replace("og", "och")
-        compact = re.search(compact_pattern, display, re.IGNORECASE)
-        compact_times = None
-        if compact:
-            compact_times = (
-                f"{int(compact.group(1)):02d}:{compact.group(2) or '00'}",
-                f"{int(compact.group(3)):02d}:{compact.group(4) or '00'}",
-            )
-        if compact_times and explicit_times and explicit_times != compact_times:
-            return None
-        times = compact_times or explicit_times
-        return (date_key, times) if date_key and len(times) == 2 else None
-
-    summary_delivery = summary.get("delivery")
-    expected_delivery = summary_delivery.get("display") if isinstance(summary_delivery, Mapping) else None
-    expected_address = summary_delivery.get("address") if isinstance(summary_delivery, Mapping) else None
-    observed_delivery = order.get("deliverySlotDisplay")
-    observed_date = order.get("deliveryDate")
-    observed_address = order.get("deliveryAddress", order.get("delivery_address"))
-    if isinstance(observed_address, Mapping):
-        observed_address = observed_address.get("address") or observed_address.get("display")
-    if not isinstance(expected_delivery, str) or not isinstance(observed_delivery, str):
+    delivery = summary.get("delivery")
+    if not isinstance(delivery, Mapping) or "deliverySlotDisplay" not in order:
         return False
-    if not isinstance(expected_address, str) or not expected_address.strip() or not isinstance(observed_address, str) or not observed_address.strip():
+    bound = _bound_delivery_window(delivery, provider)
+    if not bound or bound != _receipt_delivery_window(order, provider):
         return False
-    if observed_date is not None and not isinstance(observed_date, str):
-        return False
-    def bound_slot_signature(value: Any) -> tuple[date, tuple[str, str]] | None:
-        if not isinstance(value, Mapping):
-            return None
-        try:
-            slot = validate_delivery_slot(value)
-            zone = ZoneInfo("Europe/Stockholm" if provider == "mathem" else "Europe/Oslo")
-            start = datetime.fromisoformat(slot["start_at"].replace("Z", "+00:00")).astimezone(zone)
-            end = datetime.fromisoformat(slot["end_at"].replace("Z", "+00:00")).astimezone(zone)
-        except (HouseholdError, TypeError, ValueError):
-            return None
-        if start.date() != end.date():
-            return None
-        if slot["slot_ref"] != f"{provider}:{start.date().isoformat()}:{slot['provider_slot_id']}":
-            return None
-        return (
-            start.date(),
-            (f"{start.hour:02d}:{start.minute:02d}", f"{end.hour:02d}:{end.minute:02d}"),
-        )
-
-    expected_signature = delivery_signature(expected_delivery)
-    raw_slot = summary_delivery.get("slot") if isinstance(summary_delivery, Mapping) else None
-    slot_was_bound = isinstance(summary_delivery, Mapping) and "slot" in summary_delivery
-    bound_signature = bound_slot_signature(raw_slot)
-    if not slot_was_bound or bound_signature is None:
-        return False
-    if bound_signature is not None:
-        bound_date, bound_times = bound_signature
-        yearless_bound = ((bound_date.month, bound_date.day), bound_times)
-        if expected_signature is None:
-            normalized_expected = " ".join(unicodedata.normalize("NFC", expected_delivery).lower().split())
-            relative_pattern = r"\bi\s?(?:dag|morgon)\b" if provider == "mathem" else r"\bi (?:dag|morgen)\b"
-            if len(re.findall(relative_pattern, normalized_expected)) != 1:
+    slots = [delivery["slot"]["provider_slot_id"]]
+    slots.extend(order[key] for key in ("deliverySlotId", "delivery_slot_id", "slot_id") if key in order)
+    for key in ("deliverySlot", "delivery_slot"):
+        if isinstance(order.get(key), Mapping):
+            slots.extend(order[key][field] for field in ("id", "slot_id") if field in order[key])
+    address_ids = [source[key] for source in (order, delivery)
+                   for key in ("deliveryAddressId", "delivery_address_id", "addressId", "address_id") if key in source]
+    addresses = [delivery.get("address")]
+    for key in ("deliveryAddress", "delivery_address"):
+        if key not in order:
+            continue
+        value = order[key]
+        if isinstance(value, Mapping):
+            if "id" in value:
+                address_ids.append(value["id"])
+            if not ({"address", "display"} & value.keys()):
                 return False
-            months = (
-                ("jan", "feb", "mar", "apr", "maj", "jun", "jul", "aug", "sep", "okt", "nov", "dec")
-                if provider == "mathem"
-                else ("jan", "feb", "mar", "apr", "mai", "jun", "jul", "aug", "sep", "okt", "nov", "des")
-            )
-            replacement = (
-                f"{bound_date.day}. {months[bound_date.month - 1]}"
-                if provider == "oda"
-                else f"{bound_date.day} {months[bound_date.month - 1]}"
-            )
-            resolved = re.sub(relative_pattern, replacement, normalized_expected)
-            expected_signature = delivery_signature(resolved)
-        if expected_signature != yearless_bound:
-            return False
-        try:
-            if date.fromisoformat(observed_date or "") != bound_date:
-                return False
-            embedded_dates = {
-                date.fromisoformat(value)
-                for value in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", expected_delivery + " " + observed_delivery)
-            }
-        except ValueError:
-            return False
-        if embedded_dates and embedded_dates != {bound_date}:
-            return False
-        expected_signature = yearless_bound
-    observed_signature = delivery_signature(observed_delivery, observed_date or "")
-    return (
-        expected_signature is not None
-        and observed_signature == expected_signature
-        and re.sub(r"\s+", " ", unicodedata.normalize("NFC", observed_address)).strip().casefold()
-        == re.sub(r"\s+", " ", unicodedata.normalize("NFC", expected_address)).strip().casefold()
-    )
+            addresses.extend(value[field] for field in ("address", "display") if field in value)
+        else:
+            addresses.append(value)
+    return (_matching_ids(slots) and _matching_ids(address_ids)
+            and len(addresses) > 1 and all(isinstance(value, str) and value.strip() for value in addresses)
+            and len({" ".join(unicodedata.normalize("NFC", value).casefold().split()) for value in addresses}) == 1)
+
 
 def meny_display_day(value: Any) -> tuple[int, int] | None:
     if not isinstance(value, str):

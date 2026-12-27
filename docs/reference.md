@@ -216,15 +216,34 @@ delivery; the browser independently checks the original account/address and fee
 rows. An unpaid tracking status alone does not prove a terminal payment failure.
 A missing or inconsistent merchant retry review stops preparation.
 
+For a new managed Oda or Mathem checkout the service records the order
+history before submission. It follows explicit continuation markers under
+the same deadline, up to 20 pages of 20 orders. Incomplete or overlapping
+pages stop preparation. A receipt already recorded locally cannot become
+a new purchase when it reappears in history. If two orders could match,
+or the details of a competing order are unavailable, reconcile the same
+attempt. A restart or a shorter history does not resolve the conflict.
+
+An Oda checkout can retain the order number from its original Vipps payment
+response before requesting mobile approval. This requires a single new
+response on the checkout tab that matches the exact Vipps redirect. The
+order number constrains later reads. It gives no authority to pay again
+and does not establish acceptance. A missing response leaves the original
+payment pending for reconciliation. For both saved cards and Vipps, a
+payable order page prevents confirmation from coarse paid tracking.
+
 For an Oda new order the service checks retained Vipps requests before
 preparing a replacement and again before entering payment submission. A
 currently active request, observed approval or exact owner completion report
 blocks both another Vipps request and a card replacement. Reconcile the
 original order when `payment_replacement_blocked=true`. Approval alone cannot
 confirm the order. A native acceptance or completion report survives loss of
-the payment tab and restart. A historical sent marker followed by an unknown
-observation can still lead to a fresh review of the same verified payable
-order. Unknown never proves that the previous payment failed.
+the payment tab and restart. A recorded mobile dispatch followed by loss
+of the payment tab keeps the ordinary retry blocked. Elapsed time cannot
+establish closure. For an explicit request to switch to a saved card,
+`switch_payment` can prepare a fresh review of the same verified payable
+order. If the first request may still be open, show the warning and never
+approve both. An active request or recorded approval still blocks dispatch.
 See the [checkout transition map](checkout-transitions.md).
 
 Oda's tracking result can temporarily conflict with its exact order page. When
@@ -361,8 +380,12 @@ Oda retirement, it saves v16 with
 older readers from ignoring unresolved work or replay protection. The
 minimum version remains in effect after resolution, including when a
 dispatch was proven unsent. Keep only one active service on a household.
-Open these backups with a build that supports managed v16. Native
-registers and other households continue to use the common v15 format.
+Managed Oda and Mathem households move to v17 when the service first
+records a payment response order number or possible checkout orders.
+This prevents a v16 reader from overlooking a competing receipt. The
+minimum reader stays at v17 even after confirmation. Use a build supporting
+the stored version for backup recovery. Native registers and other
+households continue to use the common v15 format.
 
 An error response during shopping can carry `outcome: "unknown"` when an
 unresolved cart, manual reservation, checkout, cancellation or order-change journal remains. MCP and

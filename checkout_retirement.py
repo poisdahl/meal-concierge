@@ -4,7 +4,7 @@ import hashlib
 import re
 
 from core import HouseholdError, cart_contents, money_cents
-from service_common import canonical, order_delivery_matches_checkout, require_provider_identity, safe_order_id
+from service_common import canonical, order_delivery_matches_checkout, safe_order_id
 
 
 def validate_request(request):
@@ -68,7 +68,7 @@ def retained_order(pending, requested, receipts):
         attempt = retained.pop()
         if not isinstance(attempt, Mapping):
             raise HouseholdError("Invalid retained checkout evidence")
-        ids = [attempt.get("unpaid_order_id"), attempt.get("order_id")]
+        ids = [attempt.get("unpaid_order_id"), attempt.get("order_id"), attempt.get("pay_response_order_id")]
         retained.extend(attempt[key] for key in (
             "recovery", "restore_recovery", "closed_source", "vipps_request_context", "authentication_context",
             "payment_failure", "browser_review", "payment_abort", "payment_switch", "closure"
@@ -91,22 +91,6 @@ def disposed(state, order_id):
                 and any(result.get(key) is True for key in ("confirmed", "cancelled", "retired_locally", "abandoned_unpaid"))):
             return True
     return False
-
-
-def listed_ids(value):
-    rows = value.get("orders") if isinstance(value, Mapping) else None
-    if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
-        raise HouseholdError("Retirement requires an exact merchant order list and retained baseline")
-    if any(value.get(key) for key in ("hasMore", "has_more", "hasNext", "nextPage")):
-        raise HouseholdError("Incomplete merchant history cannot prove a unique retirement order")
-    ids = set()
-    for row in rows:
-        identity = safe_order_id(str(row.get("orderNumber") or row.get("order_number") or row.get("id") or ""))
-        require_provider_identity(row, identity)
-        if identity in ids:
-            raise HouseholdError("Duplicate merchant order in retirement evidence")
-        ids.add(identity)
-    return ids
 
 
 def _goods(items, source):

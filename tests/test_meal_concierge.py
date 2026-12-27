@@ -12249,6 +12249,8 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.store.read()["pending_checkout"]["status"], "awaiting_user_payment")
         self.assertEqual(self.browser.checkout_clicks, 1)
         self.oda.tracking = "paid_and_modifiable"
+        self.assertFalse(self.app.handle({"operation": "checkout", "action": "reconcile"})["confirmed"])
+        self.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "sent", "terminal_status": "ACCEPTED"}
         paid = self.app.handle({"operation": "checkout", "action": "reconcile"})
         self.assertTrue(paid["confirmed"])
         self.assertEqual(paid["order_id"], "new-order")
@@ -12377,6 +12379,10 @@ class FlowTests(unittest.TestCase):
         prepared = self.app.handle({"operation": "checkout", "action": "prepare"})
         self.app.handle({"operation": "checkout", "action": "confirm",
                          "confirmation_id": prepared["confirmation_id"]})
+        # Only an independent payment identity can exclude a later lookalike.
+        # A list match alone must be checked again before any new payment.
+        self.browser.checkout_vipps_order_id = lambda *a, **kw: "new-order"
+        self.app.handle({"operation": "checkout", "action": "reconcile"})
         self.browser.vipps_request_state = "expired"
         result = self.app.handle({"operation": "checkout", "action": "reconcile"})
         self.assertEqual(result["unpaid_order_id"], "new-order")
@@ -12391,6 +12397,7 @@ class FlowTests(unittest.TestCase):
 
         self.oda.call = churn
         pending = self.store.read()["pending_checkout"]
+        self.assertEqual(pending["unpaid_order_binding_source"], "oda_checkout_pay_response")
         self.assertEqual(self.app._checkout_recovery_target(pending, None), "new-order")
 
     @mock.patch("service.now", new=lambda: ODA_FIXTURE_NOW)
