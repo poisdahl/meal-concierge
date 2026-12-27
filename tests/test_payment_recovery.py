@@ -725,7 +725,10 @@ class RecoveryTests(unittest.TestCase):
     def test_reconcile_observes_vipps_behind_an_unused_replacement_review(self):
         prior = self.prepare_saved_card_to_vipps_recovery()
         self.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "unknown"}
-        replacement = self.call("prepare", recovery=True, checkout_payment={"method": "saved_card"})
+        with self.assertRaisesRegex(HouseholdError, "positively closed"):
+            self.call("prepare", recovery=True, checkout_payment={"method": "saved_card"})
+        replacement = self.call("switch_payment", confirmation_id=prior["confirmation_id"],
+                                checkout_payment={"method": "saved_card"})
         self.browser.checkout_vipps_request_state = lambda context, **kw: {
             "status": "sent", "terminal_status": "ACCEPTED"} if context["tab_id"] == "vipps-tab" else {"status": "unknown"}
         result = self.call("reconcile", confirmation_id=replacement["confirmation_id"])
@@ -747,7 +750,10 @@ class RecoveryTests(unittest.TestCase):
                 prior = flow.prepare_saved_card_to_vipps_recovery()
                 flow.browser.submit_payment_recovery = submit
                 flow.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "unknown"}
-                review = flow.prepare()
+                with self.assertRaisesRegex(HouseholdError, "positively closed"):
+                    flow.prepare()
+                review = flow.call("switch_payment", confirmation_id=prior["confirmation_id"],
+                                   checkout_payment={"method": "saved_card"})
                 setattr(flow.browser, failure, True)
                 with self.assertRaises(HouseholdError):
                     flow.call("confirm", confirmation_id=review["confirmation_id"])

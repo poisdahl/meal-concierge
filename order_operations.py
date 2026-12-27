@@ -148,7 +148,7 @@ class OrderOperations:
                 self.store.read(), pending)
             history = self.provider_client.call("get_orders", {"page": 1, "size": 20}, deadline=deadline)
             history = self._checkout_candidate_history(pending, history, excluded, deadline)
-            candidates = retail_evidence.listed_ids(history) - excluded
+            candidates = self._remaining_checkout_orders(pending, history, excluded, deadline)
             if candidates != {order_id}:
                 self._remember_checkout_candidates(pending, retail_evidence.outstanding(pending) | candidates)
                 raise HouseholdError("Reconcile all possible orders before cancelling the inferred order")
@@ -4767,7 +4767,7 @@ class OrderOperations:
             orders = self.provider_client.call("get_orders", {"page": 1, "size": 20}, deadline=deadline)
             if self.managed_recovery:
                 orders = self._checkout_candidate_history(pending, orders, before | abandoned_order_ids, deadline)
-            candidates = retail_evidence.listed_ids(orders) - before - abandoned_order_ids
+            candidates = self._remaining_checkout_orders(pending, orders, before | abandoned_order_ids, deadline)
             if self.managed_recovery and len(candidates) > 1:
                 self._remember_checkout_candidates(pending, retail_evidence.outstanding(pending) | candidates)
                 raise HouseholdError("Recovery requires exactly one new merchant order. Reconcile the possible orders first")
@@ -6387,6 +6387,22 @@ class OrderOperations:
             self._remember_checkout_candidates(pending, retail_evidence.outstanding(pending) | (visible - excluded))
         return complete_history(self.provider_client, first, deadline, before_next=before_next)
 
+    def _remaining_checkout_orders(self, pending, history, excluded, deadline):
+        """An inferred ID still needs a unique match when a payment review is used."""
+        visible = retail_evidence.listed_ids(history) - excluded
+        target = pending.get("unpaid_order_id")
+        if not self.managed_recovery or not retail_evidence.inferred_identity(pending) or visible == {target}:
+            return visible
+        remembered = retail_evidence.outstanding(pending) | visible | {target}
+        self._remember_checkout_candidates(pending, remembered)
+        if target not in visible:
+            raise HouseholdError("The inferred order is missing. Reconcile the original attempt before recovery")
+        matches, unresolved = retail_evidence.inspect_candidates(
+            self.provider_client, pending, self.provider, history, visible - {target}, remembered - {target}, deadline)
+        remaining = {target} | set(matches) | unresolved
+        self._remember_checkout_candidates(pending, remaining)
+        return remaining
+
     def _remember_checkout_candidates(self, pending, identities):
         """Publish before detail reads. A crash or a shrinking history must not choose a winner."""
         if not self.managed_recovery or retail_evidence.outstanding(pending) == identities:
@@ -7259,8 +7275,7 @@ class OrderOperations:
                          if approval_recorded else
                          "The existing Vipps request is active. Reconcile this attempt before replacing it.")}
                if not confirmed and replacement_blocked else {}),
-            **({"recovery_preparation_available": False,
-                "next": "The original mobile request may still be open. Reconcile it again. Do not request payment twice."}
+            **({"next": "The original mobile request may still be open. Reconcile it again. Do not request payment twice."}
                if not confirmed and lost_dispatch else {}),
             **({"next_action": retirement_review, "next": retirement_review["reason"],
                 "retry_allowed": False, "recovery_preparation_available": False}

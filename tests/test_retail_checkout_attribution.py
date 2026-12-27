@@ -231,6 +231,17 @@ class RetailCheckoutAttributionTests(unittest.TestCase):
                     self.assertEqual(self.browser.checkout_clicks, self.clicks)
                     self.assertEqual(self.app.store.read()["pending_checkout"]["confirmation_id"], self.token)
 
+    def test_distinct_later_delivery_keeps_inferred_order_recovery_available(self):
+        for provider in self.providers:
+            with self.subTest(provider=provider), self.shopping(provider):
+                self.prepare_inferred_card_recovery(provider)
+                self.shop.orders.append({**deepcopy(self.receipt), "deliveryDate": "2026-09-19",
+                                         "deliverySlotDisplay": "2026-09-19 09:00 - 12:00"})
+                pending = self.app.store.read()["pending_checkout"]
+                self.assertEqual(self.app._checkout_recovery_target(pending, None), "123457")
+                self.assertEqual(self.app.store.read()["pending_checkout"], pending)
+                self.assertEqual(self.browser.checkout_clicks, self.clicks)
+
     def test_first_paid_card_receipt_cannot_override_an_open_bank_challenge(self):
         for provider in self.providers:
             with self.subTest(provider=provider), self.shopping(provider):

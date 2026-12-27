@@ -12440,15 +12440,16 @@ class FlowTests(unittest.TestCase):
             "confirmation_id": recovery["confirmation_id"],
         })
         self.assertTrue(still_waiting["awaiting_user_payment"])
-        self.assertTrue(still_waiting["recovery_preparation_available"])
-        no_second_recovery = self.app.handle({"operation": "checkout", "action": "prepare", "recovery": True})
-        self.assertTrue(no_second_recovery["recovery"])
-        self.assertNotEqual(no_second_recovery["confirmation_id"], recovery["confirmation_id"])
+        self.assertFalse(still_waiting.get("recovery_preparation_available"))
+        with self.assertRaisesRegex(HouseholdError, "positively closed"):
+            self.app.handle({"operation": "checkout", "action": "prepare", "recovery": True})
+        self.assertEqual(self.store.read()["pending_checkout"]["recovery"]["confirmation_id"],
+                         recovery["confirmation_id"])
         self.assertEqual(self.browser.checkout_clicks, 2)
         self.oda.tracking = "paid_and_modifiable"
         paid = self.app.handle({
             "operation": "checkout", "action": "reconcile",
-            "confirmation_id": no_second_recovery["confirmation_id"],
+            "confirmation_id": recovery["confirmation_id"],
         })
         self.assertTrue(paid["confirmed"])
         self.assertEqual(paid["order_id"], "new-order")
