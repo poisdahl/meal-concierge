@@ -13,6 +13,7 @@ import install
 import runtime_rollback
 import test_history_retention as retention
 import test_manual_delivery as delivery
+import test_oda_checkout_identity as identity
 import test_retail_checkout_attribution as checkout
 from retail_mcp import RetailPreDispatchError
 
@@ -30,12 +31,73 @@ class ManagedRecoveryReaderTests(unittest.TestCase):
         self.assertEqual(saved["version"], version)
         self.assertIs(saved["requires_managed_recovery"], True)
         # Exercise the previous reader's ceiling through the same constructor.
-        feature = "MANAGED_RECOVERY_STATE_VERSION" if version == 16 else "CHECKOUT_EVIDENCE_STATE_VERSION"
+        feature = {16: "MANAGED_RECOVERY_STATE_VERSION", 17: "CHECKOUT_EVIDENCE_STATE_VERSION",
+                   18: "UNATTRIBUTED_CLOSURE_STATE_VERSION"}[version]
         with patch.object(core, feature, version - 1):
             with self.assertRaisesRegex(core.HouseholdError, "newer than"):
                 core.StateStore(store.directory, store.config)
         self.assertEqual(store.path.read_bytes(), before)
         self.assertEqual(core.StateStore(store.directory, store.config).read(), saved)
+
+    def test_unbound_oda_mobile_dispatch_requires_v18_before_a_lost_response(self):
+        flow = identity.OdaCheckoutIdentityTests()
+        flow.setUp()
+        self.addCleanup(flow.doCleanups)
+        with self.assertRaisesRegex(core.HouseholdError, "lost synthetic"):
+            flow.submit(None, lose_ack=True)
+        self.assertEqual(flow.phone_requests, 1)
+        self.assert_requires_current_reader(flow.app.store, 18)
+        flow.restart()
+        self.assertEqual(flow.app.store.read()["pending_checkout"]["closure_history"],
+                         {"seen": [], "incomplete": False})
+        flow.shop.tracking = "unpaid_order"
+        with patch.object(flow.browser, "checkout_vipps_order_id", create=True, return_value="new-order"):
+            flow.checkout()
+        self.assertEqual(flow.app.store.read()["pending_checkout"]["vipps_request_context"]["pay_response_order_id"],
+                         "new-order")
+        self.assertEqual(flow.phone_requests, 1)
+        self.assert_requires_current_reader(flow.app.store, 18)
+
+    def test_only_oda_can_publish_v18_and_earlier_features_cannot_lower_it(self):
+        for provider in ("mathem", "meny", "none"):
+            with self.subTest(provider=provider):
+                state = core.initial_state({"provider": provider, "household": "Synthetic"})
+                original = deepcopy(state)
+                with self.assertRaises(core.HouseholdError):
+                    core.require_unattributed_closure_reader(state)
+                self.assertEqual(state, original)
+                self.assertFalse(core.current_household_format(
+                    {**state, "version": 18, "requires_managed_recovery": True}))
+        flow = self.fixture()
+        with flow.store.locked() as state:
+            core.require_unattributed_closure_reader(state)
+        flow.restart()
+        with flow.store.locked() as state:
+            core.require_checkout_evidence_reader(state)
+            core.require_managed_recovery_reader(state)
+        self.assert_requires_current_reader(flow.store, 18)
+
+    def test_failed_v18_publication_keeps_v17_and_stops_mobile_dispatch(self):
+        flow = identity.OdaCheckoutIdentityTests()
+        flow.setUp()
+        self.addCleanup(flow.doCleanups)
+        store = flow.app.store
+        with store.locked() as state:
+            core.require_checkout_evidence_reader(state)
+        original = core._atomic_json
+
+        def fail_publication(path, state):
+            if path == store.path and state["version"] == 18:
+                self.assertIn("closure_history", state["pending_checkout"])
+                raise OSError("failed mobile checkpoint")
+            return original(path, state)
+
+        with patch.object(core, "_atomic_json", side_effect=fail_publication):
+            with self.assertRaisesRegex(OSError, "failed mobile checkpoint"):
+                flow.submit(None)
+        self.assertEqual(flow.phone_requests, 0)
+        self.assertNotIn("closure_history", store.read()["pending_checkout"])
+        self.assert_requires_current_reader(store, 17)
 
     def test_retail_evidence_requires_v17_through_restart_resolution_and_replay(self):
         flow = checkout.RetailCheckoutAttributionTests()
@@ -112,6 +174,14 @@ class ManagedRecoveryReaderTests(unittest.TestCase):
                     {**state, "version": 17, "requires_managed_recovery": True}))
 
     def test_pre_use_rollback_cannot_discard_new_v17_evidence(self):
+        self.check_rollback_after_promotion(core.require_managed_recovery_reader,
+                                            core.require_checkout_evidence_reader, 17)
+
+    def test_pre_use_rollback_cannot_discard_new_v18_evidence(self):
+        self.check_rollback_after_promotion(core.require_checkout_evidence_reader,
+                                            core.require_unattributed_closure_reader, 18)
+
+    def check_rollback_after_promotion(self, prior, promote, version):
         home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         code = home / "code"
         previous = code / ("release-" + "a" * 32)
@@ -123,7 +193,7 @@ class ManagedRecoveryReaderTests(unittest.TestCase):
         install.write_json(home / "config.json", config)
         store = core.StateStore(home / "state", config)
         with store.locked() as state:
-            core.require_managed_recovery_reader(state)
+            prior(state)
         meta = {"code_root": str(code), "release": str(current),
                 "paths": {"state": str(store.directory), "config": str(home / "config.json")}}
         old = {**meta, "release": str(previous)}
@@ -133,14 +203,14 @@ class ManagedRecoveryReaderTests(unittest.TestCase):
             runtime_rollback.arm(home, meta, old, backup, current, "upgrade", [])
             store = core.StateStore(store.directory, config, compact_writes=True)
             with store.locked() as state:
-                core.require_checkout_evidence_reader(state)
+                promote(state)
                 state["pending_checkout"] = {"confirmation_id": "synthetic", "retail_candidate_ids": ["one", "two"]}
             saved = store.path.read_bytes()
             with self.assertRaisesRegex(RuntimeError, "may have started"):
                 runtime_rollback.rollback(home, meta)
         self.assertEqual(store.path.read_bytes(), saved)
         self.assertEqual((code / "current").resolve(), current)
-        self.assert_requires_current_reader(store, 17)
+        self.assert_requires_current_reader(store, version)
 
     def test_prior_reader_refuses_pending_and_resolved_journals(self):
         for provider in ("oda", "mathem", "meny"):
@@ -243,7 +313,8 @@ class ManagedRecoveryReaderTests(unittest.TestCase):
             for fields in ({"version": 16}, {"version": 16, "requires_managed_recovery": 1},
                            {"version": 15, "requires_managed_recovery": True},
                            {"version": 17}, {"version": 17, "requires_managed_recovery": 1},
-                           {"version": 18, "requires_managed_recovery": True}):
+                           {"version": 18}, {"version": 18, "requires_managed_recovery": 1},
+                           {"version": 19, "requires_managed_recovery": True}):
                 with self.subTest(fields=fields):
                     state = {**deepcopy(ordinary), **fields}
                     core._atomic_json(store.path, state)

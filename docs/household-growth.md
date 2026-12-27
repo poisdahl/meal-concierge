@@ -50,8 +50,16 @@ configured limit and exercise the boundary with a smaller fixture.
 For migration or rollback planning measure the **indented** size too.
 Opening a compact document on a compatible older build can leave its
 bytes unchanged until the next write expands it. Compact bytes alone
-cannot establish that a subsequent indented backup will fit. A v17
-checkout journal requires a reader supporting v17 even after resolution.
+cannot establish that a subsequent indented backup will fit.
+
+Check the stored reader version before upgrading or restoring. Managed
+Oda and Mathem checkout evidence requires at least v17. Managed Oda writes
+v18 before sending an eligible original Vipps request without a bound
+order number. It retains the history of possible orders and, after an
+owner-directed local closure, the evidence that prevents duplicate
+purchases. The measurements above exclude this extra evidence. Neither
+resolution nor a later delivery or checkout lowers the required version.
+Keep the full journal and use a compatible build when restoring a backup.
 
 The large case makes a full state rewrite costly. Repeat measurements on
 the target host before changing persistence. If common household sizes

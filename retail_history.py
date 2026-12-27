@@ -30,12 +30,12 @@ def _has_more(page, number):
     return bool(flags and flags[0])
 
 
-def _possible_ids(page):
+def possible_ids(page):
     """A rejected page can still show competitors. Never use it to rule one out."""
     rows = page.get("orders") if isinstance(page, Mapping) else None
     visible = set()
     if not isinstance(rows, list):
-        return visible, False
+        return visible, True
     ambiguous = len(rows) > MAX_CANDIDATES
     for row in rows[:MAX_CANDIDATES]:
         try:
@@ -46,7 +46,7 @@ def _possible_ids(page):
     return visible, ambiguous
 
 
-def complete_history(client, first, deadline, *, baseline=False, before_next=None):
+def complete_history(client, first, deadline, *, baseline=False, before_next=None, full_record=False):
     """Complete a fresh history. Compact later pages only for a pre-dispatch baseline."""
     page = first
     rows = []
@@ -64,7 +64,9 @@ def complete_history(client, first, deadline, *, baseline=False, before_next=Non
                 raise HouseholdError("Merchant order history overlaps between pages")
         except HouseholdError:
             if before_next is not None:
-                visible, ambiguous = _possible_ids(page)
+                visible, ambiguous = possible_ids(page)
+                if not full_record and (not isinstance(page, Mapping) or not isinstance(page.get("orders"), list)):
+                    ambiguous = False  # A failed read alone did not name a competitor.
                 before_next(seen | visible, ambiguous=ambiguous)
             raise
         seen.update(identities)
