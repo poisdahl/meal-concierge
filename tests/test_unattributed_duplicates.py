@@ -82,6 +82,15 @@ class UnattributedDuplicatesTests(unittest.TestCase):
         self.attempt["cart_plan"] = plan("absent", "period-a")
         guard_unattributed_basket(self.state, proposal, replacement)
 
+    def test_only_staged_additions_buy_goods_and_do_not_consume_a_saved_plan(self):
+        original = basket(("10", 2), ("11", 1))
+        for change in ({"order_id": "target"}, {"order_id": "target", "kind": "addition"}):
+            with self.assertRaisesRegex(HouseholdError, "basket"):
+                guard_unattributed_basket(self.state, original, order_change=change)
+            guard_unattributed_basket(self.state, basket(("11", 2)), self.attempt["cart_plan"], order_change=change)
+        for change in ({"delivery_only": True}, {"requested_delivery": {"slot_ref": "new"}}, {"kind": "reduction"}):
+            guard_unattributed_basket(self.state, original, self.attempt["cart_plan"], order_change=change)
+
     def test_unrelated_providers_and_other_receipts_do_not_activate_guards(self):
         for provider in ("meny", "mathem"):
             other = {**self.state, "provider": provider}

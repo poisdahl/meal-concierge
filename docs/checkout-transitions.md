@@ -90,7 +90,9 @@ upgrading or rereading a shorter list.
 No candidate becomes the selected order. The local result leaves payment
 unknown and prevents a retry. Later checkouts cannot use the candidates
 as new receipts, reuse the same bound menu, repeat the basket or repurchase
-the same recurring occurrence. Closing the attempt never initiates merchant
+the same recurring occurrence. An Oda addition to another order also checks
+the staged basket at preparation, locked save and confirmation. It does
+not consume the saved menu plan. Closing the attempt never initiates merchant
 changes, purchase follow-up or scheduling.
 See the [operator instructions](reference.md#closing-an-oda-checkout-without-attribution),
 [closure and replay tests](../tests/test_unattributed_closure.py),

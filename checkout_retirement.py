@@ -323,10 +323,17 @@ def unattributed_menu(state, menu):
     return False
 
 
-def guard_unattributed_basket(state, summary, cart_plan=None):
+def guard_unattributed_basket(state, summary, cart_plan=None, *, order_change=None):
     """A local closure without an order number cannot authorize a repeat purchase."""
     if state.get("provider") != "oda":
         return
+    if order_change:
+        if (order_change.get("requested_delivery") or order_change.get("delivery_only")
+                or order_change.get("kind") == "reduction"):
+            return
+        # An addition buys the staged goods, including a cart already present
+        # at change_begin. It does not buy the household's saved menu plan.
+        cart_plan = None
     proposed = _basket_quantities(summary)
     recurring = _recurring_keys(cart_plan, proposed)
     for attempt in _unattributed_attempts(state):

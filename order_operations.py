@@ -2678,15 +2678,18 @@ class OrderOperations:
 
     @staticmethod
     def _guard_retired_menu(state, review=None):
-        if review is not None and not review.get("order_change"):
+        if review is not None:
             summary = review.get("summary") or {}
             checkout_retirement.guard_unattributed_basket(
-                state, summary, review.get("cart_plan") or state.get("cart_plan"))
+                state, summary, review.get("cart_plan") or state.get("cart_plan"),
+                order_change=review.get("order_change"))
+            if review.get("order_change"):
+                return
             repeats = checkout_retirement.matching_retired_orders(state, summary, review.get("cart_plan"))
             if repeats != summary.get("retired_order_ids", []):
                 raise HouseholdError("The retired Oda orders changed. Prepare a new checkout review.")
-        if review is not None and (review.get("cart_only") or review.get("order_change")):
-            return
+            if review.get("cart_only"):
+                return
         menu = state.get("menu") if review is None else review.get("menu_ref") or review.get("menu")
         if checkout_retirement.unattributed_menu(state, menu):
             raise HouseholdError("This menu has an unattributed Oda checkout. Do not purchase it again.")
@@ -3466,9 +3469,8 @@ class OrderOperations:
                 return cart_gate
             cart_plan_baseline = deepcopy(self.store.read().get("cart_plan"))
         delivery_change = bool(order_change and order_change.get("requested_delivery"))
-        if not order_change:
-            checkout_retirement.guard_unattributed_basket(
-                state, summary, cart_plan_baseline or state.get("cart_plan"))
+        checkout_retirement.guard_unattributed_basket(
+            state, summary, cart_plan_baseline or state.get("cart_plan"), order_change=order_change)
         if delivery_change and self.provider == "meny" and self._cart_lines(summary)[0] != order_change.get("starting_cart_quantities"):
             raise HouseholdError("A delivery-only change must preserve the original MENY cart products and quantities")
         retail_addition = self.provider in {"oda", "mathem"} and bool(order_change) and not delivery_change
@@ -3768,9 +3770,8 @@ class OrderOperations:
                 self._guard_scheduled_context(state, scheduler_context)
                 if state["checkout_payment"] != payment_preference:
                     raise HouseholdError("payment preference changed while preparing checkout; prepare a new summary")
-                if not order_change:
-                    checkout_retirement.guard_unattributed_basket(
-                        state, summary, cart_plan_baseline or state.get("cart_plan"))
+                checkout_retirement.guard_unattributed_basket(
+                    state, summary, cart_plan_baseline or state.get("cart_plan"), order_change=order_change)
                 repeats = (checkout_retirement.matching_retired_orders(state, summary, cart_plan_baseline)
                            if not order_change else [])
                 if repeats:

@@ -2721,7 +2721,10 @@ menu, recipe usage or recurring fulfillment and sends no notice. Original
 confirmation and submit retries return the saved result. Duplicate
 purchase checks for the same menu, basket and recurring goods for that
 period survive restart. Standing authorization and
-`repeat_purchase_approved=true` cannot override them.
+`repeat_purchase_approved=true` cannot override them. The same basket
+is also blocked as an addition to another Oda order. Only newly staged
+goods count toward that comparison. Delivery-only changes and removals
+remain available.
 
 ### Existing order changes
 
