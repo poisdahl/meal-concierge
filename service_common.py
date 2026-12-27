@@ -10,7 +10,7 @@ import math
 import re
 import socket
 import struct
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 from urllib.parse import urlsplit
 import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -723,6 +723,18 @@ def order_matches_checkout(order: Mapping[str, Any], summary: Mapping[str, Any],
             result.append((product_id, quantity))
         return sorted(result)
 
+    observed_total = money_cents(observed.get("total"))
+    return (
+        items(observed) is not None
+        and items(observed) == items(summary)
+        and observed_total is not None
+        and observed_total == money_cents(summary.get("total"))
+        and order_delivery_matches_checkout(order, summary, provider=provider)
+    )
+
+
+def order_delivery_matches_checkout(order: Mapping[str, Any], summary: Mapping[str, Any], *, provider: str) -> bool:
+    """Check the frozen slot, date, display and address independently of goods and price."""
     def delivery_signature(display: str, iso_date: str = "") -> tuple[tuple[int, int], tuple[str, ...]] | None:
         date_keys: set[tuple[int, int]] = set()
         if iso_date:
@@ -856,69 +868,101 @@ def order_matches_checkout(order: Mapping[str, Any], summary: Mapping[str, Any],
             return False
         expected_signature = yearless_bound
     observed_signature = delivery_signature(observed_delivery, observed_date or "")
-    observed_total = money_cents(observed.get("total"))
-    expected_total = money_cents(summary.get("total"))
     return (
-        items(observed) is not None
-        and items(observed) == items(summary)
-        and observed_total is not None
-        and observed_total == expected_total
-        and expected_signature is not None
+        expected_signature is not None
         and observed_signature == expected_signature
         and re.sub(r"\s+", " ", unicodedata.normalize("NFC", observed_address)).strip().casefold()
         == re.sub(r"\s+", " ", unicodedata.normalize("NFC", expected_address)).strip().casefold()
     )
 
-def meny_order_matches_checkout(order: Mapping[str, Any], summary: Mapping[str, Any]) -> bool:
-    def delivery_signature(value: Any) -> tuple[tuple[int, int], tuple[str, str]] | None:
-        if not isinstance(value, str):
+def meny_display_day(value: Any) -> tuple[int, int] | None:
+    if not isinstance(value, str):
+        return None
+    months = {
+        "jan": 1, "januar": 1, "feb": 2, "februar": 2, "mar": 3, "mars": 3,
+        "apr": 4, "april": 4, "mai": 5, "jun": 6, "juni": 6, "jul": 7,
+        "juli": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+        "okt": 10, "oktober": 10, "nov": 11, "november": 11, "des": 12, "desember": 12,
+    }
+    dates = set()
+    date_matches = list(re.finditer(r"\b(\d{1,2})\.\s*([A-Za-zÆØÅæøå]+)", value))
+    for match in date_matches:
+        month = months.get(match.group(2).casefold().rstrip("."))
+        if not month:
             return None
-        months = {
-            "jan": 1, "januar": 1, "feb": 2, "februar": 2, "mar": 3, "mars": 3,
-            "apr": 4, "april": 4, "mai": 5, "jun": 6, "juni": 6, "jul": 7,
-            "juli": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
-            "okt": 10, "oktober": 10, "nov": 11, "november": 11, "des": 12, "desember": 12,
-        }
-        dates = set()
-        date_matches = list(re.finditer(r"\b(\d{1,2})\.\s*([A-Za-zÆØÅæøå]+)", value))
-        for match in date_matches:
-            month = months.get(match.group(2).casefold().rstrip("."))
-            if not month:
-                return None
-            try:
-                date(2000, month, int(match.group(1)))
-            except ValueError:
-                return None
-            dates.add((month, int(match.group(1))))
-        times = re.findall(r"\b(?:[01]\d|2[0-3]):[0-5]\d(?=$|\s|[-–,])", value)
-        return (next(iter(dates)), (times[0], times[1])) if len(dates) == 1 and len(times) == 2 else None
+        try:
+            date(2000, month, int(match.group(1)))
+        except ValueError:
+            return None
+        dates.add((month, int(match.group(1))))
+    return next(iter(dates)) if len(dates) == 1 else None
 
+
+def _meny_delivery_signature(value: Any) -> tuple[tuple[int, int], tuple[str, str]] | None:
+    day = meny_display_day(value)
+    if day is None:
+        return None
+    times = re.findall(r"\b(?:[01]\d|2[0-3]):[0-5]\d(?=$|\s|[-–,])", value)
+    return (day, (times[0], times[1])) if len(times) == 2 else None
+
+
+def _meny_lines(value: Any, *, require_product_id: bool = False) -> dict[str, int] | None:
+    if not isinstance(value, list) or not value:
+        return None
+    result: dict[str, int] = {}
+    identities: dict[str, str] = {}
+    for item in value:
+        if not isinstance(item, Mapping):
+            return None
+        identity = re.sub(r"\s+", " ", str(item.get("identity") or item.get("name") or "")).strip().casefold()
+        quantity = item.get("quantity")
+        if not identity or isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+            return None
+        if require_product_id:
+            product_id = str(item.get("product_id") or "")
+            if not product_id or (identity in identities and identities[identity] != product_id):
+                return None
+            identities[identity] = product_id
+        result[identity] = result.get(identity, 0) + quantity
+    return result
+
+
+def meny_checkout_duplicate_risk(
+    order: Mapping[str, Any], summary: Mapping[str, Any],
+) -> Literal["possible", "incomplete", "unrelated"]:
+    """A duplicate warning only. Keep incomplete reads open for a later check of the same order."""
+    delivery = summary.get("delivery")
+    display = delivery.get("display") if isinstance(delivery, Mapping) else None
+    observed = order.get("deliverySlotDisplay")
+    expected_day, observed_day = meny_display_day(display), meny_display_day(observed)
+    if not expected_day or not observed_day:
+        return "incomplete"
+    if expected_day != observed_day:
+        return "unrelated"
+    expected_slot = _meny_delivery_signature(display)
+    observed_slot = _meny_delivery_signature(observed)
+    if expected_slot and expected_slot == observed_slot:
+        # Managed MENY exposes the window but no receipt address. Even the
+        # entire set of goods can change through substitutions.
+        return "possible"
+    expected_lines = _meny_lines(summary.get("order_lines"), require_product_id=True)
+    observed_lines = _meny_lines(order.get("products"))
+    count = order.get("productQuantityCount")
+    if expected_lines and observed_lines and not expected_lines.keys().isdisjoint(observed_lines):
+        return "possible"
+    if (not expected_slot or not observed_slot or not expected_lines or not observed_lines
+            or type(count) is not int or count != sum(observed_lines.values())):
+        return "incomplete"
+    return "unrelated"
+
+
+def meny_order_matches_checkout(order: Mapping[str, Any], summary: Mapping[str, Any]) -> bool:
     observed_total = money_cents(order.get("grossAmount"))
     if observed_total is None or observed_total != money_cents(summary.get("total")):
         return False
 
-    def lines(value: Any, *, key: str, require_product_id: bool = False) -> dict[str, int] | None:
-        if not isinstance(value, list) or not value:
-            return None
-        result: dict[str, int] = {}
-        identities: dict[str, str] = {}
-        for item in value:
-            if not isinstance(item, Mapping):
-                return None
-            identity = re.sub(r"\s+", " ", str(item.get(key) or item.get("name") or "")).strip().casefold()
-            quantity = item.get("quantity")
-            if not identity or isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
-                return None
-            if require_product_id:
-                product_id = str(item.get("product_id") or "")
-                if not product_id or (identity in identities and identities[identity] != product_id):
-                    return None
-                identities[identity] = product_id
-            result[identity] = result.get(identity, 0) + quantity
-        return result
-
-    expected_lines = lines(summary.get("order_lines"), key="identity", require_product_id=True)
-    observed_lines = lines(order.get("products"), key="identity")
+    expected_lines = _meny_lines(summary.get("order_lines"), require_product_id=True)
+    observed_lines = _meny_lines(order.get("products"))
     count = order.get("productQuantityCount")
     delivery = summary.get("delivery")
     return (
@@ -928,8 +972,8 @@ def meny_order_matches_checkout(order: Mapping[str, Any], summary: Mapping[str, 
         and isinstance(count, int)
         and count == summary.get("count")
         and isinstance(delivery, Mapping)
-        and delivery_signature(order.get("deliverySlotDisplay")) is not None
-        and delivery_signature(order.get("deliverySlotDisplay")) == delivery_signature(delivery.get("display"))
+        and _meny_delivery_signature(order.get("deliverySlotDisplay")) is not None
+        and _meny_delivery_signature(order.get("deliverySlotDisplay")) == _meny_delivery_signature(delivery.get("display"))
         and summary.get("payment") == "vipps"
     )
 

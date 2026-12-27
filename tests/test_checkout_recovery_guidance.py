@@ -96,6 +96,35 @@ class CheckoutRecoveryGuidanceTests(unittest.TestCase):
         self.assertEqual(action["checkout_payment"]["method"], "saved_card")
         self.assertIn("expired", action["reason"])
 
+    def test_past_slot_does_not_hide_fresh_same_order_evidence(self):
+        from datetime import timedelta
+        from test_payment_recovery import RecoveryTests
+
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                flow = RecoveryTests()
+                flow.setUp()
+                self.addCleanup(flow.doCleanups)
+                flow.now += timedelta(days=10)
+                flow.browser.payment_state = "retry_available"
+                if legacy:
+                    with flow.app.store.locked() as state:
+                        for key in ("vipps_request_status", "vipps_request_context", "vipps_expiry_gateway_digest",
+                                    "unpaid_order_id", "unpaid_order_binding_source"):
+                            state["pending_checkout"].pop(key, None)
+                result = flow.call("reconcile", confirmation_id="original")
+                self.assertEqual(result["next_action"]["action"], "prepare")
+                if legacy:
+                    self.assertTrue(result["recovery_review_requires_owner_report"])
+                    self.assertEqual(result["next_action"]["order_id"], "order-1")
+                else:
+                    self.assertTrue(result["recovery_preparation_available"])
+                    review = flow.call("prepare", recovery=True)
+                    action = flow.app.handle({"operation": "status"})["workflow"]["next_action"]
+                    self.assertEqual(action["action"], "confirm")
+                    self.assertEqual(action["confirmation_id"], review["confirmation_id"])
+                self.assertEqual(flow.browser.clicks, 0)
+
     def test_expired_legacy_saved_card_review_refreshes_same_order_without_dispatch(self):
         from test_payment_recovery import RecoveryTests
 

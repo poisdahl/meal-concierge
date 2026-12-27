@@ -219,6 +219,18 @@ class ReplanningTests(unittest.TestCase):
                 self.assertEqual(after, self.store.read())
         self.assertEqual(self.fixture.provider.calls, [])
 
+    def test_explicit_replacement_preserves_the_retired_menu_identity(self):
+        with self.store.locked() as state:
+            state["protected_results"]["retired"] = {
+                "kind": "checkout", "result": {"retired_locally": True, "order_id": "delivered"},
+                "retired_attempt": {"menu_ref": mp.menu_ref(self.menu), "summary": {"menu_attribution": "menu_bound"}}}
+        request = {"operation": "menu", "action": "save", "menu_ref": mp.menu_ref(self.menu),
+                   "menu": {"week": self.menu["week"], "dishes": [self.candidates[3]]}}
+        replacement = self.app.handle(request)["menu"]
+        self.assertNotEqual(replacement["menu_id"], self.menu["menu_id"])
+        self.assertEqual(self.store.read()["menu_planning"]["history"][mp.lock_key(self.menu)], self.menu)
+        self.assertTrue(self.app.handle(request)["idempotent"])
+
     def test_new_save_history_collision_and_limit_leave_state_unchanged(self):
         for full in (False, True):
             with self.subTest(full=full):

@@ -310,7 +310,8 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
         _REQUEST_ADMISSION_DEADLINE.set(None)
 
     @contextmanager
-    def _browser_operation(self, deadline: float | None = None, *, allow_pending_cart: bool = False):
+    def _browser_operation(self, deadline: float | None = None, *, allow_pending_cart: bool = False,
+                           allow_pending_delivery: bool = False):
         if deadline is None:
             acquired = self.browser_lock.acquire()
         else:
@@ -322,8 +323,11 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
             # The provider owner is now held. Preserve this admitted operation's
             # journal/reconciliation even when its original caller leaves.
             self._admit_request()
-            if not allow_pending_cart and self.store.read().get("pending_cart_change"):
+            state = self.store.read()
+            if not allow_pending_cart and state.get("pending_cart_change"):
                 raise HouseholdError("reconcile_change before using the provider; a cart write is uncertain")
+            if not allow_pending_delivery and state.get("pending_delivery_selection"):
+                raise HouseholdError("Reconcile the original delivery selection using the operation_id in status before continuing")
             yield
         finally:
             self.browser_lock.release()
@@ -506,6 +510,10 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
             raise HouseholdError("_restore_missing_cart_digest is internal-only")
         if "_native_cart_binding" in request:
             raise HouseholdError("_native_cart_binding is internal-only")
+        if request.get("operation") == "delivery" and {
+            "_defer_record", "_origin", "_candidate_digest", "_scheduler_context", "_occurrence"
+        }.intersection(request):
+            raise HouseholdError("scheduled delivery parameters are internal-only")
         validate_request_value(request)
         operation = request.get("operation")
         action = request.get("action")
@@ -638,7 +646,22 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
 
     def _handle(self, request: Mapping[str, Any]) -> dict[str, Any]:
         operation = request.get("operation")
-        pending_cart = self.store.read().get("pending_cart_change")
+        snapshot = self.store.read()
+        if snapshot.get("pending_delivery_selection") and (
+            operation == "checkout" or operation == "cart" and request.get("action", "get") != "get"
+            or operation == "products" and request.get("action") == "apply"
+            or operation == "orders" and request.get("action") not in {None, "list", "get"}
+        ):
+            raise HouseholdError("Reconcile the original delivery selection using the operation_id in status before continuing")
+        pending_cart = snapshot.get("pending_cart_change")
+        # A cart refresh or order lookup can replace the only visible MENY
+        # receipt before a new checkout gets to inspect merchant history.
+        if self.provider == "meny" and (
+            operation in {"cart", "orders", "catalog", "delivery"}
+            or operation == "products" and request.get("action") not in {"record_ingredients", "get"}
+            or pending_cart and operation == "checkout" and request.get("action", "prepare") == "prepare"
+        ):
+            self._meny_preserve_before_navigation(snapshot)
         if (pending_cart and operation == "checkout" and request.get("action", "prepare") == "prepare"
                 and self._can_reread_ordinary_cart() and pending_cart.get("provider") == self.provider
                 and not any(pending_cart.get(k) for k in ("order_change", "native_cart_binding", "native_managed", "clear_requested"))):
@@ -687,20 +710,30 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
                 # OAuth can complete after service startup. Retry only the
                 # native connection probe; health stays a local liveness read.
                 self._refresh_integration()
-            if self.provider == "meny" and self.integration.get("status") != "ready" and not state.get("pending_cart_change"):
+            if (self.provider == "meny" and self.integration.get("status") != "ready"
+                    and not state.get("pending_cart_change") and not state.get("pending_delivery_selection")):
                 deadline = time.monotonic() + MENY_READ_TIMEOUT
-                with self._browser_operation(deadline):
-                    pending_status = (state.get("pending_checkout") or {}).get("status")
-                    if pending_status not in UNRESOLVED_CHECKOUT_STATUSES:
-                        safe = not state.get("pending_checkout") and not state.get("pending_cancellation") and not state.get("order_change") and not state.get("pending_cart_change")
-                        self._refresh_integration(deadline, allow_recovery=safe)
+                try:
+                    self._meny_preserve_before_navigation(state, deadline)
+                except HouseholdError as exc:
+                    # Keep status available without navigating away from a
+                    # receipt we could not verify or record.
+                    self.integration = {"status": "awaiting_login" if meny_login_lost(exc) else "unavailable",
+                                        "provider": self.provider, "message": str(exc)}
+                else:
+                    with self._browser_operation(deadline):
+                        state = self.store.read()
+                        pending_status = (state.get("pending_checkout") or {}).get("status")
+                        if pending_status not in UNRESOLVED_CHECKOUT_STATUSES:
+                            safe = not any(state.get(key) for key in ("pending_checkout", "pending_cancellation", "order_change", "pending_cart_change"))
+                            self._refresh_integration(deadline, allow_recovery=safe)
             state = self.store.read()
             return {
                 **masked_status(state, self.integration),
                 "build": deepcopy(BUILD_IDENTITY),
                 "capacity_warnings": capacity_warnings(state),
                 "confirmation_policy": self.confirmation_policy,
-                "workflow": workflow_status(state, now=self._now()),
+                "workflow": workflow_status(state, now=self._now(), managed_recovery=self.managed_recovery and self.browser is not None),
                 "store_readiness": self._store_readiness(state.get("checkout_payment")),
                 **({"currency": "SEK", "checkout": "guarded_saved_card" if self.browser is not None else "manual", "store_url": "https://www.mathem.se/se/"} if self.provider == "mathem" else {}),
             }
@@ -760,14 +793,18 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
         )
         if meny_read:
             timeout = MENY_ORDER_TIMEOUT if operation in {"products", "delivery", "orders"} else MENY_READ_TIMEOUT
+            if email_due_requires_meny:
+                self._meny_preserve_before_navigation(snapshot)
             if operation == "products" and action == "apply":
                 timeout = self.products_apply_budget_seconds
             deadline = time.monotonic() + timeout
-            with self._browser_operation(deadline, allow_pending_cart=operation == "cart" and action in {None, "get"}):
+            with self._browser_operation(deadline, allow_pending_cart=operation == "cart" and action in {None, "get"},
+                                         allow_pending_delivery=operation in {"cart", "delivery", "orders"}):
                 state = self.store.read()
                 if (state.get("pending_checkout") or {}).get("status") in UNRESOLVED_CHECKOUT_STATUSES:
                     raise HouseholdError("reconcile the pending MENY checkout before using another browser operation")
-                safe = not state.get("pending_checkout") and not state.get("pending_cancellation") and not state.get("order_change") and not state.get("pending_cart_change")
+                safe = not any(state.get(k) for k in ("pending_checkout", "pending_cancellation", "order_change",
+                                                       "pending_cart_change", "pending_delivery_selection"))
                 guarded = {**request, "_deadline": deadline, "_allow_browser_recovery": safe}
                 if operation == "catalog":
                     return self._catalog(guarded)

@@ -450,8 +450,9 @@ class RetailMcpClient:
                             entered_tool = True
                             result = await session.call_tool(tool, arguments)
         except Exception as exc:
-            if tool == "manipulate_cart" and not entered_tool:
-                raise RetailPreDispatchError(f"{self.label} cart operation stopped before tool dispatch") from exc
+            if tool in {"manipulate_cart", "select_delivery_slot"} and not entered_tool:
+                operation = "cart" if tool == "manipulate_cart" else "delivery"
+                raise RetailPreDispatchError(f"{self.label} {operation} operation stopped before tool dispatch") from exc
             raise
         if bool(getattr(result, "is_error", getattr(result, "isError", False))):
             raise HouseholdError(f"{self.label} rejected the operation")
@@ -479,9 +480,9 @@ class RetailMcpClient:
                 raise HouseholdError("retailer cart result has inconsistent product quantities")
             return cart
         if tool == "get_delivery_slots":
-            # A held Mathem reservation can be full for new bookings.
+            # A held retail reservation can be full for new bookings.
             return normalize_retail_delivery_slots(value, provider=self.provider, include_cutoffs=True,
-                                                   retain_selected=self.provider == "mathem")
+                                                   retain_selected=True)
         if tool == "product_search":
             queries = arguments.get("queries")
             requested_size = arguments.get("size", 5 if self.provider == "oda" else None)

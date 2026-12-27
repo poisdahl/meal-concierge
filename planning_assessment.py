@@ -8,7 +8,8 @@ import hashlib
 import json
 import re
 import unicodedata
-from payment_attempts import current_review, review_method, review_expired
+from checkout_retirement import REPEAT_REVIEW, retired_menu_order_id
+from payment_attempts import current_review, oda_retirement_review, review_method, review_expired
 from service_common import UNRESOLVED_CHECKOUT_STATUSES, independent_cancellation_review
 
 
@@ -80,7 +81,7 @@ def assess_menu(state):
     return result
 
 
-def workflow_status(state, *, now=None):
+def workflow_status(state, *, now=None, managed_recovery=True):
     assessment = assess_menu(state)
     menu = state.get("menu") or {}
     cart = state.get("cart_plan") or {}
@@ -93,7 +94,11 @@ def workflow_status(state, *, now=None):
     active_checkout_status = pending.get("status", "confirmed" if order_id else "not_started")
     jobs = [j for j in state.get("email_jobs", []) if j.get("order_id") == order_id and j.get("provider") == state["provider"]] if order_id else []
     next_action = {"operation": "menu", "action": "plan", "reason": "Prepare a menu."}
-    if state.get("pending_cart_change"):
+    if state.get("pending_delivery_selection"):
+        next_action = {"operation": "delivery", "action": "reconcile",
+                       "operation_id": state["pending_delivery_selection"]["operation_id"],
+                       "reason": "Check the current reservation without selecting again."}
+    elif state.get("pending_cart_change"):
         next_action = {"operation": "cart", "action": "reconcile_change", "reason": "Reconcile the original cart without resending it. If it still differs, use cart get. When the cart offers accept_current, show the contents and honor the household’s choice to use them."}
     elif pending:
         child = pending.get("recovery")
@@ -117,6 +122,8 @@ def workflow_status(state, *, now=None):
             reason = "This checkout review expired without dispatch. Prepare a fresh review; do not confirm the expired reference."
         elif action == "confirm":
             reason = "Review and confirm this exact prepared recovery under the existing confirmation policy." if attempt is child else "Continue the exact prepared checkout under the existing confirmation policy."
+            if attempt is pending and (pending.get("summary") or {}).get("retired_order_ids"):
+                reason = REPEAT_REVIEW
         elif (attempt.get("payment_abort") or {}).get("status") == "closed":
             reason = ("The exact payment is closed. For an explicit order cancellation, "
                       "use orders cancel_prepare for this same order; a different payment method needs a fresh reviewed switch.")
@@ -185,6 +192,10 @@ def workflow_status(state, *, now=None):
             next_action["on_explicit_cancellation"] = {
                 "operation": "checkout", "action": "abort_payment",
                 "confirmation_id": attempt["confirmation_id"]}
+        if managed_recovery and state.get("provider") == "oda" and not change and not cancellation:
+            review = oda_retirement_review(pending, now or datetime.now(timezone.utc))
+            if review:
+                next_action = review
         if (cancellation and pending.get("status") in UNRESOLVED_CHECKOUT_STATUSES
                 and independent_cancellation_review(state)):
             next_action = {"operation": "checkout", "action": "reconcile",
@@ -198,6 +209,13 @@ def workflow_status(state, *, now=None):
         next_action = {"operation": "orders", "action": "cancel_reconcile" if cancellation.get("status") in {"clicking", "uncertain"} else "cancel_confirm", "reason": "Finish the existing cancellation.", "confirmation_id": cancellation.get("confirmation_id"), "order_id": cancellation.get("order_id")}
     elif change:
         next_action = {"operation": "orders", "action": "get", "reason": "Review the exact order being changed before continuing.", "order_id": change.get("order_id")}
+    elif not order_id and (retired_order := retired_menu_order_id(state, menu)):
+        meny = state["provider"] == "meny"
+        active_checkout_status = "resolved_locally" if meny else "retired_locally"
+        reason = ("The owner linked this menu to an existing MENY order." if meny else
+                  "The local checkout was retired against a delivered receipt.")
+        next_action = {"operation": "orders", "action": "get", "order_id": retired_order,
+                       "reason": reason + " Review that order without purchasing this menu again. Settlement remains unknown."}
     elif menu.get("phase") == "ordered" and menu.get("calendar_status"):
         next_action = {"operation": "menu", "action": "get",
                        "reason": "The purchase is confirmed, but the meal calendar needs review. Read the saved menu and ask how to schedule the remaining meals. Preserve the confirmed order and recorded meal history; do not purchase again or schedule/send recipes to repair the calendar."}
@@ -243,7 +261,8 @@ def workflow_status(state, *, now=None):
     continuation = _continuation(next_action, state, menu, bound_cart)
     return {**continuation, "menu": assessment, "cart_status": bound_cart.get("status", "not_prepared"),
             "product_plan": deepcopy(bound_cart.get("product_plan_summary")),
-            "delivery_status": "observed_requires_revalidation" if state.get("delivery_selection") else "not_observed",
+            "delivery_status": ("outcome_unknown" if state.get("pending_delivery_selection") else
+                                "observed_requires_revalidation" if state.get("delivery_selection") else "not_observed"),
             "checkout_status": active_checkout_status,
             "email_status": [j.get("status") for j in jobs], "next_action": next_action}
 
@@ -252,7 +271,7 @@ def _continuation(action, state, menu, cart):
     """Add executable argument shape without inventing input or authorization."""
     operation, name = action['operation'], action['action']
     arguments = {'action': name}
-    for key in ('confirmation_id', 'order_id', 'recovery', 'checkout_payment', 'cart_only', 'weekly', 'provider'):
+    for key in ('confirmation_id', 'order_id', 'operation_id', 'recovery', 'checkout_payment', 'cart_only', 'weekly', 'provider'):
         if action.get(key) is not None:
             arguments[key] = deepcopy(action[key])
     needs = []
@@ -283,6 +302,8 @@ def _continuation(action, state, menu, cart):
         pending = state.get('pending_checkout') or {}
         if ((pending.get('summary') or {}).get('delivery_change') or {}).get('confirmation_required'):
             needs.append('delivery_price_approved=true_after_exact_total_approval')
+        if not pending.get("recovery") and (pending.get("summary") or {}).get("retired_order_ids"):
+            needs.append("repeat_purchase_approved=true_after_explicit_repeat_approval")
         needs.append('current_summary_dietary_review_if_required')
     action['arguments'] = arguments
     action['needs_input'] = needs
@@ -290,7 +311,7 @@ def _continuation(action, state, menu, cart):
     resume = {}
     if menu:
         resume['menu_ref'] = {key: menu[key] for key in ('menu_id', 'revision', 'digest') if key in menu}
-    for key in ('confirmation_id', 'order_id'):
+    for key in ('confirmation_id', 'order_id', 'operation_id'):
         if action.get(key):
             resume[key] = action[key]
     return {'settled': {'menu_saved': bool(menu), 'order_confirmed': bool(menu.get('order_id'))},

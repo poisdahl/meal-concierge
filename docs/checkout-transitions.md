@@ -16,8 +16,16 @@ again before claiming a write. Keep merchant calls outside that state lock.
 | `_checkout_reconcile_unlocked` | Recheck the exact merchant identity, order contents and fulfillment evidence. Compare the journal under the state lock before finalizing. | A confirmed receipt closes the attempt and protects the result against replay. A stale payment page, ambiguous match or lost reply alone cannot establish success or failure. |
 | `_checkout_recovery_prepare_unlocked` | For an identified new order, inspect the same order, account, goods, delivery and amounts. Keep the preceding dispatch when replacing a review. | A new review requires its own confirmation. Discarding an unused recovery review restores the previous attempt. |
 | `_checkout_recovery_confirm` | Under the browser lock, check the review, diet, target and dispatch eligibility. Check retained Oda payment evidence before entering the provider submission. The provider callback repeats the local guard under the state lock and commits the dispatch claim. | Do not navigate to a payment tab inside the callback. The provider must retain the reviewed submission page through the click. |
+| `_checkout_retire_attempt` | A read-only review binds the current interactive Oda journal and delivered evidence. Local retirement repeats the merchant reads under the browser lock and rechecks the original and archived attempts under the state lock. | Explicit owner instructions and both matching digests are required. Retain the discrepancy and previous evidence. The receipt prevents recovery of that order and leaves payment unknown. |
+| `_meny_matching_late_orders` and [MENY review](../meny_order_review.py) | Retain observed confirmation IDs before navigation. After expiry, compare a single changed receipt with the original interactive attempt. Repeat reads and recheck both digests on explicit owner instruction. | Link the order or set aside that exact observation locally. A captured checkout receipt cannot be dismissed as unrelated. No decision proves payment or authorizes a retry. |
 
 ## Oda new-order replacement
+
+The two tracking conflict checks in `payment_attempts.py` have different
+inputs. The first needs a payment-started page. If it records a conflict,
+skip the second read. Otherwise the second can use a fresh payable status.
+The service still controls both reads and the subsequent journal write.
+See [the synthetic tracking cases](../tests/test_oda_paid_tracking.py).
 
 | Evidence | Decision |
 | --- | --- |
@@ -42,3 +50,5 @@ merchant's settlement timing or eliminate a change after the last observation.
 
 For the incremental extraction plan see
 [checkout transition extraction](proposals/checkout-transition-extraction.md).
+See also the [host parity matrix](host-parity.md) and
+[household growth benchmark](household-growth.md).
