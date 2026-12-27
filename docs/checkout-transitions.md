@@ -58,6 +58,47 @@ observation on an archived request must match the saved checkout and
 protected receipt under the state lock before its expiry can be recorded.
 See [restart and replay tests](../tests/test_checkout_recovery_guidance.py).
 
+## Managed Oda closure without attribution
+
+An original interactive Vipps checkout can have several matching
+delivered receipts and no independent order number. Before requesting
+mobile approval for such an unbound new order, the service starts a
+separate history of possible order numbers and requires a v18 reader.
+Reconciliation may narrow the current candidate list. The closure history
+remembers earlier candidates, including those seen in separate order lookups,
+rejected recovery and retirement reviews, and before failed reads.
+An unreadable identity or overflow of the 400-candidate limit leaves the
+history incomplete. An older checkout cannot recover missing history by
+upgrading or rereading a shorter list.
+
+* `review_unattributed_closure` takes the exact current confirmation. The
+  service requires a complete baseline and at least two matching delivered
+  receipts. Verified exclusions for another delivery date or a disjoint
+  basket remain part of the reviewed evidence. The original Vipps request
+  must show `ACCEPTED`, `REJECTED`, `FAILED` or `TIMEOUT` without a payment
+  order number. The service rechecks the retained native responses for a
+  single payment on the original tab. Missing, tied or contradictory
+  observations block closure. An active request, loss of the original tab, elapsed time,
+  missing receipts or conflicting evidence keeps the checkout pending.
+* `close_unattributed` requires explicit owner instructions and the
+  checkout and review digests. Under the browser lock the service repeats
+  the native Vipps check and the checks for the same set of orders,
+  including the exclusions. Under the state lock it verifies
+  the saved checkout, archives the evidence, records the replay result
+  and clears the pending attempt together.
+
+No candidate becomes the selected order. The local result leaves payment
+unknown and prevents a retry. Later checkouts cannot use the candidates
+as new receipts, reuse the same bound menu, repeat the basket or repurchase
+the same recurring occurrence. An Oda addition to another order also checks
+the staged basket at preparation, locked save and confirmation. It does
+not consume the saved menu plan. Closing the attempt never initiates merchant
+changes, purchase follow-up or scheduling.
+See the [operator instructions](reference.md#closing-an-oda-checkout-without-attribution),
+[closure and replay tests](../tests/test_unattributed_closure.py),
+[native evidence tests](../tests/test_unattributed_native.py) and
+[MCP tests](../tests/test_unattributed_mcp.py).
+
 ## Oda new-order replacement
 
 The two tracking conflict checks in `payment_attempts.py` have different

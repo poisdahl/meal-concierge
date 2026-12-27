@@ -9,7 +9,8 @@ import hashlib
 import json
 import re
 import unicodedata
-from checkout_retirement import REPEAT_REVIEW, retired_menu_order_id
+from checkout_retirement import REPEAT_REVIEW, retired_menu_order_id, unattributed_menu
+import unattributed_closure
 from payment_attempts import current_review, oda_retirement_review, review_method, review_expired
 from service_common import UNRESOLVED_CHECKOUT_STATUSES, expired_bound_cancellation_review, independent_cancellation_review
 
@@ -231,6 +232,8 @@ def workflow_status(state, *, now=None, managed_recovery=True, browser_available
             review = oda_retirement_review(pending, now or datetime.now(timezone.utc))
             if review:
                 next_action = review
+        if managed_recovery and browser_available and (closure := unattributed_closure.next_review(state)):
+            next_action = closure
         if (cancellation and pending.get("status") in UNRESOLVED_CHECKOUT_STATUSES
                 and independent_cancellation_review(state)):
             next_action = {"operation": "checkout", "action": "reconcile",
@@ -248,6 +251,11 @@ def workflow_status(state, *, now=None, managed_recovery=True, browser_available
         next_action = {"operation": "orders", "action": "cancel_reconcile" if cancellation.get("status") in {"clicking", "uncertain"} else "cancel_confirm", "reason": "Finish the existing cancellation.", "confirmation_id": cancellation.get("confirmation_id"), "order_id": cancellation.get("order_id")}
     elif change:
         next_action = {"operation": "orders", "action": "get", "reason": "Review the exact order being changed before continuing.", "order_id": change.get("order_id")}
+    elif not order_id and unattributed_menu(state, menu):
+        active_checkout_status = "closed_unattributed"
+        next_action = {"operation": "menu", "action": "get",
+                       "reason": "The owner closed the checkout without identifying an order. "
+                                 "Payment is unknown. Do not buy this menu again."}
     elif not order_id and (retired_order := retired_menu_order_id(state, menu)):
         meny = state["provider"] == "meny"
         active_checkout_status = "resolved_locally" if meny else "retired_locally"

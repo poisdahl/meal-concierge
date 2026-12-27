@@ -1370,6 +1370,11 @@ class OdaBrowser:
         from oda_payment_switch import checkout_vipps_order_id
         return checkout_vipps_order_id(self, context, deadline=deadline, on_status=on_status)
 
+    def checkout_vipps_closure_state(self, context, *, deadline=None):
+        """Verify the original native payment observations for local closure only."""
+        from oda_payment_switch import checkout_vipps_closure_state
+        return checkout_vipps_closure_state(self, context, deadline=deadline)
+
     def order_payment_state(self, order_id, *, deadline=None):
         """Read a fail-closed payment state from the exact Oda order page."""
 

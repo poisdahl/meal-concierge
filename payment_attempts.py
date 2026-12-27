@@ -347,6 +347,15 @@ def oda_retirement_review(pending, instant, *, delivered=False):
             return None
         if end.tzinfo is None or instant.tzinfo is None or instant < end:
             return None
+    # Retirement counts all new orders unless the payment names one. An
+    # excluded receipt can leave one candidate, too few for local closure.
+    if (attempt is pending and len((pending.get("closure_history") or {}).get("seen", [])) > 1
+            and len(pending.get("retail_candidate_ids", [])) == 1
+            and not (pending.get("vipps_request_context") or {}).get("pay_response_order_id")):
+        return {"operation": "checkout", "action": "reconcile", "confirmation_id": token,
+                "reason": "Several new orders were seen but only one remains a possible match. "
+                          "Preserve this checkout. Reconcile when new payment or receipt evidence "
+                          "is available. Do not pay again."}
     return {"operation": "checkout", "action": "review_retirement", "confirmation_id": token,
             "reason": "Inspect the original order and delivery evidence without submitting again. "
                       "Payment is unresolved. Only an explicit owner instruction can close the local attempt."}

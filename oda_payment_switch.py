@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 import hashlib
 import json
+import math
 import os
 import re
 import select
@@ -174,6 +175,7 @@ process.exit(process.exitCode||0);
 
 # Actual native GET200 SUBMITTED observation from the authorized Oda test.
 _VIPPS_POLL_PATH = "/vipps-epayment-legacy-mobile-api/landing-page"
+_VIPPS_TERMINALS = {"ACCEPTED", "REJECTED", "FAILED", "TIMEOUT"}
 
 
 def _line(process, seconds):
@@ -192,14 +194,47 @@ def _unique_payment_fields(pairs):
     return value
 
 
-def _native_vipps_binding(browser, url, context, *, new_order=False):
-    """Bind one observed native poll to the validated token, amount, and Oda return."""
-    from urllib.parse import parse_qs
+def _closure_polls(records, validation, token, same_poll):
+    """Require a complete, strictly ordered history of the original request."""
+    if not isinstance(records, list):
+        return None
+    polls, validations = [], []
+    for row in records:
+        if not isinstance(row, dict):
+            return None
+        parsed = urlsplit(str(row.get("url") or ""))
+        if parsed.path == _VIPPS_POLL_PATH + "/validate-token":
+            if token in parse_qs(parsed.query, keep_blank_values=True).get("token", []):
+                validations.append(row)
+        elif parsed.path == _VIPPS_POLL_PATH:
+            auth = [value for key, value in (row.get("headers") or {}).items() if key.lower() == "authorization"]
+            if auth and "Bearer " + token not in auth:
+                continue
+            if not same_poll(row):
+                return None
+            polls.append(row)
+    if validations != [validation] or not polls:
+        return None
+    rows = validations + polls
+    if (any(type(row.get("timestamp")) not in (int, float) or not math.isfinite(row["timestamp"])
+            or type(row.get("requestId")) not in (str, int) or not str(row["requestId"]).strip() for row in rows)
+            or len({str(row["requestId"]) for row in rows}) != len(rows)
+            or len({row["timestamp"] for row in rows}) != len(rows)
+            or any(row["timestamp"] < validation["timestamp"] for row in polls)):
+        return None
+    return sorted(polls, key=lambda row: row["timestamp"])
+
+
+def _native_vipps_binding(browser, url, context, *, new_order=False, closure=False):
+    """Bind native observations to the validated token, amount, and Oda return."""
+    new_order = new_order or closure
     token = parse_qs(urlsplit(url).query).get("token", [])
     if len(token) != 1 or not token[0]:
         return None
     try:
-        records = browser._invoke("network", "requests", "--filter", "api.vipps.no", "--method", "GET").get("requests")
+        def observations():
+            return browser._invoke("network", "requests", "--filter", "api.vipps.no", "--method", "GET").get("requests")
+        records = observations()
         if not isinstance(records, list):
             return None
         def exact_api(row, path):
@@ -221,6 +256,8 @@ def _native_vipps_binding(browser, url, context, *, new_order=False):
             return None
         if new_order and validation.get("requestId") != validation_row["requestId"]:
             return None
+        if closure and validation.get("timestamp", validation_row["timestamp"]) != validation_row["timestamp"]:
+            return None
         claims = json.loads(validation.get("responseBody", ""), object_pairs_hook=_unique_payment_fields if new_order else None)
         if (not isinstance(claims, dict) or type(claims.get("amount")) is not int
                 or claims["amount"] != context.get("provider_charge_minor", context["expected_total"])
@@ -237,23 +274,39 @@ def _native_vipps_binding(browser, url, context, *, new_order=False):
                 return False
             headers = row.get("headers")
             return isinstance(headers, dict) and [v for k, v in headers.items() if k.lower() == "authorization"] == ["Bearer " + token[0]]
-        polls = [row for row in records if same_poll(row)]
-        if not polls:
-            return None
-        row = latest(polls)
-        observed = browser._invoke("network", "request", str(row["requestId"]))
-        if not same_poll(observed) or observed.get("requestId") != row["requestId"]:
-            return None
-        # Closed reader tabs may lose the body while retaining the exact
-        # observed request. Preserve its routing for a fresh native read;
-        # absent content establishes no outcome and never revives older proof.
-        raw_body = observed.get("responseBody")
+        if closure:
+            ordered = _closure_polls(records, validation_row, token[0], same_poll)
+            if not ordered:
+                return None
+        else:
+            polls = [row for row in records if same_poll(row)]
+            if not polls:
+                return None
+            ordered = [latest(polls)]
         status = None
-        if raw_body is not None:
+        for row in ordered:
+            if closure:
+                browser._require_checkout_time(0.5)
+            observed = browser._invoke("network", "request", str(row["requestId"]))
+            if not same_poll(observed) or observed.get("requestId") != row["requestId"]:
+                return None
+            # Ordinary payment observation can use the routing of a missing
+            # body for a fresh read. Local closure needs the retained proof.
+            raw_body = observed.get("responseBody")
+            if raw_body is None:
+                if closure:
+                    return None
+                continue
             body = json.loads(raw_body, object_pairs_hook=_unique_payment_fields if new_order else None)
-            status = body.get("status") if isinstance(body, dict) else None
+            current = body.get("status") if isinstance(body, dict) else None
+            if closure and (observed.get("timestamp", row["timestamp"]) != row["timestamp"]
+                            or status in _VIPPS_TERMINALS and status != current):
+                return None
+            status = current
             if status not in {"PENDING", "SUBMITTED", "ACCEPTED", "REJECTED", "FAILED", "TIMEOUT"}:
                 return None
+        if closure and _closure_polls(observations(), validation_row, token[0], same_poll) != ordered:
+            return None
         headers = {key: value for key, value in row["headers"].items()
                    if isinstance(key, str) and isinstance(value, str) and not key.startswith(":")
                    and key.lower() not in {"host", "content-length", "connection", "accept-encoding"}}
@@ -266,7 +319,7 @@ def _native_vipps_binding(browser, url, context, *, new_order=False):
 def _native_vipps_terminal(browser, url, context):
     """Return only a positive terminal response from the exact native poll."""
     binding = _native_vipps_binding(browser, url, context)
-    if not binding or binding["status"] not in {"ACCEPTED", "REJECTED", "FAILED", "TIMEOUT"}:
+    if not binding or binding["status"] not in _VIPPS_TERMINALS:
         return None
     terminal = binding["status"]
     return {"status": "paid" if terminal == "ACCEPTED" else "closed", "terminal_status": terminal,
@@ -506,15 +559,63 @@ def _new_order_retry(browser, payment_id, *, timeout_ms=None):
     return json.loads(response.get("raw", ""), object_pairs_hook=_unique_payment_fields)
 
 
+def _original_vipps_context(browser, context):
+    return (browser.checkout_provider == "oda" and isinstance(context, dict)
+            and set(context) == {"tab_id", "expected_total", "gateway_url_digest", "order_id"}
+            and context["order_id"] is None and type(context["expected_total"]) is int
+            and context["expected_total"] > 0 and isinstance(context["tab_id"], str) and context["tab_id"]
+            and isinstance(context["gateway_url_digest"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", context["gateway_url_digest"]) is not None)
+
+
+def _original_vipps_url(browser, context):
+    if not browser._select_payment_tab(context["tab_id"]):
+        return None
+    url = browser._invoke("get", "url").get("url")
+    if not isinstance(url, str) or hashlib.sha256(url.encode()).hexdigest() != context["gateway_url_digest"]:
+        return None
+    parsed = urlsplit(url)
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if (parsed.scheme != "https" or parsed.netloc != "pay.vipps.no" or parsed.path != "/"
+            or parsed.fragment or set(query) != {"token"} or len(query["token"]) != 1 or not query["token"][0]):
+        return None
+    return url
+
+
+def checkout_vipps_closure_state(browser, context, *, deadline):
+    """Require consistent retained terminal evidence, with no new request or order lookup."""
+    unknown = {"status": "unknown"}
+    if not _original_vipps_context(browser, context):
+        return unknown
+    try:
+        with browser._checkout_operation(deadline, preserve_session=True), ExitStack() as restore:
+            original = browser._checkout_dispatch_tab()
+            if not original:
+                return unknown
+            if original != context["tab_id"]:
+                restore.callback(browser._invoke, "tab", original)
+            url = _original_vipps_url(browser, context)
+            if not url:
+                return unknown
+            binding = _native_vipps_binding(browser, url, context, closure=True)
+            if (not binding or binding["status"] not in _VIPPS_TERMINALS
+                    or not re.fullmatch(r"[1-9][0-9]{0,19}", binding["payment_id"])
+                    or browser._checkout_dispatch_tab() != context["tab_id"]
+                    or browser._invoke("get", "url").get("url") != url):
+                return unknown
+            browser._require_checkout_time(0.5)
+            identity = [context["gateway_url_digest"], binding["payment_id"], binding["poll_url_digest"]]
+            return {"status": "sent" if binding["status"] == "ACCEPTED" else "expired",
+                    "terminal_status": binding["status"],
+                    "native_payment_digest": hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()}
+    except (HouseholdError, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return unknown
+
+
 def checkout_vipps_order_id(browser, context, *, deadline, on_status=None):
     """Record a later native submission or acceptance before the optional order lookup."""
     from service_common import safe_order_id
-    if (browser.checkout_provider != "oda" or not isinstance(context, dict)
-            or set(context) != {"tab_id", "expected_total", "gateway_url_digest", "order_id"}
-            or context["order_id"] is not None or type(context["expected_total"]) is not int
-            or context["expected_total"] <= 0 or not isinstance(context["tab_id"], str) or not context["tab_id"]
-            or not isinstance(context["gateway_url_digest"], str)
-            or not re.fullmatch(r"[0-9a-f]{64}", context["gateway_url_digest"])):
+    if not _original_vipps_context(browser, context):
         return None
     persistence_error = None
     try:
@@ -531,15 +632,8 @@ def checkout_vipps_order_id(browser, context, *, deadline, on_status=None):
                 restore.callback(browser._invoke, "tab", original)
                 end -= 0.5
                 restore.enter_context(browser._checkout_operation(end, preserve_session=True))
-            if not browser._select_payment_tab(context["tab_id"]):
-                return None
-            url = browser._invoke("get", "url").get("url")
-            if not isinstance(url, str) or hashlib.sha256(url.encode()).hexdigest() != context["gateway_url_digest"]:
-                return None
-            parsed = urlsplit(url)
-            query = parse_qs(parsed.query, keep_blank_values=True)
-            if (parsed.scheme != "https" or parsed.netloc != "pay.vipps.no" or parsed.path != "/"
-                    or parsed.fragment or set(query) != {"token"} or len(query["token"]) != 1 or not query["token"][0]):
+            url = _original_vipps_url(browser, context)
+            if not url:
                 return None
             binding = _native_vipps_binding(browser, url, context, new_order=True)
             if (not binding or binding["status"] is None or not re.fullmatch(r"[1-9][0-9]{0,19}", binding["payment_id"])

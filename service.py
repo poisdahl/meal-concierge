@@ -831,6 +831,10 @@ class Application(RecipeOperations, PlanningOperations, OrderOperations, EmailOp
         if operation == "delivery":
             return self._delivery(request)
         if operation == "orders":
+            if (self.provider == "oda" and self.managed_recovery and action in {None, "list", "get"}
+                    and (snapshot.get("pending_checkout") or {}).get("closure_history")):
+                with self._browser_operation(request.get("_deadline"), allow_pending_cart=True, allow_pending_delivery=True):
+                    return self._orders(request, checkout_state=self.store.read())
             return self._orders(request)
         if operation == "checkout":
             return self._checkout(request)

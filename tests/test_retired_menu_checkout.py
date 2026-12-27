@@ -12,7 +12,7 @@ import test_meal_concierge as base
 from checkout_retirement import matching_retired_orders, retired_menu_order_id
 
 
-class RetiredMenuCheckoutTests(unittest.TestCase):
+class DeliveredMenuCheckout(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("service.now", return_value=base.ODA_FIXTURE_NOW))
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -38,6 +38,65 @@ class RetiredMenuCheckoutTests(unittest.TestCase):
         self.assertEqual(self.browser.checkout_clicks, 1)
         self.token = first["confirmation_id"]
         self.shop.tracking = "delivered"
+
+
+class UnattributedMenuCheckoutTests(DeliveredMenuCheckout):
+    def setUp(self):
+        super().setUp()
+        self.shop.orders.append({**deepcopy(self.shop.orders[0]), "order_number": "other"})
+        self.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "sent", "terminal_status": "ACCEPTED"}
+        checkout = {"operation": "checkout", "confirmation_id": self.token}
+        held = self.app.handle({**checkout, "action": "reconcile"})
+        self.assertFalse(held["confirmed"])
+        self.assertEqual(held["next_action"]["action"], "review_unattributed_closure")
+        before = self.store.read()
+        review = self.app.handle({**checkout, "action": "review_unattributed_closure", "response_view": "agent"})
+        closed = self.app.handle({
+            **checkout, "action": "close_unattributed", "expected_checkout_digest": review["expected_checkout_digest"],
+            "closure_review_digest": review["closure_review_digest"],
+            "owner_authorization": {"source": "explicit_owner_instruction", "reference": "fixture",
+                                    "instruction": "Close locally without identifying a purchase."}})
+        self.assertTrue(closed["closed_unattributed"])
+        self.app = base.Application(self.store, self.shop, self.browser)
+        self.app.confirmation_policy = "standing"
+        after = self.store.read()
+        for key in ("menu", "cart_plan", "order_snapshots", "recipe_usage", "recurring_fulfilled",
+                    "checkout_notices", "occurrences", "email_jobs"):
+            self.assertEqual(before.get(key), after.get(key), key)
+        self.assertEqual(after["version"], 18)
+        self.shop.calls.clear()
+
+    def test_status_and_replays_do_not_confirm_or_offer_the_menu_again(self):
+        workflow = self.app.handle({"operation": "status"})["workflow"]
+        self.assertEqual(workflow["checkout_status"], "closed_unattributed")
+        self.assertFalse(workflow["settled"]["order_confirmed"])
+        self.assertEqual(workflow["next_action"]["arguments"], {"action": "get"})
+        self.assertEqual(workflow["next_action"]["operation"], "menu")
+        self.assertTrue(self.app.handle(self.submit)["closed_unattributed"])
+        for fields in ({}, {"weekly": True}):
+            with self.assertRaisesRegex(base.HouseholdError, "unattributed"):
+                self.app.handle({**self.submit, **fields, "idempotency_key": "second"})
+        self.assertEqual(self.shop.calls, [])
+        self.assertEqual(self.browser.checkout_clicks, 1)
+
+    def test_cart_only_and_scheduled_replays_cannot_bypass_the_frozen_goods(self):
+        with self.assertRaisesRegex(base.HouseholdError, "basket"):
+            self.app.handle({**self.submit, "cart_only": True, "idempotency_key": "another"})
+        with self.store.locked() as state:
+            state["menu"] = None
+            state["cart_plan"] = None
+        self.app.handle({"operation": "schedule", "action": "update",
+                         "changes": {"enabled": True, "delivery": {"weekday": "Saturday"}, "auto_checkout": True}})
+        self.app.handle({"operation": "schedule", "action": "set_cron_job", "cron_job_id": "fixture"})
+        with self.assertRaisesRegex(base.HouseholdError, "basket"):
+            self.app.handle({"operation": "checkout", "action": "auto", "occurrence": "2026-W36"})
+        self.assertFalse(any(name == "select_delivery_slot" for name, _ in self.shop.calls))
+        self.assertEqual(self.browser.checkout_clicks, 1)
+
+
+class RetiredMenuCheckoutTests(DeliveredMenuCheckout):
+    def setUp(self):
+        super().setUp()
         self.shop.orders[0]["grossAmount"] = 34.0
         review = self.app.handle({"operation": "checkout", "action": "review_retirement",
                                   "confirmation_id": self.token})
