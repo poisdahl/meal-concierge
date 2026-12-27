@@ -729,6 +729,9 @@ class RecoveryTests(unittest.TestCase):
             self.call("prepare", recovery=True, checkout_payment={"method": "saved_card"})
         replacement = self.call("switch_payment", confirmation_id=prior["confirmation_id"],
                                 checkout_payment={"method": "saved_card"})
+        held = self.call("reconcile", confirmation_id=replacement["confirmation_id"])
+        self.assertFalse(held.get("recovery_preparation_available"))
+        self.assertFalse(held["retry_allowed"])
         self.browser.checkout_vipps_request_state = lambda context, **kw: {
             "status": "sent", "terminal_status": "ACCEPTED"} if context["tab_id"] == "vipps-tab" else {"status": "unknown"}
         result = self.call("reconcile", confirmation_id=replacement["confirmation_id"])
@@ -767,6 +770,42 @@ class RecoveryTests(unittest.TestCase):
                 retained = flow.app.store.read()["pending_checkout"]
                 self.assertEqual(retained["vipps_accepted_confirmation_id"], prior["confirmation_id"])
                 self.assertEqual(flow.browser.clicks, 1 + int(failure == "lost_response"))
+
+    def test_unresolved_archived_vipps_request_cannot_repeat_after_card_switch_failure(self):
+        for failure in ("precondition_failure", "lost_response"):
+            with self.subTest(failure=failure):
+                flow = RecoveryTests()
+                self.addCleanup(flow.doCleanups)
+                flow.setUp()
+                submit_card = flow.browser.submit_payment_recovery
+                prior = flow.prepare_saved_card_to_vipps_recovery()
+                submit_vipps = flow.browser.submit_payment_recovery
+                flow.browser.submit_payment_recovery = submit_card
+                flow.browser.checkout_vipps_request_state = lambda *a, **kw: {"status": "unknown"}
+                review = flow.call("switch_payment", confirmation_id=prior["confirmation_id"],
+                                   checkout_payment={"method": "saved_card"})
+                setattr(flow.browser, failure, True)
+                with self.assertRaises(HouseholdError):
+                    flow.call("confirm", confirmation_id=review["confirmation_id"])
+                setattr(flow.browser, failure, False)
+                flow.browser.submit_payment_recovery = submit_vipps
+                expected_clicks = 1 + int(failure == "lost_response")
+                archived = flow.app.store.read()["protected_results"][prior["confirmation_id"]]
+                self.assertEqual(archived["failed_attempt"]["vipps_request_status"], "sent")
+                for restart in (False, True):
+                    if restart:
+                        flow.app = Application(StateStore(flow.temp.name, flow.settings), flow.merchant, flow.browser)
+                        flow.app._now = lambda: flow.now
+                    try:
+                        retry = flow.call("prepare", recovery=True, checkout_payment={"method": "vipps"})
+                        if retry.get("recovery"):
+                            flow.call("confirm", confirmation_id=retry["confirmation_id"])
+                    except HouseholdError as error:
+                        self.assertIn("positively closed", str(error))
+                    else:
+                        self.assertFalse(retry.get("recovery"))
+                    self.assertEqual(flow.browser.clicks, expected_clicks)
+                    self.assertEqual(flow.app.store.read()["protected_results"][prior["confirmation_id"]], archived)
 
     def test_archived_vipps_approval_requires_an_exact_original_checkout(self):
         self.prepare_saved_card_to_vipps_recovery()

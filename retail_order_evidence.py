@@ -3,8 +3,8 @@ from collections.abc import Mapping
 import hashlib
 
 from core import HouseholdError, money_cents
-from service_common import (order_delivery_matches_checkout, order_matches_checkout, order_proven_unrelated,
-                            require_provider_identity, safe_order_id)
+from service_common import (order_delivery_matches_checkout, order_history_consistent, order_matches_checkout,
+                            order_proven_unrelated, require_provider_identity, safe_order_id)
 
 
 def listed_ids(value, *, require_complete=True):
@@ -123,9 +123,11 @@ def verify_pair(order, tracking, order_id, pending, listed=None):
     if ("grossAmount" in listed and money_cents(listed["grossAmount"]) != money_cents(order.get("grossAmount"))
             or "currency" in listed and listed["currency"] != order.get("currency")):
         raise HouseholdError("Merchant history and order totals disagree")
+    provider = "mathem" if order.get("currency") == "SEK" else "oda"
+    if not order_history_consistent(listed, order, provider):
+        raise HouseholdError("Merchant history and order details disagree")
     if any(key.startswith(("delivery", "slot_")) for key in listed):
         summary = pending["summary"]
-        provider = "mathem" if order.get("currency") == "SEK" else "oda"
         addressed = {"deliveryAddress": (summary.get("delivery") or {}).get("address"), **order}
         if (order_delivery_matches_checkout(addressed, summary, provider=provider)
                 and not order_delivery_matches_checkout({**addressed, **listed}, summary, provider=provider)):

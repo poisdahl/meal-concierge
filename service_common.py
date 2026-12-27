@@ -814,6 +814,20 @@ def order_proven_unrelated(order: Mapping[str, Any], summary: Mapping[str, Any],
     return goods is not None and expected is not None and goods.keys().isdisjoint(expected)
 
 
+def order_history_consistent(listed, detail, provider):
+    """Check shared evidence in both directions before accepting or dismissing a receipt."""
+    if "products" in listed and _checkout_goods(listed, "products") != _checkout_goods(detail, "products"):
+        return False
+    for key in ("deliveryDate", "delivery_date"):
+        if key in listed and listed[key] != detail.get("deliveryDate"):
+            return False
+    if "deliverySlotDisplay" in listed or "delivery_slot_display" in listed:
+        current = _receipt_delivery_window(detail, provider)
+        if not current or _receipt_delivery_window({**detail, **listed}, provider) != current:
+            return False
+    return True
+
+
 def _delivery_signature(display: str, provider: str, iso_date: str = "") -> tuple[tuple[int, int], tuple[str, ...]] | None:
     date_keys: set[tuple[int, int]] = set()
     if iso_date:

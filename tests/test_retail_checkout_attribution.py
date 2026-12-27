@@ -231,6 +231,29 @@ class RetailCheckoutAttributionTests(unittest.TestCase):
                     self.assertEqual(self.browser.checkout_clicks, self.clicks)
                     self.assertEqual(self.app.store.read()["pending_checkout"]["confirmation_id"], self.token)
 
+    def test_conflicting_list_and_detail_cannot_dismiss_a_competitor_during_recovery(self):
+        for provider in self.providers:
+            for change in ({"deliveryDate": "2026-09-19", "deliverySlotDisplay": "2026-09-19 09:00 - 12:00"},
+                           {"products": [{"product_id": "9999", "quantity": 1}]}):
+                with self.subTest(provider=provider, change=change), self.shopping(provider):
+                    token = self.prepare_inferred_card_recovery(provider)
+                    self.shop.orders.append(deepcopy(self.receipt))
+                    original = self.shop.call
+
+                    def read(tool, arguments, **kwargs):
+                        reply = original(tool, arguments, **kwargs)
+                        if tool == "get_order" and arguments["order_number"] == self.receipt["orderNumber"]:
+                            return {**reply, **change}
+                        return reply
+
+                    with patch.object(self.shop, "call", side_effect=read), self.assertRaises(HouseholdError):
+                        self.checkout("confirm", confirmation_id=token)
+                    self.assertEqual(self.browser.checkout_clicks, self.clicks)
+                    self.restart()
+                    pending = self.app.store.read()["pending_checkout"]
+                    self.assertEqual(pending["confirmation_id"], self.token)
+                    self.assertCountEqual(pending["retail_candidate_ids"], ["123457", self.receipt["orderNumber"]])
+
     def test_distinct_later_delivery_keeps_inferred_order_recovery_available(self):
         for provider in self.providers:
             with self.subTest(provider=provider), self.shopping(provider):

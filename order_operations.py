@@ -78,7 +78,7 @@ ODA_VIPPS_ORDER_BINDING_SOURCES = frozenset({
 from payment_attempts import (
     can_discard_expired_review, confirmation_deadline_expired, current_review as checkout_review,
     attempt_approved, meny_retry_decision, oda_page_bound_before_retry, oda_tracking_conflict,
-    oda_retirement_review, payment_approval_recorded, prior_payment_attempts, retained_payment_attempts, review_method,
+    oda_retirement_review, payment_approval_recorded, retained_payment_attempts, review_method,
 )
 
 class OrderOperations:
@@ -4210,10 +4210,11 @@ class OrderOperations:
             self._retain_payment_report(pending, attempt, "vipps_accepted_confirmation_id")
         return observed
 
-    def _retained_vipps_active(self, pending, deadline, *, exclude=None):
+    def _retained_vipps_active(self, pending, deadline, *, exclude=None, records=None):
         """Check prior dispatches even after an intervening review or failed submission."""
         active = False
-        records = self.store.read().get("protected_results", {}) if pending.get("unpaid_order_id") else {}
+        if records is None:
+            records = self.store.read().get("protected_results", {}) if pending.get("unpaid_order_id") else {}
         for attempt in retained_payment_attempts(pending, records):
             if attempt is exclude:
                 continue
@@ -4231,10 +4232,10 @@ class OrderOperations:
         return active
 
     @staticmethod
-    def _unclosed_vipps_dispatch(pending):
+    def _unclosed_vipps_dispatch(pending, records=None, *, exclude=None):
         """A lost tab cannot close a recorded mobile dispatch, regardless of elapsed time."""
-        for attempt in prior_payment_attempts(pending):
-            if (review_method(pending, attempt) != "vipps"
+        for attempt in retained_payment_attempts(pending, records or {}):
+            if (attempt is exclude or review_method(pending, attempt) != "vipps"
                     or attempt.get("vipps_request_status") not in {"sent", "dispatching", "unknown"}
                     or not (attempt.get("vipps_request_attempted_at") or attempt.get("payment_requested_at"))):
                 continue
@@ -4250,9 +4251,10 @@ class OrderOperations:
             return
         if payment_approval_recorded(pending):
             raise HouseholdError("Payment approval recorded. Reconcile this order before any new payment.")
-        if self._retained_vipps_active(pending, deadline) or payment_approval_recorded(pending):
+        records = self.store.read().get("protected_results", {}) if pending.get("unpaid_order_id") else {}
+        if self._retained_vipps_active(pending, deadline, records=records) or payment_approval_recorded(pending):
             raise HouseholdError("Vipps request active or approved. Reconcile this order before any new payment.")
-        if self._unclosed_vipps_dispatch(pending) and not explicit_switch:
+        if self._unclosed_vipps_dispatch(pending, records) and not explicit_switch:
             raise HouseholdError("The dispatched Vipps request is not positively closed. Reconcile before any retry.")
 
     def _recovery_old_request_allows_dispatch(self, pending, child):
@@ -7087,8 +7089,9 @@ class OrderOperations:
         recovery_target_matches = unpaid_matches or exact_payment_started_matches or merchant_payable_matches
         approval_recorded = self.provider == "oda" and payment_approval_recorded(pending)
         replacement_blocked = approval_recorded or retained_vipps_active or oda_vipps_observation == "sent"
-        lost_dispatch = (self.provider == "oda" and self._unclosed_vipps_dispatch(pending)
-                         and not oda_vipps_expired and not replacement_blocked)
+        lost_dispatch = (self.provider == "oda" and not replacement_blocked
+                         and self._unclosed_vipps_dispatch(
+                             pending, snapshot.get("protected_results"), exclude=active_attempt if oda_vipps_expired else None))
         same_order_payment_review = (
             not confirmed and recovery_target_matches
             and not replacement_blocked and not lost_dispatch
@@ -7229,6 +7232,7 @@ class OrderOperations:
                          if exact_payment_started_matches else
                          "The original merchant order is unpaid. Inspect its supported retry review with checkout prepare recovery=true; do not recreate the cart or resubmit the original confirmation. A new review does not send payment.")}
                if recovery_target_matches and oda_vipps_bound and not oda_vipps_active and not replacement_blocked
+               and not lost_dispatch
                and (not recovery_dispatched or recovery_failed) and not authentication else {}),
             **({"tracking_status": tracking_status,
                 "recovery_payment_unconfirmed": True,
