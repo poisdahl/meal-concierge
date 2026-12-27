@@ -2571,8 +2571,11 @@ them to the saved menu's supplemental quantities. Use the same scope for later
 ### Delivery-only changes and price authority
 
 Begin the exact original order with `orders(action="change_begin",
-delivery_only=true)`, then select the user's exact dated window. Optional
-`delivery(action="select", max_total_ore=...)` records an explicitly authorized
+delivery_only=true)`, then select the user's exact dated window. Cart
+changes and quantity top-ups are unavailable throughout a delivery-only
+edit, including before you select the window. You can still read the cart.
+
+The optional `delivery(action="select", max_total_ore=...)` records an explicitly authorized
 maximum final order total in the provider currency's minor units, scoped to
 that window and order. It is not a slot-fee limit or a household-policy change.
 
@@ -2770,6 +2773,42 @@ its first click releases the fence. A stopped prefix requires readback of the
 earlier acknowledged clicks. Workflow status
 surfaces this recovery step. A changed Oda/Mathem addition cart must be reviewed and
 rebound; `orders change_abort(retain_cart=true)` preserves its goods.
+
+### Ending a local edit with an uncertain cart write
+
+If a cart update during an existing-order edit loses its reply, the store
+may still apply it. Even a message saying the operation failed and an
+unchanged cart cannot prove otherwise. Keep the hold while reconciling.
+Use the following option only to give up this edit and keep the household's
+ordinary cart. It cannot continue the edit, restore its starting quantities
+or cancel a merchant order.
+
+1. Read `status`. For an eligible managed edit, follow the workflow's
+   `cart(action="review_edit_abort", operation_id=..., order_id=...)`.
+   The service checks the exact original edit and reads the order and cart.
+   Oda and Mathem require the original account and receipt address.
+   A delivered order can still be reviewed. MENY must already show a
+   signed-in ordinary cart, no active merchant edit, and the same order
+   and code with unchanged or verified terminal details. If a merchant
+   edit is active, preserve it. Native adapters, delivery changes, order reductions,
+   other pending protected actions and completed writes stay outside this path.
+2. If `edit_abort_available=true`, show the order, status and every item
+   and quantity in the current cart. Explicitly identify an empty cart.
+   Use the same IDs for further pages and restart the review if either
+   digest changes. Explain that the original write may arrive later.
+   Wait for an explicit instruction to stop editing this order **and**
+   accept these ordinary cart contents. Neither part alone is sufficient.
+3. Pass the exact `operation_id`, `order_id`, `cart_digest` and
+   `edit_review_digest` to `cart(action="accept_edit_abort", ...)`. Include
+   `owner_authorization` with `source="explicit_owner_instruction"`,
+   the message `reference` and its exact `instruction`. The service
+   repeats the checks. Changed observations require a new review.
+
+`editing_aborted=true` ends only the local edit. The original operation
+and owner decision remain recorded with `dispatch_outcome="unknown"`.
+The response authorizes no retry or purchase. An identical acceptance
+returns the stored result. Read the ordinary cart before shopping again.
+For an authorized minimum quantity use `ensure`. Never resend the old delta.
 
 ### Plan with available ingredients
 

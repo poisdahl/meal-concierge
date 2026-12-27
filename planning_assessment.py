@@ -128,6 +128,9 @@ def workflow_status(state, *, now=None, managed_recovery=True, browser_available
                        "reason": "Check the current reservation without selecting again."}
     elif state.get("pending_cart_change"):
         next_action = {"operation": "cart", "action": "reconcile_change", "reason": "Reconcile the original cart without resending it. If it still differs, use cart get. When the cart offers accept_current, show the contents and honor the household’s choice to use them."}
+        if managed_recovery and browser_available and change:
+            from cart_edit_abort import review_action
+            next_action = review_action(state) or next_action
     elif pending:
         child = pending.get("recovery")
         attempt = current_review(pending)
